@@ -35,7 +35,7 @@ use util::{ResultExt as _, rel_path::RelPath};
 use super::ongoing::{
     self, RebaseReport, UpdateConflicts, UpdateProgress, keep_stash_for_operation,
 };
-use super::push_dialog::RejectedPushOutcome;
+use super::push_dialog::rejected::RejectedPushOutcome;
 use super::smart_operation::{
     RestoreLabels, SmartChoice, SmartOperation, UPDATE_OPERATION_TITLE, confirm_smart_operation,
     forget_operation_stash, local_changes_not_restored_notice, stash_local_changes,

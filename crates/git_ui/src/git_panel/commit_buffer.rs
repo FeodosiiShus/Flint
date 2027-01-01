@@ -189,9 +189,13 @@ impl GitPanel {
         })
     }
 
-    /// Whether the editor doesn't show the active repository's commit message yet.
-    pub(crate) fn is_loading_commit_message(&self) -> bool {
-        self.active_repository.is_some() && self._commit_message_buffer_subscription.is_none()
+    /// Whether the editor doesn't show the active repository's commit message yet:
+    /// it is still loading, or loading failed and only the stand-in buffer is
+    /// shown, so nothing may commit from it.
+    pub fn is_loading_commit_message(&self) -> bool {
+        self.active_repository.is_some()
+            && (self._commit_message_buffer_subscription.is_none()
+                || self.commit_buffer_error.is_some())
     }
 
     pub(super) fn message_has_template_or_merge_comment_lines(
@@ -259,5 +263,57 @@ impl GitPanel {
             .ok();
         }
         self.git_commit_message_language.clone()
+    }
+    pub(super) fn serialization_key(workspace: &Workspace) -> Option<String> {
+        workspace
+            .database_id()
+            .map(|id| i64::from(id).to_string())
+            .or(workspace.session_id())
+            .map(|id| format!("{}-{:?}", GIT_PANEL_KEY, id))
+    }
+
+    pub(super) fn serialize(&mut self, cx: &mut Context<Self>) {
+        // A detached panel borrowed a workspace only to open its dialog; its drafts
+        // belong to no editor window, so they are not serialized under that workspace.
+        if self.detached_repository.is_some() {
+            return;
+        }
+        let signoff_enabled = self.signoff_enabled;
+        let commit_messages = self.serialized_commit_messages(cx);
+        let kvp = KeyValueStore::global(cx);
+
+        self.pending_serialization = cx.spawn(async move |git_panel, cx| {
+            cx.background_executor()
+                .timer(SERIALIZATION_THROTTLE_TIME)
+                .await;
+            let Some(serialization_key) = git_panel
+                .update(cx, |git_panel, cx| {
+                    git_panel
+                        .workspace
+                        .read_with(cx, |workspace, _| Self::serialization_key(workspace))
+                        .ok()
+                        .flatten()
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            cx.background_spawn(
+                async move {
+                    kvp.write_kvp(
+                        serialization_key,
+                        serde_json::to_string(&SerializedGitPanel {
+                            signoff_enabled,
+                            commit_messages,
+                        })?,
+                    )
+                    .await?;
+                    anyhow::Ok(())
+                }
+                .log_err(),
+            )
+            .await;
+        });
     }
 }

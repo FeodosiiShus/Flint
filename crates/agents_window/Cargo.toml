@@ -33,6 +33,7 @@ futures.workspace = true
 fuzzy.workspace = true
 fuzzy_nucleo.workspace = true
 git.workspace = true
+git_ui.workspace = true
 git_ui_core.workspace = true
 gpui.workspace = true
 html_view.workspace = true
@@ -94,3 +95,4 @@ tempfile.workspace = true
 ui = { workspace = true, features = ["test-support"] }
 voice_input = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
+git_ui = { workspace = true, features = ["test-support"] }

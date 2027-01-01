@@ -502,6 +502,7 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     }
 }
 
+pub mod mirrored;
 pub mod simple_message_notification;
 pub(crate) mod stack;
 

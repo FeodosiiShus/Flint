@@ -158,10 +158,53 @@ impl CommitModal {
                     .px(DIALOG_METRICS.padding_x)
                     .gap(SECTION_GAP)
                     .child(self.render_branch_row(window, cx))
+                    .when_some(self.commit_folder.clone(), |this, folder| {
+                        let name = folder
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+                        this.child(
+                            div().debug_selector(|| "commit-modal-folder".into()).child(
+                                Label::new(format!("Committing in {name}"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                    })
+                    .when_some(self.agent_working_note.clone(), |this, note| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "commit-modal-agent-working".into())
+                                .child(
+                                    Label::new(note)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                        )
+                    })
                     .child(self.message_field.clone())
                     .when_some(
                         commit_contents::render(&self.git_panel, self.batch_commit, cx),
                         |this, contents| this.child(contents),
+                    )
+                    .when_some(
+                        self.git_panel.read(cx).commit_buffer_error().cloned(),
+                        |this, error| {
+                            this.child(
+                                div()
+                                    .debug_selector(|| "commit-modal-buffer-error-banner".into())
+                                    .child(
+                                        Banner::new().severity(Severity::Error).child(
+                                            h_flex()
+                                                .min_w_0()
+                                                .gap(px(8.))
+                                                .child(Label::new(error).truncate()),
+                                        ),
+                                    ),
+                            )
+                        },
                     )
                     .when_some(self.commit_error.clone(), |this, error| {
                         let workspace = self.git_panel.read(cx).workspace.clone();

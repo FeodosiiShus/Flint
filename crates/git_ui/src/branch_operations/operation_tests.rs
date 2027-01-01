@@ -616,7 +616,7 @@ async fn the_force_push_action_refuses_protected_targets_and_asks_for_others(
     let run_force_push_action = |fixture: &mut Fixture| {
         let workspace = fixture.workspace.clone();
         workspace.update_in(&mut fixture.cx, |workspace, window, cx| {
-            crate::force_push(workspace, &git::ForcePush, window, cx)
+            crate::branch_actions::force_push(workspace, &git::ForcePush, window, cx)
         });
         fixture.cx.run_until_parked();
     };
@@ -1498,7 +1498,7 @@ impl Fixture {
                     .spawn(cx, async move |cx| {
                         let mut request = request;
                         let again =
-                            after_failed_push(&context, &mut request, error, true, cx).await;
+                            after_failed_push(&context, &mut request, error, true, None, cx).await;
                         push_again.set(Some(again));
                     })
                     .detach();

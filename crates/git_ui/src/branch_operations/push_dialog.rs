@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use super::input_helpers::input_field_editor;
-use super::integrate::{self, UpdateMethod, is_protected_branch_name, protected_branch_patterns};
-use super::manage::{notify_failure, settle};
+use super::integrate::{is_protected_branch_name, protected_branch_patterns};
+use super::manage::settle;
 use super::push_report::report_push_success;
 use super::push_result::{
     PushTarget, push_failed_notice, rejection_needs_update, upstream_ahead_count,
@@ -17,14 +17,15 @@ use db::kvp::KeyValueStore;
 use editor::EditorEvent;
 use git::repository::{CommitSummary, PushOptions, Remote, RemoteCommandOutput, Upstream};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Entity, FocusHandle,
-    Focusable, PromptLevel, SharedString, Subscription, Window,
+    AnyWindowHandle, App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Entity,
+    FocusHandle, Focusable, SharedString, Subscription, Window,
 };
 use menu::{Cancel, Confirm};
 use ui::ReadyGate;
 use ui_input::InputField;
 use util::ResultExt as _;
 
+pub(super) mod rejected;
 mod render;
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -169,30 +170,17 @@ pub(crate) struct PushRequest {
     pub(crate) upstream_to_set: Option<String>,
 }
 
-/// What became of a push the remote rejected because the target has commits the pushed branch
-/// lacks.
-pub(super) enum RejectedPushOutcome {
-    /// The update finished, so the push can be repeated.
-    PushAgain,
-    /// The update finished after its conflicts were resolved, so the user has to check the result
-    /// before pushing it.
-    ConflictsResolved,
-    /// The update ran and reported its own result, or stopped at something left to resolve.
-    Updated,
-    /// Nothing was updated: the dialog was cancelled, or it does not apply to this push.
-    NotUpdated,
-}
-
 /// Runs `git push --progress` with the push indicator and reports the result in IntelliJ's push
 /// balloon.
 pub(crate) async fn push_and_report(
     context: BranchContext,
     mut request: PushRequest,
+    remote_host: Option<(Entity<workspace::ModalLayer>, AnyWindowHandle)>,
     cx: &mut AsyncWindowContext,
 ) {
     let mut offer_update = true;
     loop {
-        let Some(result) = run_push(&context, &request, cx).await else {
+        let Some(result) = run_push(&context, &request, remote_host.as_ref(), cx).await else {
             return;
         };
         let error = match result {
@@ -212,7 +200,16 @@ pub(crate) async fn push_and_report(
             }
             Err(error) => error,
         };
-        if !after_failed_push(&context, &mut request, error, offer_update, cx).await {
+        if !after_failed_push(
+            &context,
+            &mut request,
+            error,
+            offer_update,
+            remote_host.as_ref(),
+            cx,
+        )
+        .await
+        {
             return;
         }
         offer_update = false;
@@ -227,11 +224,12 @@ pub(crate) async fn after_failed_push(
     request: &mut PushRequest,
     error: anyhow::Error,
     offer_update: bool,
+    remote_host: Option<&(Entity<workspace::ModalLayer>, AnyWindowHandle)>,
     cx: &mut AsyncWindowContext,
 ) -> bool {
     if offer_update && rejection_needs_update(&error) {
-        match update_after_rejection(context, &request.target, cx).await {
-            RejectedPushOutcome::PushAgain => {
+        match rejected::update_after_rejection(context, &request.target, remote_host, cx).await {
+            rejected::RejectedPushOutcome::PushAgain => {
                 request.pushed_commits = cx
                     .update(|_, cx| {
                         context
@@ -242,8 +240,9 @@ pub(crate) async fn after_failed_push(
                     .flatten();
                 return true;
             }
-            RejectedPushOutcome::Updated => return false,
-            RejectedPushOutcome::ConflictsResolved | RejectedPushOutcome::NotUpdated => {}
+            rejected::RejectedPushOutcome::Updated => return false,
+            rejected::RejectedPushOutcome::ConflictsResolved
+            | rejected::RejectedPushOutcome::NotUpdated => {}
         }
     }
     cx.update(|_, cx| {
@@ -259,13 +258,21 @@ pub(crate) async fn after_failed_push(
 async fn run_push(
     context: &BranchContext,
     request: &PushRequest,
+    remote_host: Option<&(Entity<workspace::ModalLayer>, AnyWindowHandle)>,
     cx: &mut AsyncWindowContext,
 ) -> Option<anyhow::Result<RemoteCommandOutput>> {
     let target = &request.target;
     let (askpass, progress, progress_sender) = cx
         .update(|window, cx| {
-            let askpass =
-                context.askpass_delegate(format!("git push {}", target.remote), window, cx);
+            let askpass = match remote_host {
+                Some((layer, _)) => crate::branch_operations::askpass_in_layer(
+                    format!("git push {}", target.remote),
+                    layer.clone(),
+                    window,
+                    cx,
+                ),
+                None => context.askpass_delegate(format!("git push {}", target.remote), window, cx),
+            };
             let (progress, progress_sender) =
                 OperationProgress::start_reporting(&context.workspace, PUSH_PROGRESS_TITLE, cx);
             (askpass, progress, progress_sender)
@@ -285,76 +292,6 @@ async fn run_push(
     let result = settle(receiver).await;
     drop(progress);
     Some(result)
-}
-
-/// IntelliJ's `GitRejectedPushUpdateDialog`, offered only when the pushed branch is the current
-/// branch and the target is its tracked branch, as the update merges that branch in.
-async fn update_after_rejection(
-    context: &BranchContext,
-    target: &PushTarget,
-    cx: &mut AsyncWindowContext,
-) -> RejectedPushOutcome {
-    let pushes_tracked_branch = cx
-        .update(|_, cx| {
-            context.current_branch(cx).is_some_and(|branch| {
-                *branch.name() == *target.branch
-                    && branch.upstream.as_ref().is_some_and(|upstream| {
-                        upstream.remote_name() == Some(&*target.remote)
-                            && upstream.branch_name() == Some(&*target.remote_branch)
-                    })
-            })
-        })
-        .unwrap_or(false);
-    if !pushes_tracked_branch {
-        return RejectedPushOutcome::NotUpdated;
-    }
-    let saved_method = cx
-        .update(|_, cx| integrate::saved_update_method(cx))
-        .unwrap_or_default();
-    let answers = push_rejected_answers(saved_method);
-    let message = push_rejected_message(&target.branch);
-    let answer = cx.prompt(
-        PromptLevel::Warning,
-        PUSH_REJECTED_TITLE,
-        Some(&message),
-        &answers,
-    );
-    let rebase = match answer.await.ok().and_then(|index| answers.get(index)) {
-        Some(&PUSH_REJECTED_REBASE) => true,
-        Some(&PUSH_REJECTED_MERGE) => false,
-        _ => return RejectedPushOutcome::NotUpdated,
-    };
-    match integrate::update_after_rejected_push(context, rebase, cx).await {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            cx.update(|_, cx| notify_failure(context, "Update failed", error, cx))
-                .log_err();
-            RejectedPushOutcome::Updated
-        }
-    }
-}
-
-/// IntelliJ makes the update method saved in the Update dialog the default button.
-fn push_rejected_answers(saved_method: UpdateMethod) -> [&'static str; 3] {
-    match saved_method {
-        UpdateMethod::Rebase => [
-            PUSH_REJECTED_REBASE,
-            PUSH_REJECTED_MERGE,
-            PUSH_REJECTED_CANCEL,
-        ],
-        UpdateMethod::Merge => [
-            PUSH_REJECTED_MERGE,
-            PUSH_REJECTED_REBASE,
-            PUSH_REJECTED_CANCEL,
-        ],
-    }
-}
-
-/// IntelliJ's `push.rejected.only.one.git.repo` followed by `push.rejected.merge.needed`.
-fn push_rejected_message(branch: &str) -> String {
-    format!(
-        "Push of the current branch \"{branch}\" was rejected. Remote changes need to be merged before pushing."
-    )
 }
 
 enum OutgoingCommits {
@@ -720,7 +657,7 @@ impl PushDialog {
 
         window
             .spawn(cx, async move |cx| {
-                push_and_report(context, request, cx).await
+                push_and_report(context, request, None, cx).await
             })
             .detach();
         cx.emit(DismissEvent);
@@ -743,11 +680,15 @@ mod tests {
     #[test]
     fn the_push_rejected_dialog_offers_the_saved_update_method_first() {
         assert_eq!(
-            push_rejected_answers(UpdateMethod::Merge),
+            rejected::push_rejected_answers(
+                crate::branch_operations::integrate::UpdateMethod::Merge
+            ),
             ["Merge", "Rebase", "Cancel"]
         );
         assert_eq!(
-            push_rejected_answers(UpdateMethod::Rebase),
+            rejected::push_rejected_answers(
+                crate::branch_operations::integrate::UpdateMethod::Rebase
+            ),
             ["Rebase", "Merge", "Cancel"]
         );
     }
@@ -1088,7 +1029,7 @@ mod tests {
     #[test]
     fn the_push_rejected_message_quotes_the_branch() {
         assert_eq!(
-            push_rejected_message("feature/ünï"),
+            rejected::push_rejected_message("feature/ünï"),
             "Push of the current branch \"feature/ünï\" was rejected. Remote changes need to be merged before pushing."
         );
     }

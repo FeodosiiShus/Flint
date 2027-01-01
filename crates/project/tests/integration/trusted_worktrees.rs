@@ -869,6 +869,87 @@ async fn test_multi_host_trust_isolation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_restricted_worktree_is_not_trusted_by_a_trusted_parent_path(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "project_a": { "main.rs": "fn main() {}" },
+            "project_b": { "lib.rs": "pub fn lib() {}" }
+        }),
+    )
+    .await;
+
+    let project = Project::test(
+        fs,
+        [
+            path!("/root/project_a").as_ref(),
+            path!("/root/project_b").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktree_ids: Vec<_> = worktree_store.read_with(cx, |store, cx| {
+        store
+            .worktrees()
+            .map(|worktree| worktree.read(cx).id())
+            .collect()
+    });
+    assert_eq!(worktree_ids.len(), 2);
+
+    let trusted_worktrees = init_trust_global(worktree_store.clone(), cx);
+
+    for &worktree_id in &worktree_ids {
+        let can_trust = trusted_worktrees.update(cx, |store, cx| {
+            store.can_trust(&worktree_store, worktree_id, cx)
+        });
+        assert!(!can_trust, "worktree should be restricted initially");
+    }
+
+    trusted_worktrees.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            HashSet::from_iter([PathTrust::AbsPath(PathBuf::from(path!("/root")))]),
+            cx,
+        );
+    });
+    // `trust` lifts the restriction of both worktrees, so restrict one again,
+    // as the editor does when the user refuses its trust.
+    trusted_worktrees.update(cx, |store, cx| {
+        store.restrict(
+            worktree_store.downgrade(),
+            HashSet::from_iter([PathTrust::Worktree(worktree_ids[0])]),
+            cx,
+        );
+    });
+
+    let can_trust_path = trusted_worktrees.read_with(cx, |store, cx| {
+        store.can_trust_path(path!("/root/project_a").as_ref(), cx)
+    });
+    assert!(
+        !can_trust_path,
+        "a restricted worktree below a trusted parent path is not trusted"
+    );
+    let can_trust_path = trusted_worktrees.read_with(cx, |store, cx| {
+        store.can_trust_path(path!("/root/project_b").as_ref(), cx)
+    });
+    assert!(
+        can_trust_path,
+        "the worktree that is not restricted stays trusted by the parent path"
+    );
+    let can_trust_path = trusted_worktrees.read_with(cx, |store, cx| {
+        store.can_trust_path(path!("/root/project_a/src").as_ref(), cx)
+    });
+    assert!(
+        !can_trust_path,
+        "a path inside the restricted worktree is not trusted either"
+    );
+}
+
+#[gpui::test]
 async fn test_invisible_worktree_stores_do_not_affect_trust(cx: &mut TestAppContext) {
     init_test(cx);
 

@@ -9496,6 +9496,16 @@ pub fn last_used_workspace_window(cx: &App) -> Option<WindowHandle<MultiWorkspac
     workspace_windows_by_last_use(cx).into_iter().next()
 }
 
+/// The workspace the user worked in last, in the window the user worked in last.
+/// `None` when no editor window is open.
+pub fn last_used_workspace(cx: &App) -> Option<Entity<Workspace>> {
+    let window = last_used_workspace_window(cx)?;
+    window
+        .read(cx)
+        .ok()
+        .map(|multi_workspace| multi_workspace.workspace().clone())
+}
+
 /// The workspace window that is hidden because `front_window` took its place.
 fn workspace_window_replaced_by(
     front_window: AnyWindowHandle,

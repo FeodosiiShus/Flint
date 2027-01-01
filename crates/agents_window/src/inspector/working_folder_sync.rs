@@ -13,6 +13,7 @@ impl Inspector {
             view.set_directory(directory.clone(), &changes, &deleted_files, window, cx);
         });
         self.reset_file_tree(directory, window, cx);
+        self.refresh_commit_state(window, cx);
         self.check_deleted_files(window, cx);
         cx.notify();
     }

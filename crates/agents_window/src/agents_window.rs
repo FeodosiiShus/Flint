@@ -6,7 +6,14 @@
 )]
 mod acp;
 mod adapter_install;
+mod agents_window_helpers;
+#[cfg(test)]
+pub(crate) use agents_window_helpers::unanswered_prompt;
+pub(crate) use agents_window_helpers::{
+    composer_card, lists_model, missing_harness_message, session_worktree, sign_in_changed_at,
+};
 mod checkout_watch;
+mod commit_dialog;
 mod design;
 mod dictation;
 mod folder_changes;
@@ -17,6 +24,9 @@ mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
+mod window_handle;
+use window_handle::GlobalAgentsWindow;
+use window_handle::agents_window_handle;
 mod repository_root;
 pub(crate) use repository_root::folder_and_branch;
 pub(crate) use repository_root::folder_name;
@@ -53,10 +63,10 @@ use git_ui_core::worktree_dialog::{
 use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _,
     Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, KeyContext, KeyDownEvent, Modifiers, MouseButton, MouseUpEvent, PathPromptOptions,
-    Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
-    WindowOptions, actions, deferred, point, px, size,
+    KeyContext, KeyDownEvent, Modifiers, MouseButton, MouseUpEvent, PathPromptOptions, Pixels,
+    PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowControlArea, WindowId, WindowOptions, actions,
+    deferred, point, px, size,
 };
 use picker::{Picker, RelativeHeight, RelativeWidth};
 use std::{
@@ -393,15 +403,6 @@ fn step_window(offset: isize, active_window: Option<AnyWindowHandle>, cx: &mut A
             None => window.activate_window(),
         })
         .log_err();
-}
-
-struct GlobalAgentsWindow(WindowHandle<AgentsWindow>);
-
-impl Global for GlobalAgentsWindow {}
-
-fn agents_window_handle(cx: &App) -> Option<WindowHandle<AgentsWindow>> {
-    cx.try_global::<GlobalAgentsWindow>()
-        .map(|GlobalAgentsWindow(handle)| *handle)
 }
 
 /// Shows the agents window in the place of `code_window`, opening it if needed. `code_window` is
@@ -909,6 +910,9 @@ pub struct AgentsWindow {
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
     picture_viewer: Option<thread_view::picture_viewer::OpenPictureViewer>,
+    /// The layers the commit dialog and the editor's git notes are shown in, over this
+    /// window. Made once, so a dialog keeps its layer while it is open.
+    commit_layers: commit_dialog::CommitLayers,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
     worktree_form: Option<Entity<NewWorktreeForm>>,
@@ -1032,6 +1036,10 @@ impl AgentsWindow {
         });
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
+        let trusted_worktrees = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
+            .unwrap_or_else(|| {
+                cx.new(|_| project::trusted_worktrees::TrustedWorktreesStore::empty())
+            });
         let subscriptions = vec![
             cx.subscribe(&prompt_editor, |this, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::TransactionBegun { .. }) {
@@ -1043,6 +1051,11 @@ impl AgentsWindow {
                 }
             }),
             cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event),
+            // A folder trusted or restricted in the editor changes whether its
+            // repository here may run hooks and repo config.
+            cx.subscribe(&trusted_worktrees, |this, _, _, cx| {
+                this.refresh_folder_trust(cx);
+            }),
             cx.observe_global::<AgentActivity>(|this, cx| this.sync_sidebar(cx)),
             cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe_in(&store, window, |this, _, window, cx| {
@@ -1091,6 +1104,7 @@ impl AgentsWindow {
                 this.store.read(cx).flush()
             }),
             cx.on_release(|this, cx| {
+                git_ui::commit_dialog_forget_idle_in(&this.commit_layers.modal_layer(), cx);
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
                 this.clear_session_activity(cx);
@@ -1184,6 +1198,7 @@ impl AgentsWindow {
             start_prompt,
             prompt_images: Vec::new(),
             picture_viewer: None,
+            commit_layers: commit_dialog::CommitLayers::new(cx),
             worktree_form: None,
             window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
@@ -5602,6 +5617,9 @@ impl AgentsWindow {
             session.working = working;
         }
         self.follow_folders(id, cx);
+        // The new folder may already be followed, so no scan reports it: work
+        // out its changes here, or the commit button keeps the old folder's.
+        self.show_folder_changes(id, cx);
         self.sync_changed_session(id, cx);
         cx.notify();
     }
@@ -6360,101 +6378,9 @@ impl Render for AgentsWindow {
                 .with_priority(1)
             }))
             .children(self.picture_viewer_overlay())
+            .child(self.commit_layers.overlay().into_any_element())
             .children(self.render_open_timer(cx))
     }
-}
-
-fn session_worktree(directory: &Path, branch: Option<&SharedString>) -> SessionWorktree {
-    let name = folder_name(directory);
-    SessionWorktree {
-        branch: branch.filter(|branch| **branch != name).cloned(),
-        full_path: directory.to_string_lossy().into_owned().into(),
-        name,
-    }
-}
-
-fn missing_harness_message(harness: Harness) -> SharedString {
-    format!(
-        "{} was not found on PATH. Install it with: {}",
-        harness.name(),
-        harness.install_hint()
-    )
-    .into()
-}
-
-pub(crate) fn composer_card(cx: &App) -> Div {
-    ui::raised_card(design::CARD_RADIUS, cx)
-        .border_color(design::composer_border(cx))
-        .v_flex()
-        .w_full()
-}
-
-#[cfg(test)]
-fn unanswered_texts(entries: &[thread::ThreadEntry]) -> Vec<&SharedString> {
-    use thread::ThreadEntry;
-    let answered = entries.iter().any(|entry| {
-        matches!(
-            entry,
-            ThreadEntry::Assistant { .. }
-                | ThreadEntry::Thought { .. }
-                | ThreadEntry::Tool(_)
-                | ThreadEntry::Subagent(_)
-                | ThreadEntry::TurnEnd(_)
-        )
-    });
-    if answered {
-        return Vec::new();
-    }
-    entries
-        .iter()
-        .filter_map(|entry| match entry {
-            ThreadEntry::User { text } => Some(text),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The message a failed session starts again with: its only one, as long as the agent never
-/// answered it, since a session that got further has a history a new agent would not know.
-#[cfg(test)]
-fn unanswered_prompt(entries: &[thread::ThreadEntry]) -> Option<String> {
-    let texts = unanswered_texts(entries);
-    let [text] = texts.as_slice() else {
-        return None;
-    };
-    Some(text.to_string())
-}
-
-/// When the user last signed in to `harness` or out of it, if a file tells that.
-fn sign_in_changed_at(harness: Harness, environment: &UsageEnvironment) -> Option<DateTime<Utc>> {
-    let files = match harness {
-        Harness::Codex => {
-            let home = environment.codex_home.clone();
-            vec![
-                home.unwrap_or_else(|| environment.home.join(".codex"))
-                    .join("auth.json"),
-            ]
-        }
-        Harness::Omp => {
-            let agent = environment.home.join(".omp/agent");
-            vec![agent.join("agent.db"), agent.join("agent.db-wal")]
-        }
-        // Their own sessions tell of another account: Claude Code keeps its sign-in in the
-        // Keychain, and Kiro in a database that changes all the time.
-        Harness::ClaudeCode | Harness::KiroCli => Vec::new(),
-    };
-    files
-        .iter()
-        .filter_map(|file| file.metadata().ok()?.modified().ok())
-        .max()
-        .map(DateTime::<Utc>::from)
-}
-
-fn lists_model(models: &ThreadOption, model: &str) -> bool {
-    models
-        .choices
-        .iter()
-        .any(|choice| choice.value == model || choice.name == model)
 }
 
 #[cfg(feature = "test-support")]

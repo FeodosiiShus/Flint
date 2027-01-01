@@ -587,6 +587,49 @@ impl TrustedWorktreesStore {
         self.worktree_trust_serialization = serialize(self.trusted_paths_for_serialization(cx), cx);
     }
 
+    pub fn empty() -> Self {
+        Self::new(DbTrustedPaths::default())
+    }
+
+    /// Whether `path` is covered by a trusted worktree or path, for a folder
+    /// that is not a worktree of any open project: the same checks `can_trust`
+    /// applies to a worktree at `path`, including `trust_all_worktrees`.
+    pub fn can_trust_path(&self, path: &Path, cx: &App) -> bool {
+        if ProjectSettings::get_global(cx).session.trust_all_worktrees {
+            return true;
+        }
+        // Asked first, as in `can_trust`: a path in a restricted worktree is
+        // never trusted, also not by a trusted parent path.
+        let is_restricted = self
+            .restricted
+            .iter()
+            .any(|(worktree_store, worktree_ids)| {
+                worktree_store.upgrade().is_some_and(|worktree_store| {
+                    worktree_ids.iter().any(|worktree_id| {
+                        worktree_store
+                            .read(cx)
+                            .worktree_for_id(*worktree_id, cx)
+                            .is_some_and(|worktree| path.starts_with(&worktree.read(cx).abs_path()))
+                    })
+                })
+            });
+        if is_restricted {
+            return false;
+        }
+        self.trusted_paths.iter().any(|(worktree_store, paths)| {
+            paths.iter().any(|trusted| match trusted {
+                PathTrust::Worktree(worktree_id) => worktree_store
+                    .upgrade()
+                    .and_then(|store| store.read(cx).worktree_for_id(*worktree_id, cx))
+                    .is_some_and(|worktree| path.starts_with(&worktree.read(cx).abs_path())),
+                PathTrust::AbsPath(trusted_path) => path.starts_with(trusted_path),
+            })
+        }) || self
+            .db_trusted_paths
+            .values()
+            .any(|paths| paths.iter().any(|trusted| path.starts_with(trusted)))
+    }
+
     fn trusted_paths_for_serialization(
         &mut self,
         cx: &mut Context<Self>,

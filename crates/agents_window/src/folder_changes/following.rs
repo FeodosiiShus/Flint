@@ -63,7 +63,7 @@ impl FollowedFolders {
         self.folders.iter().filter_map(FollowedFolder::changes)
     }
 
-    fn repository_of(&self, folder: &Path) -> Option<&Entity<FolderChanges>> {
+    pub(crate) fn repository_of(&self, folder: &Path) -> Option<&Entity<FolderChanges>> {
         self.folders
             .iter()
             .find(|followed| followed.folder == folder)?
@@ -84,6 +84,28 @@ impl FollowedFolders {
         self.folders.iter().any(|followed| {
             followed.folder == folder && matches!(followed.state, FolderState::NoRepository)
         })
+    }
+
+    /// The reading state and uncommitted file count of `folder`'s own repository
+    /// alone, for the commit button: what other followed folders hold must not
+    /// enable a commit in this folder, and this folder's changes must not be
+    /// hidden by another folder's state.
+    pub(crate) fn commit_state_of(&self, folder: &Path, cx: &App) -> (ChangesState, usize) {
+        let followed = self.folders.iter().find(|f| f.folder == folder);
+        match followed.map(|f| &f.state) {
+            None | Some(FolderState::Opening) => (ChangesState::Reading, 0),
+            Some(FolderState::NoRepository) => (ChangesState::NoRepository, 0),
+            Some(FolderState::Failed(error)) => (ChangesState::Failed(error.clone()), 0),
+            Some(FolderState::Open { changes, .. }) => {
+                let changes = changes.read(cx);
+                let state = match changes.error() {
+                    Some(error) => ChangesState::Failed(error.clone()),
+                    None if changes.is_read() => ChangesState::Read,
+                    None => ChangesState::Reading,
+                };
+                (state, changes.files().len())
+            }
+        }
     }
 
     fn state_of(&self, folder: &Path, cx: &App) -> ChangesState {
@@ -183,6 +205,23 @@ impl FollowedFolders {
 }
 
 impl AgentsWindow {
+    /// A folder trusted or restricted in the editor changes whether its
+    /// repository here may run hooks and repo config.
+    pub(crate) fn refresh_folder_trust(&mut self, cx: &mut Context<Self>) {
+        for changes in self
+            .folder_changes
+            .values()
+            .filter_map(|weak| weak.upgrade())
+        {
+            changes.update(cx, |changes, cx| changes.refresh_trust(cx));
+        }
+        for session in &self.sessions {
+            for changes in session.followed.repositories() {
+                changes.update(cx, |changes, cx| changes.refresh_trust(cx));
+            }
+        }
+    }
+
     pub(crate) fn follow_folders(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.session(id) else {
             return;
@@ -398,7 +437,7 @@ impl AgentsWindow {
             .find(|followed| followed.folder == folder)
     }
 
-    fn show_folder_changes(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+    pub(crate) fn show_folder_changes(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.session(id) else {
             return;
         };
@@ -422,10 +461,13 @@ impl AgentsWindow {
             };
             (changes.is_read() && *working != current).then_some(current)
         });
+        let working_folder = session.thread.read(cx).working_directory().to_path_buf();
+        let working = session.followed.commit_state_of(&working_folder, cx);
         let thread = session.thread.clone();
         thread.update(cx, |thread, cx| {
             thread.set_folder_changes(changes, cx);
             thread.set_branch_changes(branch, cx);
+            thread.set_working_changes(working, cx);
         });
         if let Some((branch, is_linked_worktree)) = checkout {
             self.set_checkout(id, branch, is_linked_worktree, cx);

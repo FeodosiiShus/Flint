@@ -32,7 +32,22 @@ impl Inspector {
             .collect()
     }
 
+    /// Refreshes the cached commit state from the thread itself, off render:
+    /// reading the Agents window root during its own update panics.
+    pub(crate) fn refresh_commit_state(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        let state = thread.working_changes();
+        // Whether an editor window exists decides a disabled reason too, and
+        // it changes while this window is away, unseen by the state above.
+        let has_editor = workspace::last_used_workspace(cx).is_some();
+        if state != self.commit_state.0 || has_editor != self.commit_state.1 {
+            self.commit_state = (state, has_editor);
+            cx.notify();
+        }
+    }
+
     pub(super) fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_commit_state(window, cx);
         let revision = self.thread.read(cx).changes_revision();
         if revision == self.changes_revision {
             return;

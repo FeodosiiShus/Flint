@@ -58,7 +58,9 @@ use gpui::{
 use language::{Buffer, DiskState};
 use project::git_store::{Repository, RepositorySnapshot};
 use util::ResultExt as _;
-use workspace::{BackgroundTaskProgress, ModalView, Workspace, notifications::NotificationId};
+use workspace::{
+    BackgroundTaskProgress, ModalLayer, ModalView, Workspace, notifications::NotificationId,
+};
 
 use self::branch_notification::BranchNotification;
 use crate::branch_refs::{RefKind, RefTarget};
@@ -858,4 +860,37 @@ mod tests {
             "the progress indicator outlived the push"
         );
     }
+}
+
+/// An askpass whose prompt stands in `layer` of `window`, for work whose
+/// dialog lives in that layer rather than in the editor workspace.
+pub(crate) fn askpass_in_layer(
+    operation: impl Into<SharedString>,
+    layer: Entity<ModalLayer>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AskPassDelegate {
+    let operation = operation.into();
+    let window_handle = window.window_handle();
+    AskPassDelegate::new_with_cancellation(
+        &mut cx.to_async(),
+        move |prompt, tx, cancellation, cx| {
+            window_handle
+                .update(cx, |_, window, cx| {
+                    layer.update(cx, |layer, cx| {
+                        layer.toggle_modal(window, cx, |window, cx| {
+                            AskPassModal::new(
+                                operation.clone(),
+                                prompt.into(),
+                                tx,
+                                cancellation,
+                                window,
+                                cx,
+                            )
+                        });
+                    });
+                })
+                .ok();
+        },
+    )
 }
