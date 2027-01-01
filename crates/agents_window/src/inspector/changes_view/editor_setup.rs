@@ -129,6 +129,32 @@ impl Addon for ChangesAddon {
             .status_for_buffer(buffer_id, cx)
     }
 
+    fn render_buffer_header_trailing_controls(
+        &self,
+        _for_excerpt: &multi_buffer::ExcerptBoundaryInfo,
+        buffer: &language::BufferSnapshot,
+        _window: &Window,
+        cx: &gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        let view = self.changes_view.upgrade()?;
+        let path =
+            super::super::diff_comment::buffer_path_for_header(buffer, &self.changes_view, cx)?;
+        let count = view.read_with(cx, |view, _| view.note_count_for_path(&path));
+        if count == 0 {
+            return None;
+        }
+        let selector = format!("inspector-note-count-{}", super::super::file_name(&path));
+        let badge = super::super::note_count::note_count_badge(
+            ("inspector-note-count", buffer.remote_id().to_proto()).into(),
+            selector,
+            count,
+            path,
+            self.inspector.clone(),
+            cx,
+        );
+        Some(badge)
+    }
+
     fn extend_buffer_header_context_menu(
         &self,
         menu: ContextMenu,

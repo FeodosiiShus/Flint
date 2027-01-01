@@ -339,6 +339,14 @@ fn buffer_lines(buffer: &BufferSnapshot, start: Point, end: Point) -> (u32, u32,
     (start_row + 1, end_row + 1, lines.join("\n"))
 }
 
+pub(super) fn buffer_path_for_header(
+    buffer: &BufferSnapshot,
+    view: &WeakEntity<ChangesView>,
+    cx: &App,
+) -> Option<PathBuf> {
+    buffer_path(buffer, view, cx)
+}
+
 fn buffer_path(
     buffer: &BufferSnapshot,
     view: &WeakEntity<ChangesView>,
@@ -559,5 +567,6 @@ impl Inspector {
         self.changes_view.update(cx, |view, cx| {
             view.focus_diff_editor(window, cx);
         });
+        cx.notify();
     }
 }

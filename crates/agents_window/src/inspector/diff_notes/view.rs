@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use collections::HashSet;
 use editor::Editor;
 use gpui::{App, Context, Entity, FocusHandle, Focusable as _, WeakEntity, Window};
+use language::ToOffset as _;
 use multi_buffer::Anchor;
+use multi_buffer::ToPoint as _;
 
 use super::super::changes_view::{ChangesView, content_buffer_id};
 use super::{DiffNote, migrate};
@@ -140,6 +142,118 @@ impl ChangesView {
             .get(index)
             .and_then(|note| note.outdated_delete_handle.clone())
             .unwrap_or_else(|| cx.focus_handle())
+    }
+
+    /// How many saved notes the file at `path` has; a renamed file's notes
+    /// sit under its new name, so they are counted there.
+    pub(in crate::inspector) fn note_count_for_path(&self, path: &std::path::Path) -> usize {
+        self.diff_notes.count_for_path(path)
+    }
+
+    /// Takes the diff to the first visible note of the file at `path`:
+    /// unfolds the file if folded and scrolls its first note's line to the
+    /// top. A file whose notes are all outdated has nowhere in the diff to
+    /// go, so the diff only unfolds to its header.
+    pub(in crate::inspector) fn reveal_first_note_for_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal(path, window, cx);
+        if let Some(note) = self.first_visible_note_for_path(path, cx) {
+            self.scroll_to_note(&note, path, window, cx);
+        }
+        self.focus_diff_editor(window, cx);
+        cx.notify();
+    }
+
+    fn first_visible_note_for_path(
+        &self,
+        path: &std::path::Path,
+        cx: &App,
+    ) -> Option<super::DiffNoteRef> {
+        let hosts = self.note_hosts(cx);
+        let snapshot_for = |host: &Entity<Editor>, cx: &App| {
+            hosts
+                .iter()
+                .any(|candidate| candidate == host)
+                .then(|| host.read(cx).buffer().read(cx).snapshot(cx))
+        };
+        self.diff_notes
+            .first_visible_for_path(path, &snapshot_for, cx)
+    }
+
+    fn scroll_to_note(
+        &self,
+        note: &super::DiffNoteRef,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // The note's own host: in Split an old-version note lives in the
+        // left column, whose multibuffer is the only one holding its
+        // base-text anchor; the two sides share the scroll row there.
+        let rhs_editor = note.host.clone();
+        let layout = rhs_editor.clone().update(cx, |rhs, cx| {
+            let snapshot = rhs.display_snapshot(cx);
+            let multibuffer = snapshot.buffer_snapshot();
+            // The note's own buffer first, so a same-text line of the other
+            // version cannot win; a replaced buffer only counts where the
+            // noted row still holds the noted text.
+            let point = note
+                .anchor
+                .is_valid(multibuffer)
+                .then(|| note.anchor.to_point(multibuffer))
+                .or_else(|| {
+                    let mut candidates: Vec<language::BufferId> = Vec::new();
+                    if let Some(own) = note.note_buffer_id {
+                        candidates.push(own);
+                    }
+                    if let Some(main) = self.buffer_id_for_path(&path.to_path_buf(), cx)
+                        && !candidates.contains(&main)
+                    {
+                        candidates.push(main);
+                    }
+                    candidates.iter().find_map(|buffer_id| {
+                        let buffer = multibuffer.buffer_for_id(*buffer_id)?;
+                        if buffer.max_point().row < note.buffer_row {
+                            return None;
+                        }
+                        let row_text: String = buffer
+                            .text_for_range(
+                                language::Point::new(note.buffer_row, 0)
+                                    ..language::Point::new(
+                                        note.buffer_row,
+                                        buffer.line_len(note.buffer_row),
+                                    ),
+                            )
+                            .collect();
+                        if row_text != note.line_text {
+                            return None;
+                        }
+                        let offset =
+                            language::Point::new(note.buffer_row, 0).to_offset(&buffer.text);
+                        let anchor = multibuffer
+                            .anchor_in_excerpt(buffer.anchor_at(offset, language::Bias::Right))?;
+                        Some(anchor.to_point(multibuffer))
+                    })
+                })?;
+            let display = snapshot.point_to_display_point(point, language::Bias::Right);
+            let row = display.row().0;
+            let max_row = snapshot.max_point().row().0;
+            let line_height = rhs.style(cx).text.line_height_in_pixels(window.rem_size());
+            let visible = rhs.visible_line_count().unwrap_or_else(|| {
+                (window.viewport_size().height.as_f32() / line_height.as_f32()).max(1.) as f64
+            });
+            Some((row, max_row, visible))
+        });
+        if let Some((row, max_row, visible)) = layout {
+            let target = (row as f64).min((max_row as f64 + 1.0 - visible).max(0.0));
+            rhs_editor.update(cx, |rhs, cx| {
+                rhs.set_scroll_position(gpui::point(0., target), window, cx);
+            });
+        }
     }
 
     /// The notes whose line or file is gone from the diff, in the order they
