@@ -65,7 +65,10 @@ mod streaming_text;
 mod text_search;
 mod tool_text;
 mod transcript;
+pub(crate) mod transcript_state;
 pub(crate) mod transcript_tail;
+pub(crate) use transcript_state::TranscriptState;
+mod turn_files;
 pub(crate) mod working_folder;
 use changed_files::FileChanges;
 pub(crate) use changed_files::{BranchChangeSet, ChangesRange, ChangesState, FolderChangeSet};
@@ -83,6 +86,7 @@ use agent_file::files_of;
 pub use agent_file::{AgentFile, FileKind, FileSource};
 pub use agent_image::{AgentImage, decode_picture, size_in};
 use child_sessions::ChildSessions;
+use git_diff::{diffs_of, name_lines};
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, NamedImage, UserMessage};
 #[cfg(test)]
@@ -1011,13 +1015,6 @@ fn hunk_place(hunk: &[DiffLine]) -> (bool, usize) {
     (start.is_none(), start.unwrap_or_default())
 }
 
-fn trim_newline(text: &str) -> String {
-    text.strip_suffix('\n')
-        .map(|text| text.strip_suffix('\r').unwrap_or(text))
-        .unwrap_or(text)
-        .to_string()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffLine {
     Hunk(String),
@@ -1551,43 +1548,6 @@ const SET_MODEL_METHOD: &str = "session/set_model";
 /// The most agent events applied between two redraws.
 const EVENT_BATCH_SIZE: usize = 256;
 
-pub(in crate::thread) struct TranscriptState {
-    entries: Vec<ThreadEntry>,
-    user_images: HashMap<usize, Vec<NamedImage>>,
-    user_image_numbers: HashMap<usize, Vec<usize>>,
-    attachments: transcript::AnswerAttachments,
-    plan: Vec<PlanItem>,
-    permissions: Vec<PendingPermission>,
-    elicitations: Vec<elicitation::Elicitation>,
-    children: ChildSessions,
-    context: Option<ContextUsage>,
-    context_percent: Option<f64>,
-    last_turn: Option<TurnStats>,
-    last_turn_failed: bool,
-    thoughts_may_be_open: bool,
-    streaming_text: Option<StreamingText>,
-    assistant_message_id: Option<String>,
-    reported_message: Option<(usize, Option<String>)>,
-    turn_credits: Option<f64>,
-    kiro: Option<kiro::KiroSessionSnapshot>,
-    /// What the kept end of this session knows, kept until it arrived: it
-    /// belongs to this session alone, and goes back with it when a switch
-    /// fails.
-    kept_refusals: Vec<(SharedString, ToolFailure)>,
-    kept_marks: Vec<ThreadEntry>,
-    kept_turn_prompts: Vec<usize>,
-    kept_stopped_at: Option<usize>,
-    stored_tail: Option<Rc<[ThreadEntry]>>,
-    /// The kept end as it was decoded, to be kept again unchanged while it
-    /// is still showing: rebuilding it would truncate a stopped turn that
-    /// was kept whole past the usual window.
-    stored_tail_as_kept: Option<transcript_tail::TranscriptTail>,
-    stored_turn_prompts: Vec<usize>,
-    stored_stopped_at: Option<usize>,
-    turn_prompt_entries: Vec<usize>,
-    replay_turn_open: bool,
-}
-
 /// A message on its way into the running turn, which shows already.
 struct JoiningMessage {
     id: usize,
@@ -1647,6 +1607,33 @@ pub struct AgentThread {
     quota_unsupported: bool,
     /// The prompt the agent works on.
     turn: Option<RunningTurn>,
+    /// Works out the files of turns that ended, one task per turn, until each
+    /// has stored its rows under its own last entry.
+    turn_files_tasks: Vec<Task<()>>,
+    /// The opening checkpoint of the turn now running, taken in the
+    /// background; taken out again when the turn ends.
+    turn_files_pending_task: Option<Task<Option<turn_files::TurnStart>>>,
+    /// Where the entries of the turn now running start, for a turn the agent
+    /// began without a prompt of the user.
+    turn_files_start: usize,
+    /// Whether the closing checkpoint of the turn that just ended is still
+    /// being taken: no next turn starts until it is.
+    turn_files_snapshot_pending: bool,
+    /// Closing checkpoints finished, test-only: lets a test prove a
+    /// switch happened before the checkpoint it dropped landed.
+    #[cfg(test)]
+    turn_files_snapshots_finished: u64,
+    /// A turn that was asked to start while such a checkpoint was still being
+    /// taken, and starts when it lands the snapshot.
+    turn_files_deferred_turn: Option<UserMessage>,
+    /// The stamp of the last entry whose files were last worked out, so a
+    /// turn that ends twice over (an agent gone, then the thread closing
+    /// over the same turn) is not worked out twice. A stamp names its entry
+    /// across a transcript being emptied and refilled, as indices do not.
+    turn_files_finished_for: Option<u64>,
+    /// Bumped whenever the transcript is emptied or restored, so work that
+    /// was started for the transcript before can tell it is no longer shown.
+    turn_files_generation: u64,
     /// The session being opened, if one is.
     loading: Option<Loading>,
     /// Tells the answer to an abandoned request for a session from the one
@@ -1939,6 +1926,15 @@ impl AgentThread {
             title_source,
             title_asked: false,
             quota_unsupported: false,
+            turn_files_tasks: Vec::new(),
+            turn_files_pending_task: None,
+            turn_files_start: 0,
+            turn_files_snapshot_pending: false,
+            #[cfg(test)]
+            turn_files_snapshots_finished: 0,
+            turn_files_deferred_turn: None,
+            turn_files_finished_for: None,
+            turn_files_generation: 0,
             turn: None,
             loading: Some(if has_restored_session {
                 Loading::Restored
@@ -2524,6 +2520,17 @@ impl AgentThread {
         else {
             return;
         };
+        // This turn must not take its opening checkpoint while the closing
+        // checkpoint of the turn before it is still being taken, or the work
+        // of that turn would be folded into this one and counted nowhere.
+        // The prompt waits: the snapshot task starts it when the checkpoint
+        // lands, as it starts the queued messages.
+        if self.turn_files_snapshot_pending {
+            if self.turn_files_deferred_turn.is_none() {
+                self.turn_files_deferred_turn = Some(message);
+            }
+            return;
+        }
         self.cut_off_at = None;
         self.unread_message = None;
         self.last_turn_failed = false;
@@ -2533,12 +2540,34 @@ impl AgentThread {
         turn.generation.begin(cx.background_executor().now());
         match self.turn.take() {
             Some(previous) => {
+                let was_unprompted = previous.is_unprompted();
                 previous.generation.finish();
+                if was_unprompted {
+                    // Work the agent took up without a prompt gives way to
+                    // this prompt. Its files are worked out first — the
+                    // closing checkpoint they need is taken by the task
+                    // `finish_turn_files` spawns — and this prompt waits for
+                    // it, so the work is not folded into this turn's opening
+                    // checkpoint and counted nowhere.
+                    self.finish_turn_files(Some(self.turn_files_start), cx);
+                    // The unprompted turn is gone, so the status it left
+                    // behind (`Working` with no turn) would keep
+                    // `can_start_turn` false and strand the waiting prompt.
+                    self.settle_status(cx);
+                    if self.turn_files_snapshot_pending {
+                        self.turn_files_deferred_turn = Some(message);
+                        return;
+                    }
+                }
             }
             None => self.assistant_message_id = None,
         }
         self.turn = Some(turn);
         self.turn_credits = None;
+        // The opening checkpoint runs in the background and is never awaited
+        // before the prompt goes out: a slow checkpoint must not hold up
+        // sending the message. It is awaited only when the turn ends.
+        self.turn_files_pending_task = self.begin_turn_files(cx);
         self.note_sent_message(&message.text);
         if let Some(entry) = self.sent_messages.last().and_then(|sent| sent.entry)
             && !self.turn_prompt_entries.contains(&entry)
@@ -2641,6 +2670,9 @@ impl AgentThread {
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
+            // The files of this turn are still local work, so they are worked
+            // out before the turn is taken away by the closing of the thread.
+            self.finish_turn_files(self.gone_turn_files_prompt(), cx);
             return;
         }
         if self.turn.is_none() {
@@ -2781,6 +2813,7 @@ impl AgentThread {
                 self.note_model_answered(turn.model.as_ref(), stop_reason, cx);
             }
         }
+        self.finish_turn_files(prompt_entry, cx);
         self.refresh_quota(cx);
         self.finish_kiro_turn(merge_outcome, prompt_entry, cx);
         self.run_waiting_work(cx);
@@ -2793,6 +2826,15 @@ impl AgentThread {
                 self.schedule_omp_loop(cx);
             }
         }
+    }
+
+    /// Where the files of a turn whose agent is gone belong: its sent
+    /// message, or where its entries started for a turn without a prompt.
+    fn gone_turn_files_prompt(&self) -> Option<usize> {
+        self.sent_messages
+            .first()
+            .and_then(|sent| sent.entry)
+            .or(Some(self.turn_files_start))
     }
 
     fn turn_stats(
@@ -3472,6 +3514,7 @@ impl AgentThread {
     /// Works out what follows from the changes made since the last call, and
     /// tells the listeners of them. Runs after each notification as well.
     pub(crate) fn publish(&mut self, cx: &mut Context<Self>) {
+        self.turn_files_tasks.retain(|task| !task.is_ready());
         self.settle_streamed_text(cx);
         if std::mem::take(&mut self.tool_diffs_may_wait) {
             self.compare_tool_diffs(cx);
@@ -4483,7 +4526,7 @@ impl AgentThread {
     }
 }
 
-fn filesystem_path(path: PathBuf) -> PathBuf {
+pub(super) fn filesystem_path(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path;
     };
@@ -4761,46 +4804,11 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
-/// Agents send a tool's whole content with every update, so a diff whose
-/// texts did not change keeps the lines worked out before.
-fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<ComputedDiff> {
-    content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Diff(diff) => Some(diff),
-            _ => None,
-        })
-        .map(|diff| {
-            let path = filesystem_path(diff.path.clone());
-            let mut same_files = previous
-                .iter()
-                .filter(|previous| previous.path() == path.as_path());
-            let same_file = same_files.clone().next();
-            same_files
-                .find(|previous| previous.has_texts(diff.old_text.as_deref(), &diff.new_text))
-                .cloned()
-                .unwrap_or_else(|| {
-                    ComputedDiff::deferred(FileDiff {
-                        path,
-                        old_text: diff.old_text.clone(),
-                        new_text: diff.new_text.clone(),
-                    })
-                    .replacing(same_file)
-                })
-        })
-        .collect()
-}
-
-/// Claude Code names the place of each hunk beside the diff of it.
-fn name_lines(diffs: &mut [ComputedDiff], locations: &[schema::ToolCallLocation]) {
-    if diffs.len() != locations.len() {
-        return;
-    }
-    for (diff, location) in diffs.iter_mut().zip(locations) {
-        if diff.state == DiffState::Pending && diff.path().ends_with(&location.path) {
-            diff.line = location.line;
-        }
-    }
+fn trim_newline(text: &str) -> String {
+    text.strip_suffix('\n')
+        .map(|text| text.strip_suffix('\r').unwrap_or(text))
+        .unwrap_or(text)
+        .to_string()
 }
 
 pub(crate) fn without_code_fence(text: &str) -> &str {

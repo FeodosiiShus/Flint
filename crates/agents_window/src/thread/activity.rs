@@ -303,6 +303,10 @@ impl RunningTurn {
         self.unprompted.is_some() && !self.is_stopping()
     }
 
+    pub(super) fn is_unprompted(&self) -> bool {
+        self.unprompted.is_some()
+    }
+
     pub(super) fn is_stopping(&self) -> bool {
         !matches!(self.stop, StopRequest::None)
     }
@@ -370,6 +374,9 @@ pub(super) struct PreviousSession {
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
     pub opening_prompt: Option<UserMessage>,
+    /// A shown message waiting for a closing checkpoint, carried with the
+    /// session it was shown in so a failed switch does not lose it.
+    pub turn_files_deferred_turn: Option<UserMessage>,
     pub session_is_new: bool,
     /// What it means for this session when the switch succeeds.
     pub change: SessionChange,
@@ -480,6 +487,7 @@ impl AgentThread {
                 .is_none_or(RunningTurn::gives_way_to_prompt)
             && self.loading.is_none()
             && self.session_id.is_some()
+            && !self.turn_files_snapshot_pending
             && !self.is_agent_gone()
     }
 
@@ -600,6 +608,8 @@ impl AgentThread {
         }
         if let Some(prompt) = self.opening_prompt.take() {
             self.run_opening_prompt(prompt, cx);
+        } else if let Some(message) = self.turn_files_deferred_turn.take() {
+            self.run_turn(message, cx);
         } else if let Some(message) = self.queue.pop()
             && !self.run_queued_kiro_command(&message, cx)
         {
@@ -680,6 +690,8 @@ impl AgentThread {
         });
         self.turn = Some(turn);
         self.last_turn_failed = false;
+        // Work the agent took up without a prompt has files of its own too.
+        self.turn_files_pending_task = self.begin_turn_files(cx);
         self.settle_status(cx);
     }
 
@@ -782,6 +794,7 @@ impl AgentThread {
             self.cancel_children_of_turn(cx.background_executor().now());
             self.push_notice(STOPPED_NOTICE, false);
         }
+        self.finish_turn_files(Some(self.turn_files_start), cx);
         self.settle_status(cx);
         cx.emit(ThreadEvent::TurnFinished);
         self.run_waiting_work(cx);
@@ -1245,6 +1258,9 @@ impl AgentThread {
                         self.close_session(id, cx);
                     }
                     let mut waiting = previous.queue;
+                    if let Some(message) = previous.turn_files_deferred_turn {
+                        waiting.push_front(message);
+                    }
                     if let Some(message) = previous.opening_prompt {
                         waiting.push_front(message);
                     }

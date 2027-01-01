@@ -2,8 +2,11 @@ use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use git::status::DiffStat;
 
+use agent_client_protocol_schema::v1::{ToolCallContent, ToolCallLocation};
+
 use super::{
-    ComputedDiff, DiffLine, DiffState, FileDiff, MAX_DIFF_BYTES, UNPLACED_HUNK, trim_newline,
+    ComputedDiff, DiffLine, DiffState, FileDiff, MAX_DIFF_BYTES, UNPLACED_HUNK, filesystem_path,
+    trim_newline,
 };
 
 const CONTEXT_LINES: u32 = 3;
@@ -172,6 +175,51 @@ fn push_lines(
         .get(range.start as usize..range.end as usize)
         .unwrap_or_default();
     lines.extend(texts.iter().map(|text| kind(trim_newline(text))));
+}
+
+/// Agents send a tool's whole content with every update, so a diff whose
+/// texts did not change keeps the lines worked out before.
+pub(super) fn diffs_of(
+    content: &[ToolCallContent],
+    previous: &[ComputedDiff],
+) -> Vec<ComputedDiff> {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Diff(diff) => Some(diff),
+            _ => None,
+        })
+        .map(|diff| {
+            let path = filesystem_path(diff.path.clone());
+            let mut same_files = previous
+                .iter()
+                .filter(|previous| previous.path() == path.as_path());
+            let same_file = same_files.clone().next();
+            same_files
+                .find(|previous| previous.has_texts(diff.old_text.as_deref(), &diff.new_text))
+                .cloned()
+                .unwrap_or_else(|| {
+                    ComputedDiff::deferred(FileDiff {
+                        path,
+                        old_text: diff.old_text.clone(),
+                        new_text: diff.new_text.clone(),
+                    })
+                    .replacing(same_file)
+                })
+        })
+        .collect()
+}
+
+/// Claude Code names the place of each hunk beside the diff of it.
+pub(super) fn name_lines(diffs: &mut [ComputedDiff], locations: &[ToolCallLocation]) {
+    if diffs.len() != locations.len() {
+        return;
+    }
+    for (diff, location) in diffs.iter_mut().zip(locations) {
+        if diff.state == DiffState::Pending && diff.path().ends_with(&location.path) {
+            diff.line = location.line;
+        }
+    }
 }
 
 #[cfg(test)]

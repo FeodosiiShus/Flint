@@ -157,6 +157,9 @@ pub use editor_settings::{
     ScrollBeyondLastLine, ScrollbarAxes, SearchSettings, ui_scrollbar_settings_from_raw,
 };
 pub use editor_style::EditorStyle;
+pub use element::gutter_hover_button::{
+    GutterHoverButtonStyle, set_custom_gutter_hover_button, set_custom_gutter_hover_button_clicked,
+};
 pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
@@ -1010,6 +1013,8 @@ pub struct Editor {
                 ) -> Option<Entity<ui::ContextMenu>>,
         >,
     >,
+    pub(crate) custom_gutter_hover_button:
+        Option<std::rc::Rc<crate::element::gutter_hover_button::GutterHoverButtonKind>>,
     last_bounds: Option<Bounds<Pixels>>,
     last_position_map: Option<Rc<PositionMap>>,
     /// The right margin (vertical scrollbar width) the editor was
@@ -2374,6 +2379,7 @@ impl Editor {
             editor_actions: Rc::default(),
             show_completions_on_input_override: None,
             custom_context_menu: None,
+            custom_gutter_hover_button: None,
             show_git_blame_gutter: false,
             show_git_blame_inline: false,
             show_selection_menu: None,
@@ -3041,6 +3047,9 @@ impl Editor {
     fn read_has_gutter_icons(&self, cx: &mut App) -> bool {
         if !self.show_gutter {
             return false;
+        }
+        if self.custom_gutter_hover_button.is_some() {
+            return true;
         }
         let gutter_settings = EditorSettings::get_global(cx).gutter;
         let show_breakpoints = self.show_breakpoints.unwrap_or(gutter_settings.breakpoints);

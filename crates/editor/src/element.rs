@@ -5,7 +5,9 @@
 mod accessibility;
 mod breadcrumbs;
 mod design_details;
+mod gutter;
 pub(crate) mod gutter_geometry;
+pub(super) mod gutter_hover_button;
 mod header;
 mod header_parts;
 pub(crate) mod inlay_hint_pill;
@@ -2464,33 +2466,6 @@ impl EditorElement {
                     )
                 })
                 .collect_vec()
-        })
-    }
-
-    fn layout_gutter_hover_button(
-        &self,
-        gutter: &Gutter,
-        position: Anchor,
-        row: DisplayRow,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        if self.split_side == Some(SplitSide::Left) {
-            return None;
-        }
-
-        self.editor.update(cx, |editor, cx| {
-            gutter.layout_item_skipping_folds(
-                row,
-                GutterButtonPlacement::LineNumbers,
-                |cx, window| {
-                    editor
-                        .render_gutter_hover_button(position, row, window, cx)
-                        .into_any_element()
-                },
-                window,
-                cx,
-            )
         })
     }
 
@@ -6605,95 +6580,6 @@ enum GutterButtonPlacement {
     LineNumbers,
 }
 
-impl Gutter<'_> {
-    fn layout_item_skipping_folds(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<AnyElement> {
-        let row = MultiBufferRow(
-            DisplayPoint::new(display_row, 0)
-                .to_point(self.snapshot)
-                .row,
-        );
-        if self.snapshot.is_line_folded(row) {
-            return None;
-        }
-
-        self.layout_item(display_row, placement, render_item, window, cx)
-    }
-
-    fn layout_item(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<AnyElement> {
-        if !self.range.contains(&display_row) {
-            return None;
-        }
-
-        if self
-            .row_infos
-            .get((display_row.0.saturating_sub(self.range.start.0)) as usize)
-            .is_some_and(|row_info| {
-                row_info.expand_info.is_some()
-                    || row_info
-                        .diff_status
-                        .is_some_and(|status| status.is_deleted())
-            })
-        {
-            return None;
-        }
-
-        let button =
-            self.prepaint_button(render_item(cx, window), display_row, placement, window, cx);
-        Some(button)
-    }
-
-    fn prepaint_button(
-        &self,
-        mut button: AnyElement,
-        row: DisplayRow,
-        placement: GutterButtonPlacement,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let available_space = size(
-            AvailableSpace::MinContent,
-            AvailableSpace::Definite(self.line_height),
-        );
-        let indicator_size = button.layout_as_root(available_space, window, cx);
-        let x = match placement {
-            GutterButtonPlacement::IconColumn => {
-                gutter_button_x(self.dimensions.icon_area_x, indicator_size.width)
-            }
-            GutterButtonPlacement::LineNumbers => line_number_button_x(
-                self.dimensions.width - self.dimensions.right_padding,
-                indicator_size.width,
-            ),
-        };
-
-        let mut y = Pixels::from(
-            (row.as_f64() - self.scroll_position.y) * ScrollPixelOffset::from(self.line_height),
-        );
-        y += (self.line_height - indicator_size.height) / 2.;
-
-        button.prepaint_as_root(
-            self.hitbox.origin + point(x, y),
-            available_space,
-            window,
-            cx,
-        );
-        button
-    }
-}
-
 fn render_inline_blame_entry(
     blame_entry: BlameEntry,
     style: &EditorStyle,
@@ -9363,18 +9249,22 @@ impl Element for EditorElement {
                             .filter(|phantom| phantom.is_active)
                             .map(|phantom| phantom.display_row);
                         let mut hover_button_line_number_row: Option<MultiBufferRow> = None;
+                        let mut gutter_hover_button_bounds: Option<Bounds<Pixels>> = None;
 
                         if let Some(row) = gutter_hover_button
                             && !breakpoint_rows.contains_key(&row)
                             && !bookmark_rows.contains(&row)
-                            && (show_bookmarks || show_breakpoints)
+                            && (show_bookmarks
+                                || show_breakpoints
+                                || self.editor.read(cx).custom_gutter_hover_button.is_some())
                         {
                             let position = snapshot
                                 .display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);
-                            if let Some(hover_button) =
+                            if let Some((hover_button, bounds)) =
                                 self.layout_gutter_hover_button(&gutter, position, row, window, cx)
                             {
                                 breakpoints.push(hover_button);
+                                gutter_hover_button_bounds = bounds;
                                 hover_button_line_number_row = Some(MultiBufferRow(
                                     DisplayPoint::new(row, 0).to_point(&snapshot).row,
                                 ));
@@ -9567,6 +9457,7 @@ impl Element for EditorElement {
                             text_align: self.style.text.text_align,
                             content_width: text_hitbox.size.width,
                             gutter_hitbox: gutter_hitbox.clone(),
+                            gutter_hover_button_bounds,
                             text_hitbox: text_hitbox.clone(),
                             inline_blame_bounds: inline_blame_layout.as_ref().map(|layout| {
                                 (layout.bounds, layout.buffer_id, layout.entry.clone())
@@ -10443,6 +10334,7 @@ pub(crate) struct PositionMap {
     pub content_width: Pixels,
     pub text_hitbox: Hitbox,
     pub gutter_hitbox: Hitbox,
+    pub gutter_hover_button_bounds: Option<Bounds<Pixels>>,
     pub inline_blame_bounds: Option<(Bounds<Pixels>, BufferId, BlameEntry)>,
     pub display_hunks: Vec<(DisplayDiffHunk, Option<Hitbox>)>,
     pub diff_hunk_control_bounds: Vec<(DisplayRow, Bounds<Pixels>)>,
