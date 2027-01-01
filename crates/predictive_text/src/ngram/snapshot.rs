@@ -87,7 +87,9 @@ impl Writer {
         // Words are capped far below this by the prose gates' line limit.
         let end = text.floor_char_boundary(usize::from(u16::MAX));
         self.u16(end as u16);
-        self.put(&text.as_bytes()[..end]);
+        if let Some(slice) = text.as_bytes().get(..end) {
+            self.put(slice);
+        }
     }
 }
 
@@ -105,7 +107,7 @@ impl<'a> Reader<'a> {
         else {
             bail!("snapshot truncated");
         };
-        let out = &self.bytes[self.at..end];
+        let out = self.bytes.get(self.at..end).unwrap_or(&[]);
         self.at = end;
         Ok(out)
     }
@@ -161,28 +163,44 @@ pub fn encode(model: &Model) -> anyhow::Result<Vec<u8>> {
     let n = model.vocab.len();
     let mut keep = vec![false; n];
     for (id, kept) in keep.iter_mut().enumerate() {
-        *kept = model.count[id] > 0.0 || model.raw[id] > 0 || model.ctx_slot[id] != NONE;
+        *kept = model.count.get(id).copied().unwrap_or_default() > 0.0
+            || model.raw.get(id).copied().unwrap_or_default() > 0
+            || model.ctx_slot.get(id).copied().unwrap_or(NONE) != NONE;
     }
     for list in &model.followers {
         for &id in &list.ids {
-            keep[id as usize] = true;
+            if let Some(slot) = keep.get_mut(id as usize) {
+                *slot = true;
+            }
         }
     }
     let mut pair_keys = vec![0u64; model.pair_total.len()];
     for (key, pair) in model.pairs.iter() {
-        pair_keys[pair as usize] = key;
-        keep[(key >> 32) as usize] = true;
-        keep[(key & 0xffff_ffff) as usize] = true;
+        if let Some(slot) = pair_keys.get_mut(pair as usize) {
+            *slot = key;
+        }
+        if let Some(slot) = keep.get_mut(((key >> 32) as usize) as usize) {
+            *slot = true;
+        }
+        if let Some(slot) = keep.get_mut(((key & 0xffff_ffff) as usize) as usize) {
+            *slot = true;
+        }
     }
     for (key, _) in model.tri.iter() {
-        keep[(key & 0xffff_ffff) as usize] = true;
+        if let Some(slot) = keep.get_mut(((key & 0xffff_ffff) as usize) as usize) {
+            *slot = true;
+        }
     }
     for &id in model.tails.keys() {
-        keep[id as usize] = true;
+        if let Some(slot) = keep.get_mut(id as usize) {
+            *slot = true;
+        }
     }
     for prompt in &model.session.prompts {
         for &id in prompt {
-            keep[id as usize] = true;
+            if let Some(slot) = keep.get_mut(id as usize) {
+                *slot = true;
+            }
         }
     }
     let mut index = vec![NONE; n];
@@ -199,43 +217,58 @@ pub fn encode(model: &Model) -> anyhow::Result<Vec<u8>> {
     w.len(keep.iter().filter(|&&k| k).count());
     let mut next = 0u32;
     for id in 0..n {
-        if keep[id] {
-            index[id] = next;
+        if keep.get(id).copied().unwrap_or(false) {
+            if let Some(slot) = index.get_mut(id) {
+                *slot = next;
+            }
             next += 1;
             w.text(model.vocab.word(id as u32));
-            w.f32(model.count[id]);
-            w.u32(model.raw[id]);
+            w.f32(model.count.get(id).copied().unwrap_or_default());
+            w.u32(model.raw.get(id).copied().unwrap_or_default());
         }
     }
     let contexts: Vec<(usize, &Followers)> = (0..n)
-        .filter(|&id| model.ctx_slot[id] != NONE)
-        .map(|id| (id, &model.followers[model.ctx_slot[id] as usize]))
+        .filter(|&id| model.ctx_slot.get(id).copied().unwrap_or(NONE) != NONE)
+        .filter_map(|id| {
+            let slot = model.ctx_slot.get(id).copied().unwrap_or(NONE) as usize;
+            model.followers.get(slot).map(|f| (id, f))
+        })
         .collect();
     w.len(contexts.len());
     for (id, list) in contexts {
-        w.u32(index[id]);
+        w.u32(index.get(id).copied().unwrap_or_default());
         w.len(list.ids.len());
         for (&follower, &count) in list.ids.iter().zip(&list.counts) {
-            w.u32(index[follower as usize]);
+            w.u32(index.get(follower as usize).copied().unwrap_or_default());
             w.f32(count);
         }
     }
     w.len(pair_keys.len());
     for (pair, &key) in pair_keys.iter().enumerate() {
-        w.u32(index[(key >> 32) as usize]);
-        w.u32(index[(key & 0xffff_ffff) as usize]);
-        w.f32(model.pair_total[pair]);
-        w.u32(model.pair_types[pair]);
+        w.u32(index.get((key >> 32) as usize).copied().unwrap_or_default());
+        w.u32(
+            index
+                .get((key & 0xffff_ffff) as usize)
+                .copied()
+                .unwrap_or_default(),
+        );
+        w.f32(model.pair_total.get(pair).copied().unwrap_or_default());
+        w.u32(model.pair_types.get(pair).copied().unwrap_or_default());
     }
     w.len(model.tri.len());
     for (key, count) in model.tri.iter() {
         w.u32((key >> 32) as u32);
-        w.u32(index[(key & 0xffff_ffff) as usize]);
+        w.u32(
+            index
+                .get((key & 0xffff_ffff) as usize)
+                .copied()
+                .unwrap_or_default(),
+        );
         w.f32(count);
     }
     w.len(model.tails.len());
     for (&id, forms) in &model.tails {
-        w.u32(index[id as usize]);
+        w.u32(index.get(id as usize).copied().unwrap_or_default());
         w.len(forms.len());
         for (form, count) in forms {
             w.text(form);
@@ -246,7 +279,7 @@ pub fn encode(model: &Model) -> anyhow::Result<Vec<u8>> {
     for prompt in &model.session.prompts {
         w.len(prompt.len());
         for &id in prompt {
-            w.u32(index[id as usize]);
+            w.u32(index.get(id as usize).copied().unwrap_or_default());
         }
     }
     w.len(model.forgotten.len());
@@ -262,15 +295,19 @@ pub fn encode(model: &Model) -> anyhow::Result<Vec<u8>> {
 /// Returns an error for an unknown magic or version, or a corrupt payload.
 pub fn decode(bytes: &[u8], params: Params, web: &'static WebPrior) -> anyhow::Result<Model> {
     ensure!(
-        bytes.len() >= 12 && &bytes[..8] == MAGIC,
+        bytes.len() >= 12 && bytes.get(..8) == Some(MAGIC.as_slice()),
         "not an n-gram snapshot"
     );
-    let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    let version = bytes
+        .get(8..12)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .unwrap_or(0);
     ensure!(
         version == VERSION,
         "unsupported n-gram snapshot version {version} (expected {VERSION})"
     );
-    let payload = zstd::decode_all(&bytes[12..]).context("corrupt n-gram snapshot")?;
+    let payload =
+        zstd::decode_all(bytes.get(12..).unwrap_or(&[])).context("corrupt n-gram snapshot")?;
     let mut r = Reader {
         bytes: &payload,
         at: 0,
@@ -289,8 +326,12 @@ pub fn decode(bytes: &[u8], params: Params, web: &'static WebPrior) -> anyhow::R
             .vocab
             .find(word)
             .context("snapshot word missing from the vocabulary")?;
-        model.count[id as usize] = count;
-        model.raw[id as usize] = raw;
+        if let Some(slot) = model.count.get_mut(id as usize) {
+            *slot = count;
+        }
+        if let Some(slot) = model.raw.get_mut(id as usize) {
+            *slot = raw;
+        }
         map.push(id);
     }
     let mut order = Vec::new();
@@ -309,10 +350,12 @@ pub fn decode(bytes: &[u8], params: Params, web: &'static WebPrior) -> anyhow::R
             list.counts.push(count);
         }
         ensure!(
-            model.ctx_slot[ctx as usize] == NONE,
+            model.ctx_slot.get(ctx as usize).copied().unwrap_or(NONE) == NONE,
             "duplicate snapshot context"
         );
-        model.ctx_slot[ctx as usize] = model.followers.len() as u32;
+        if let Some(slot) = model.ctx_slot.get_mut(ctx as usize) {
+            *slot = model.followers.len() as u32;
+        }
         model.followers.push(list);
     }
     let n_pairs = r.len(16)?;

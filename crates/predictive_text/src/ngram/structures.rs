@@ -31,7 +31,9 @@ impl Hasher for FxHasher {
         }
         if !rest.is_empty() {
             let mut word = [0u8; 8];
-            word[..rest.len()].copy_from_slice(rest);
+            if let Some(slot) = word.get_mut(..rest.len()) {
+                slot.copy_from_slice(rest);
+            }
             self.mix(u64::from_le_bytes(word));
         }
     }
