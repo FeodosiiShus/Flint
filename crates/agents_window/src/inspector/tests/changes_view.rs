@@ -11,6 +11,7 @@ mod add_to_message;
 mod diff_notes;
 mod diff_notes_edit_tests;
 mod diff_notes_returning_tests;
+mod migration_tests;
 mod outdated_notes;
 
 fn init_with_keymap(cx: &mut TestAppContext) {
@@ -196,6 +197,98 @@ fn position_of(
             .expect("the line is visible");
         bounds.origin
             + gpui::point(gutter.width, gpui::Pixels::ZERO)
+            + relative
+            + gpui::point(gpui::Pixels::ZERO, line_height * 0.5)
+    })
+}
+
+fn gutter_position_of(
+    inspector: &Entity<Inspector>,
+    file: &Path,
+    row: u32,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let bounds = assert_bounds(cx, "inspector-changes-document");
+    let rhs = rhs_editor(inspector, cx);
+    rhs.update_in(cx, |rhs, window, cx| {
+        let (font_id, line_height, font_size) = {
+            let style = rhs.style(cx);
+            (
+                window.text_system().resolve_font(&style.text.font()),
+                style.text.line_height_in_pixels(window.rem_size()),
+                style.text.font_size.to_pixels(window.rem_size()),
+            )
+        };
+        let multibuffer = rhs.buffer().clone();
+        let multibuffer_snapshot = multibuffer.read(cx).snapshot(cx);
+        let target_id = multibuffer_snapshot
+            .excerpts()
+            .find_map(|excerpt| {
+                let id = excerpt.context.start.buffer_id;
+                let buffer = multibuffer_snapshot.buffer_for_id(id)?;
+                (buffer.file()?.full_path(cx).as_path() == file).then_some(id)
+            })
+            .expect("the file is shown");
+        let mut multibuffer_point = None;
+        for row_index in 0..=multibuffer_snapshot.max_point().row {
+            if let Some((buffer, buffer_point)) =
+                multibuffer_snapshot.point_to_buffer_point(Point::new(row_index, 0))
+                && buffer.remote_id() == target_id
+                && buffer_point.row == row
+            {
+                multibuffer_point = Some(Point::new(row_index, 0));
+                break;
+            }
+        }
+        let multibuffer_point = multibuffer_point.expect("the line is shown");
+        let editor_snapshot = rhs.snapshot(window, cx);
+        let gutter = editor_snapshot.gutter_dimensions(font_id, font_size, window, cx);
+        let display_point = editor_snapshot.point_to_display_point(multibuffer_point, Bias::Left);
+        let relative = rhs
+            .display_to_pixel_point(display_point, &editor_snapshot, window, cx)
+            .expect("the line is visible");
+        bounds.origin
+            + gpui::point(gutter.width * 0.5, gpui::Pixels::ZERO)
+            + relative
+            + gpui::point(gpui::Pixels::ZERO, line_height * 0.5)
+    })
+}
+
+fn lhs_gutter_position_of_line(
+    inspector: &Entity<Inspector>,
+    line: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let bounds = assert_bounds(cx, "inspector-changes-document");
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    let lhs = editor.read_with(cx, |editor, _| {
+        editor
+            .lhs_editor()
+            .expect("the split view has a left column")
+            .clone()
+    });
+    lhs.update_in(cx, |lhs, window, cx| {
+        let (font_id, line_height, font_size) = {
+            let style = lhs.style(cx);
+            (
+                window.text_system().resolve_font(&style.text.font()),
+                style.text.line_height_in_pixels(window.rem_size()),
+                style.text.font_size.to_pixels(window.rem_size()),
+            )
+        };
+        let snapshot = lhs.snapshot(window, cx);
+        let row = (0..=snapshot.display_snapshot.max_point().row().0)
+            .find(|row| snapshot.display_snapshot.line(DisplayRow(*row)).as_str() == line)
+            .expect("the left column shows the line");
+        let display_point = editor::DisplayPoint::new(DisplayRow(row), 0);
+        let gutter = snapshot.gutter_dimensions(font_id, font_size, window, cx);
+        let relative = lhs
+            .display_to_pixel_point(display_point, &snapshot, window, cx)
+            .expect("the line is visible");
+        bounds.origin
+            + gpui::point(gutter.width * 0.5, gpui::Pixels::ZERO)
             + relative
             + gpui::point(gpui::Pixels::ZERO, line_height * 0.5)
     })

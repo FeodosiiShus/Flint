@@ -25,7 +25,7 @@ pub(super) fn custom_context_menu(
     point: editor::DisplayPoint,
     view: WeakEntity<ChangesView>,
     inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
+    _is_new_version: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
@@ -47,6 +47,11 @@ pub(super) fn custom_context_menu(
     let anchor: Anchor = snapshot
         .buffer_snapshot()
         .anchor_at(anchor_point, Bias::Right);
+    let old_version = anchor.diff_base_anchor().is_some()
+        || view
+            .read_with(cx, |view, app| view.is_old_version(buffer.remote_id(), app))
+            .unwrap_or(false);
+    let note_buffer_id = Some(buffer.remote_id());
     let editor_entity = cx.entity();
     let focus = editor.focus_handle(cx);
     Some(ContextMenu::build(window, cx, move |menu, _, cx| {
@@ -56,20 +61,18 @@ pub(super) fn custom_context_menu(
             Box::new(editor::actions::Copy),
         );
         let menu = add_to_message_item(menu, comment.clone(), inspector.clone());
-        let menu = if is_new_version {
-            add_note_item(
-                menu,
-                comment,
-                path.clone(),
-                anchor,
-                buffer_row,
-                note_line.clone(),
-                editor_entity,
-                view.clone(),
-            )
-        } else {
-            menu
-        };
+        let menu = add_note_item(
+            menu,
+            comment,
+            path.clone(),
+            anchor,
+            buffer_row,
+            note_line.clone(),
+            old_version,
+            note_buffer_id,
+            editor_entity,
+            view.clone(),
+        );
         extend_inspector_path_menu(menu.separator(), &path, &inspector, true, Some(line), cx)
     }))
 }
@@ -89,29 +92,63 @@ pub(super) fn add_note_at_cursor(
     // map is a separate entity, so snapshot that instead of the editor.
     let display_map = editor_entity.read_with(cx, |editor, _app| editor.display_map.clone());
     let snapshot = display_map.update(cx, move |map, cx| map.snapshot(cx));
-    let (comment, path, anchor, buffer_row, note_line) =
-        editor_entity.read_with(cx, |editor, cx| {
+    let (comment, path, anchor, buffer_row, note_line, old_version, note_buffer_id) = editor_entity
+        .read_with(cx, |editor, cx| {
             let range = editor.selections.newest::<Point>(&snapshot).range();
             let has_selection = editor.has_non_empty_selection(&snapshot);
-            let (point, anchor_point) = if has_selection {
-                (range.start, range.end)
+            let point = if has_selection {
+                range.start
             } else {
-                let cursor = editor.selections.newest::<Point>(&snapshot).head();
-                (cursor, cursor)
+                // In Split's left column the cursor anchor can be
+                // Anchor::Max without ever having been placed; resolve
+                // the cursor through its display point instead, which
+                // is the line it is drawn on.
+                if editor.selections.newest_anchor().head() == Anchor::Max {
+                    let display = editor.selections.newest_display(&snapshot).head();
+                    snapshot.display_point_to_point(display, Bias::Right)
+                } else {
+                    editor.selections.newest::<Point>(&snapshot).head()
+                }
             };
             let (_, _, comment) =
                 diff_comment(editor, &snapshot, point, &view, Some(&directory), cx);
-            let found = snapshot.buffer_snapshot().point_to_buffer_point(point);
+            // The note anchors at the end of a selection, as the menu and
+            // the gutter + do; only the comment is written from its start.
+            let anchor_point = if has_selection { range.end } else { point };
+            // In the left column of Split the cursor's point can sit past
+            // the end of its region, where point_to_buffer_point fails;
+            // clip it into the multibuffer so the note records its line.
+            let found_point = snapshot
+                .buffer_snapshot()
+                .clip_point(anchor_point, Bias::Right);
+            let found = snapshot
+                .buffer_snapshot()
+                .point_to_buffer_point(found_point);
             let path = found
                 .as_ref()
                 .and_then(|(buffer, _)| buffer_path(buffer, &view, cx));
-            let (buffer_row, note_line) = found.as_ref().map_or((0, String::new()), |_| {
-                anchor_line(&snapshot, anchor_point, has_selection)
-            });
-            let anchor = snapshot
+            let (buffer_row, note_line) = found.as_ref().map_or_else(
+                || (0, String::new()),
+                |_| anchor_line(&snapshot, found_point, has_selection),
+            );
+            let anchor: Anchor = snapshot
                 .buffer_snapshot()
-                .anchor_at(anchor_point, Bias::Right);
-            (comment, path, anchor, buffer_row, note_line)
+                .anchor_at(found_point, Bias::Right);
+            let old_version = anchor.diff_base_anchor().is_some()
+                || found.as_ref().is_some_and(|(buffer, _)| {
+                    view.read_with(cx, |view, app| view.is_old_version(buffer.remote_id(), app))
+                        .unwrap_or(false)
+                });
+            let note_buffer_id = found.as_ref().map(|(buffer, _)| buffer.remote_id());
+            (
+                comment,
+                path,
+                anchor,
+                buffer_row,
+                note_line,
+                old_version,
+                note_buffer_id,
+            )
         });
     let (Some(comment), Some(path)) = (comment, path) else {
         return;
@@ -123,6 +160,8 @@ pub(super) fn add_note_at_cursor(
             anchor,
             buffer_row,
             note_line,
+            old_version,
+            note_buffer_id,
             &editor_entity,
             window,
             cx,
@@ -139,11 +178,19 @@ pub(super) fn diff_comment(
     directory: Option<&Path>,
     cx: &App,
 ) -> (u32, bool, Option<String>) {
+    // A point past the end of its region (the left column of Split after
+    // moving down) resolves to nothing; clip it so the line is found.
+    let point = snapshot.buffer_snapshot().clip_point(point, Bias::Right);
     let line = snapshot
         .buffer_snapshot()
         .point_to_buffer_point(point)
         .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
-    let has_selection = editor.has_non_empty_selection(snapshot);
+    // The selection formats the comment only when this point lies in
+    // it; a point elsewhere is noted on its own line.
+    let has_selection = editor.has_non_empty_selection(snapshot) && {
+        let range = editor.selections.newest::<Point>(snapshot).range();
+        range.start <= point && point <= range.end
+    };
     let comment = directory.and_then(|directory| {
         let groups = if has_selection {
             selected_groups(editor, snapshot, view, cx)
@@ -367,6 +414,8 @@ fn add_note_item(
     anchor: Anchor,
     buffer_row: u32,
     note_line: String,
+    old_version: bool,
+    note_buffer_id: Option<language::BufferId>,
     editor: Entity<Editor>,
     view: WeakEntity<ChangesView>,
 ) -> ContextMenu {
@@ -380,7 +429,16 @@ fn add_note_item(
             let note_line = note_line.clone();
             view.update(cx, |view, cx| {
                 view.begin_diff_note(
-                    formatted, path, anchor, buffer_row, note_line, &editor, window, cx,
+                    formatted,
+                    path,
+                    anchor,
+                    buffer_row,
+                    note_line,
+                    old_version,
+                    note_buffer_id,
+                    &editor,
+                    window,
+                    cx,
                 );
             })
             .log_err();

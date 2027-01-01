@@ -28,32 +28,68 @@ pub(super) fn configure_editor(
     let note_view = view.clone();
     let note_editor = cx.entity();
     let note_inspector = inspector.clone();
+    let menu_view = view.clone();
+    let menu_inspector = inspector.clone();
     editor.set_custom_context_menu(move |editor, point, window, cx| {
         custom_context_menu(
             editor,
             point,
-            view.clone(),
-            inspector.clone(),
+            menu_view.clone(),
+            menu_inspector.clone(),
             is_new_version,
             window,
             cx,
         )
     });
-    if is_new_version {
-        editor
-            .register_action(
-                move |_: &super::super::diff_comment::AddDiffNote, window, cx| {
-                    super::super::diff_comment::add_note_at_cursor(
-                        note_editor.clone(),
-                        note_view.clone(),
-                        note_inspector.upgrade(),
-                        window,
-                        cx,
-                    );
-                },
-            )
-            .detach();
+    {
+        let button_view = view.clone();
+        let button_inspector = inspector.clone();
+        let button_editor = cx.entity();
+        editor::set_custom_gutter_hover_button(
+            editor,
+            editor::GutterHoverButtonStyle::new(
+                "Add Note",
+                Some(Box::new(super::super::diff_comment::AddDiffNote)),
+            ),
+            move |editor, row, window, cx| {
+                super::super::diff_note_origin::gutter_note_button(
+                    editor,
+                    row,
+                    button_view.clone(),
+                    button_inspector.clone(),
+                    button_editor.clone(),
+                    window,
+                    cx,
+                )
+            },
+        );
+        editor::set_custom_gutter_hover_button_clicked(
+            editor,
+            move |editor_entity, row, window, cx| {
+                super::super::diff_note_origin::gutter_note_clicked(
+                    editor_entity,
+                    row,
+                    view.clone(),
+                    inspector.clone(),
+                    window,
+                    cx,
+                )
+            },
+        );
     }
+    editor
+        .register_action(
+            move |_: &super::super::diff_comment::AddDiffNote, window, cx| {
+                super::super::diff_comment::add_note_at_cursor(
+                    note_editor.clone(),
+                    note_view.clone(),
+                    note_inspector.upgrade(),
+                    window,
+                    cx,
+                );
+            },
+        )
+        .detach();
 }
 
 pub(super) fn custom_context_menu(

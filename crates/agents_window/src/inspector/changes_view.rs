@@ -185,8 +185,8 @@ impl ChangesView {
             splittable
         });
         let subscriptions = vec![
-            cx.observe(&editor, |this, _editor, cx| {
-                this.sync_note_blocks(cx);
+            cx.observe_in(&editor, window, |this, _editor, window, cx| {
+                this.sync_note_blocks(window, cx);
             }),
             cx.subscribe_in(
                 &editor,
@@ -295,7 +295,7 @@ impl ChangesView {
         {
             self.reveal(&pending, window, cx);
         }
-        self.sync_note_blocks(cx);
+        self.sync_note_blocks(window, cx);
         cx.notify();
         self.start_work(window, cx);
     }
@@ -612,7 +612,7 @@ impl ChangesView {
             if self.pending_reveal.as_deref() == Some(desired.path.as_path()) {
                 self.reveal(&desired.path, window, cx);
             }
-            self.sync_note_blocks(cx);
+            self.sync_note_blocks(window, cx);
             cx.notify();
             return Step::Progressed;
         }
@@ -733,7 +733,7 @@ impl ChangesView {
             self.reveal(&update.desired.path, window, cx);
         }
         self.after_editor_changed(window, cx);
-        self.sync_note_blocks(cx);
+        self.sync_note_blocks(window, cx);
         cx.notify();
     }
 
