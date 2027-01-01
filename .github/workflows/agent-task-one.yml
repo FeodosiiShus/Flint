@@ -31,6 +31,8 @@ on:
         type: string
       review_effort:
         type: string
+      harness:
+        type: string
     secrets:
       OPENCODE_API_KEY:
         required: true
@@ -92,6 +94,7 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
+      harness: ${{ inputs.harness }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
@@ -115,6 +118,7 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
+      harness: ${{ inputs.harness }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
@@ -137,6 +141,7 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
+      harness: ${{ inputs.harness }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
@@ -161,6 +166,7 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
+      harness: ${{ inputs.harness }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
