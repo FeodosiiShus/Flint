@@ -10,7 +10,7 @@ use crate::{
         text::{Slot, context_before},
         web::{LineLanguage, is_russian_only_letter, is_ukrainian_only_letter},
     },
-    profanity, prose,
+    prose,
 };
 
 const MAX_SUGGESTIONS: usize = 5;
@@ -27,32 +27,13 @@ const MAX_AFTER_CORRECTED: usize = 4;
 
 pub fn suggest(predictor: &mut Predictor, before: &str, after: &str) -> Vec<Suggestion> {
     let normalized = apostrophes::normalize(before);
-    if text_follows(after) || prose::utf16_len(before) > prose::MAX_BUFFER {
-        return Vec::new();
-    }
-    let line = normalized.rsplit('\n').next().unwrap_or(&normalized);
-    if prose::utf16_len(line) > prose::MAX_LINE
-        || prose::is_command_line(line)
-        || in_code(&normalized, line, after)
-    {
-        return Vec::new();
-    }
-    let word_end = line
-        .char_indices()
-        .rev()
-        .find(|&(_, c)| prose::is_word_char(c))
-        .map(|(at, c)| at + c.len_utf8());
-    let Some(word_end) = word_end else {
+    let Some(line) = live_line(&normalized, before, after) else {
         return Vec::new();
     };
-    let word_start = line[..word_end]
-        .char_indices()
-        .rev()
-        .take_while(|&(_, c)| prose::is_word_char(c))
-        .last()
-        .map_or(word_end, |(at, _)| at);
-    // A leading apostrophe is a quote, not part of the word.
-    let word_start = word_end - line[word_start..word_end].trim_start_matches('\'').len();
+    let Some(span) = finished_span(line) else {
+        return Vec::new();
+    };
+    let (word_start, word_end) = (span.start, span.end);
     if word_start == word_end
         || !prose::may_precede_word(line, word_start)
         || !prose::is_prose_token(prose::token_around(line, word_start, word_end))
@@ -62,12 +43,66 @@ pub fn suggest(predictor: &mut Predictor, before: &str, after: &str) -> Vec<Sugg
     let mut suggestions = if word_end == line.len() {
         at_word_end(predictor, &normalized, line, word_start)
     } else {
-        after_word(predictor, &normalized, line, word_start, word_end)
+        after_word(
+            predictor,
+            &LineCtx {
+                before: &normalized,
+                line,
+            },
+            &FinishedWord {
+                start: word_start,
+                end: word_end,
+            },
+        )
     };
+    polish(&mut suggestions, before);
+    suggestions.truncate(MAX_SUGGESTIONS);
+    suggestions
+}
+
+/// The last line of `normalized`, when suggesting there is offered at all.
+fn live_line<'a>(normalized: &'a str, before: &str, after: &str) -> Option<&'a str> {
+    if text_follows(after) || prose::utf16_len(before) > prose::MAX_BUFFER {
+        return None;
+    }
+    let line = normalized.rsplit('\n').next().unwrap_or(normalized);
+    if prose::utf16_len(line) > prose::MAX_LINE
+        || prose::is_command_line(line)
+        || in_code(normalized, line, after)
+    {
+        return None;
+    }
+    Some(line)
+}
+
+/// Span of the word at the end of `line`, if the line ends in one.
+fn finished_span(line: &str) -> Option<FinishedWord> {
+    let word_end = line
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| prose::is_word_char(c))
+        .map(|(at, c)| at + c.len_utf8())?;
+    let head = line.get(..word_end).unwrap_or(line);
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| prose::is_word_char(c))
+        .last()
+        .map_or(word_end, |(at, _)| at);
+    // A leading apostrophe is a quote, not part of the word.
+    let tail = head.get(start..word_end).unwrap_or("");
+    let start = word_end - tail.trim_start_matches('\'').len();
+    Some(FinishedWord {
+        start,
+        end: word_end,
+    })
+}
+
+/// Corrections count characters; restore the typed apostrophes.
+fn polish(suggestions: &mut [Suggestion], before: &str) {
     let apostrophe = apostrophes::typed_in(before);
-    for suggestion in &mut suggestions {
+    for suggestion in suggestions.iter_mut() {
         if suggestion.kind == SuggestionKind::Correction {
-            // `replace` counted characters; bytes differ with `’`.
             let characters = suggestion.replace;
             suggestion.replace = before
                 .chars()
@@ -79,8 +114,6 @@ pub fn suggest(predictor: &mut Predictor, before: &str, after: &str) -> Vec<Sugg
         let insert = std::mem::take(&mut suggestion.insert);
         suggestion.insert = apostrophes::restore(insert, apostrophe);
     }
-    suggestions.truncate(MAX_SUGGESTIONS);
-    suggestions
 }
 
 /// Whether something follows the cursor on its line, which what is offered
@@ -146,6 +179,43 @@ fn at_word_end(
     suggestions
 }
 
+/// The dictionary offered the typed word itself, in any casing.
+fn same_word(candidate: &str, word: &str) -> bool {
+    apostrophes::normalize(candidate)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .eq(word.chars().flat_map(char::to_lowercase))
+}
+
+/// What is known about the typed word's dictionary entry.
+struct ExactState {
+    found_id: Option<u32>,
+    language: Option<LineLanguage>,
+}
+
+fn letters_opposite(typed: &str, language: Option<LineLanguage>) -> bool {
+    match language {
+        Some(LineLanguage::Russian) => typed.chars().any(is_ukrainian_only_letter),
+        Some(LineLanguage::Ukrainian) => typed.chars().any(is_russian_only_letter),
+        None => false,
+    }
+}
+
+/// The typed word is exclusively in the other language's alphabet.
+fn exact_opposite(predictor: &Predictor, typed: &str, state: &ExactState) -> bool {
+    state.found_id.map_or_else(
+        || letters_opposite(typed, state.language),
+        |id| opposite_exclusive_word(&predictor.model, id, state.language),
+    )
+}
+
+/// Score of the exact word, when it may be offered.
+fn exact_score(predictor: &Predictor, found_id: Option<u32>, opposite: bool) -> Option<f64> {
+    found_id
+        .filter(|&id| predictor.model.eligible(id) && !opposite)
+        .map(|id| word_score(&predictor.model, id))
+}
+
 fn dictionary_completions(predictor: &Predictor, line: &str, word: &str) -> Vec<Suggestion> {
     let Some(spell) = &predictor.spell else {
         return Vec::new();
@@ -157,48 +227,107 @@ fn dictionary_completions(predictor: &Predictor, line: &str, word: &str) -> Vec<
     let typed = word.to_lowercase();
     let language = predictor.query.language();
     let found_id = predictor.model.vocab.find(&typed);
-    let exact_opposite = found_id.map_or_else(
-        || match language {
-            Some(LineLanguage::Russian) => typed.chars().any(is_ukrainian_only_letter),
-            Some(LineLanguage::Ukrainian) => typed.chars().any(is_russian_only_letter),
-            None => false,
-        },
-        |id| opposite_exclusive_word(&predictor.model, id, language),
-    );
-    let exact_score = found_id
-        .filter(|&id| predictor.model.eligible(id) && !exact_opposite)
-        .map(|id| word_score(&predictor.model, id));
+    let exact_state = ExactState { found_id, language };
+    let exact_opposite = exact_opposite(predictor, &typed, &exact_state);
+    let exact_score = exact_score(predictor, found_id, exact_opposite);
     let candidates = spell.completions(line, word);
-    let word_itself_returned = candidates.iter().any(|candidate| {
-        apostrophes::normalize(candidate)
-            .chars()
-            .flat_map(char::to_lowercase)
-            .eq(word.chars().flat_map(char::to_lowercase))
-    });
-    if exact_score.is_none()
-        && !exact_opposite
-        && (predictor.model.knows(&typed) || word_itself_returned)
-    {
+    let word_itself_returned = candidates
+        .iter()
+        .any(|candidate| same_word(candidate, word));
+    let known = KnownWord {
+        exact_score,
+        opposite: exact_opposite,
+        itself_returned: word_itself_returned,
+        typed: typed.clone(),
+    };
+    if known_word(predictor, &known) {
         return Vec::new();
     }
+    let ctx = DictCtx {
+        typed: &typed,
+        word,
+        exact_score,
+        language,
+        length,
+    };
+    dictionary_candidates(predictor, &candidates, &ctx)
+}
+
+/// What one dictionary candidate is checked against.
+struct DictCtx<'a> {
+    typed: &'a str,
+    word: &'a str,
+    exact_score: Option<f64>,
+    language: Option<LineLanguage>,
+    length: usize,
+}
+
+/// Whether the typed word needs no dictionary help.
+struct KnownWord {
+    exact_score: Option<f64>,
+    opposite: bool,
+    itself_returned: bool,
+    typed: String,
+}
+
+fn known_word(predictor: &Predictor, word: &KnownWord) -> bool {
+    word.exact_score.is_none()
+        && !word.opposite
+        && (predictor.model.knows(&word.typed) || word.itself_returned)
+}
+
+/// A candidate must beat the exact word by the finished-word factor.
+fn clears_exact(
+    predictor: &Predictor,
+    candidate_id: Option<u32>,
+    exact_score: Option<f64>,
+) -> bool {
+    let Some(exact_score) = exact_score else {
+        return true;
+    };
+    let Some(candidate_id) = candidate_id else {
+        return false;
+    };
+    word_score(&predictor.model, candidate_id) > exact_score * FINISHED_WORD_FACTOR
+}
+
+/// Shape of the typed word a candidate must extend.
+struct WordShape<'a> {
+    typed: &'a str,
+    length: usize,
+}
+
+/// A candidate extends the typed word and is not forgotten or profane.
+fn offerable_candidate(predictor: &Predictor, lower: &str, typed: &WordShape<'_>) -> bool {
+    lower.starts_with(typed.typed)
+        && lower.chars().count() > typed.length
+        && lower.chars().all(prose::is_word_char)
+        && !predictor.model.meta.forgotten.contains(lower)
+        && !crate::profanity::is_profane(lower)
+}
+
+fn dictionary_candidates(
+    predictor: &Predictor,
+    candidates: &[String],
+    ctx: &DictCtx<'_>,
+) -> Vec<Suggestion> {
+    let (typed, word, exact_score, language, length) = (
+        ctx.typed,
+        ctx.word,
+        ctx.exact_score,
+        ctx.language,
+        ctx.length,
+    );
     let mut found: Vec<(Suggestion, bool)> = Vec::new();
     for candidate in candidates {
+        let candidate = candidate.as_str();
         let lower = apostrophes::normalize(&candidate).to_lowercase();
-        let extends = lower.starts_with(&typed)
-            && lower.chars().count() > length
-            && lower.chars().all(prose::is_word_char);
-        let unwanted = predictor.model.forgotten.contains(&lower) || profanity::is_profane(&lower);
-        if !extends || unwanted {
+        if !offerable_candidate(predictor, &lower, &WordShape { typed, length }) {
             continue;
         }
         let candidate_id = predictor.model.vocab.find(&lower);
-        if let Some(exact_score) = exact_score {
-            let Some(candidate_id) = candidate_id else {
-                continue;
-            };
-            if word_score(&predictor.model, candidate_id) <= exact_score * FINISHED_WORD_FACTOR {
-                continue;
-            }
+        if !clears_exact(predictor, candidate_id, exact_score) {
+            continue;
         }
         let opposite = opposite_dictionary_word(&predictor.model, &lower, candidate_id, language);
         let rest: String = candidate.chars().skip(length).collect();
@@ -256,8 +385,10 @@ fn next_words(model: &Model, before: &str, lead: &str) -> Option<Suggestion> {
     let previous = model.resolve(context.u, &u);
     let words = next_words::phrase(
         model,
-        previous,
-        model.vocab.find(&v)?,
+        &next_words::PhraseStart {
+            u: previous,
+            v: model.vocab.find(&v)?,
+        },
         NEXT_WORD_PROBABILITY,
     );
     (!words.is_empty()).then(|| Suggestion {
@@ -269,17 +400,31 @@ fn next_words(model: &Model, before: &str, lead: &str) -> Option<Suggestion> {
 
 /// The cursor stands behind spaces or punctuation that follow a word. A
 /// correction's `replace` is in characters here.
-fn after_word(
-    predictor: &Predictor,
-    before: &str,
-    line: &str,
-    word_start: usize,
-    word_end: usize,
-) -> Vec<Suggestion> {
-    let word = &line[word_start..word_end];
-    let trailing = &line[word_end..];
+/// The full text and its last line.
+struct LineCtx<'a> {
+    before: &'a str,
+    line: &'a str,
+}
+
+/// The word just finished, by its span in `line`.
+struct FinishedWord {
+    start: usize,
+    end: usize,
+}
+
+fn after_word(predictor: &Predictor, ctx: &LineCtx<'_>, span: &FinishedWord) -> Vec<Suggestion> {
+    let (before, line) = (ctx.before, ctx.line);
+    let word = line.get(span.start..span.end).unwrap_or("");
+    let trailing = line.get(span.end..).unwrap_or("");
     let mut suggestions = Vec::new();
-    suggestions.extend(correction(predictor, &line[..word_end], word, trailing));
+    suggestions.extend(correction(
+        predictor,
+        &CorrectionWord {
+            line: line.get(..span.end).unwrap_or(""),
+            word,
+            trailing,
+        },
+    ));
     let spaced = trailing.ends_with([' ', '\t']);
     if spaced || trailing.ends_with([',', ';', ')', '"']) {
         // The words follow what was typed, so only the separator is added.
@@ -290,7 +435,15 @@ fn after_word(
     suggestions
 }
 
-fn correction(predictor: &Predictor, line: &str, word: &str, trailing: &str) -> Option<Suggestion> {
+/// The word being corrected, with what follows it.
+struct CorrectionWord<'a> {
+    line: &'a str,
+    word: &'a str,
+    trailing: &'a str,
+}
+
+fn correction(predictor: &Predictor, target: &CorrectionWord<'_>) -> Option<Suggestion> {
+    let (line, word, trailing) = (target.line, target.word, target.trailing);
     let spell = predictor.spell.as_ref()?;
     if trailing.chars().count() > MAX_AFTER_CORRECTED
         || !trailing.chars().all(|c| AFTER_CORRECTED.contains(c))
@@ -300,7 +453,7 @@ fn correction(predictor: &Predictor, line: &str, word: &str, trailing: &str) -> 
     }
     let corrected = spell.correction(line, word)?;
     let lower = corrected.to_lowercase();
-    if corrected == word || predictor.model.forgotten.contains(&lower) {
+    if corrected == word || predictor.model.meta.forgotten.contains(&lower) {
         return None;
     }
     Some(Suggestion {

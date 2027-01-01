@@ -14,6 +14,8 @@
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 mod apostrophes;
+#[cfg(test)]
+mod model_safety_tests;
 mod ngram;
 mod predictor;
 mod profanity;

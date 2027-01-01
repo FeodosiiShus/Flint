@@ -17,11 +17,15 @@
 //!   edit-distance-1 real word at learn time; habitual slips of a word the user
 //!   also types are never offered; pastes never make a word suggestible.
 
+mod canon;
 mod hygiene;
+mod learn;
 mod maintenance;
 pub mod model;
 pub mod next_words;
 pub mod query;
+pub mod read;
+mod session;
 pub mod snapshot;
 mod structures;
 pub mod text;
