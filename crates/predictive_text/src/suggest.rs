@@ -332,8 +332,8 @@ fn dictionary_completions(predictor: &Predictor, line: &str, word: &str) -> Vec<
 }
 
 fn word_score(model: &Model, id: u32) -> f64 {
-    let count = model.count.get(id as usize).copied().unwrap_or(0.0);
-    count as f64 + model.params.mu1 * model.p0(id)
+    let count = model.counts.count.get(id as usize).copied().unwrap_or(0.0);
+    f64::from(count) + model.params.mu1 * model.p0(id)
 }
 
 /// The words following the last word of `before`, written after `lead`.
@@ -353,12 +353,14 @@ fn next_words(model: &Model, before: &str, lead: &str) -> Option<Suggestion> {
         return None;
     }
     let previous = model.resolve(context.u, &u);
-    let words = next_words::phrase(next_words::Start {
+    let words = next_words::phrase(
         model,
-        u: previous,
-        v: model.vocab.find(&v)?,
-        threshold: NEXT_WORD_PROBABILITY,
-    });
+        &next_words::PhraseStart {
+            u: previous,
+            v: model.vocab.find(&v)?,
+            threshold: NEXT_WORD_PROBABILITY,
+        },
+    );
     (!words.is_empty()).then(|| Suggestion {
         replace: 0,
         insert: format!("{lead}{}", words.join(" ")),
