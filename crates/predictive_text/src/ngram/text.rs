@@ -11,8 +11,9 @@ pub const BOS: &str = "<s>";
 const MAX_GAP: usize = 64;
 
 /// One side of a left context.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Slot {
+    #[default]
     /// Unknown: code or symbols broke the chain.
     None,
     /// Sentence or line start.
@@ -23,7 +24,7 @@ pub enum Slot {
 
 /// Left context of a word: `v` is the word right before it, `u` the one before
 /// `v`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     pub u: Slot,
     pub v: Slot,
@@ -55,11 +56,16 @@ fn classify_gap(gap: &str) -> Gap {
     kind
 }
 
+/// `text[..end]` when `end` is a valid byte offset, else the whole text.
+fn prefix(text: &str, end: usize) -> &str {
+    text.get(..end).unwrap_or(text)
+}
+
 /// Start of the gap ending at `end`: walks back over non-word characters,
 /// at most [`MAX_GAP`] of them.
 fn gap_start(text: &str, end: usize) -> usize {
-    let mut at = end;
-    for (steps, (i, c)) in text[..end].char_indices().rev().enumerate() {
+    let mut at = end.min(text.len());
+    for (steps, (i, c)) in prefix(text, end).char_indices().rev().enumerate() {
         if steps >= MAX_GAP || is_word_code(c) {
             break;
         }
@@ -70,28 +76,28 @@ fn gap_start(text: &str, end: usize) -> usize {
 
 /// The prose word ending at `end`, lowercased into `out`; returns its start,
 /// or `None` when the token looks like code (glued to a symbol, camelCase).
+/// Whether the character before `start` can precede a prose word.
+fn preceded(text: &str, start: usize) -> bool {
+    prefix(text, start)
+        .chars()
+        .next_back()
+        .is_none_or(|before| matches!(before, ' ' | '\t' | '\n' | '-') || is_soft_wrap(before))
+}
+
 fn word_ending_at(text: &str, end: usize, out: &mut String) -> Option<usize> {
+    let end = prefix(text, end).len();
     let mut start = end;
-    for (i, c) in text[..end].char_indices().rev() {
+    for (i, c) in prefix(text, end).char_indices().rev() {
         if !is_word_code(c) {
             break;
         }
         start = i;
     }
-    if start == end {
+    if start == end || !preceded(text, start) {
         return None;
     }
-    if let Some(before) = text[..start].chars().next_back()
-        && !(matches!(before, ' ' | '\t' | '\n' | '-') || is_soft_wrap(before))
-    {
-        return None;
-    }
-    let word = &text[start..end];
-    let bytes = word.as_bytes();
-    if bytes
-        .windows(2)
-        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
-    {
+    let word = text.get(start..end)?;
+    if is_camel_word(word) {
         return None;
     }
     out.clear();
@@ -101,9 +107,33 @@ fn word_ending_at(text: &str, end: usize, out: &mut String) -> Option<usize> {
     Some(start)
 }
 
+/// Whether `word` has a lowercase-to-uppercase step (`fooBar`).
+fn is_camel_word(word: &str) -> bool {
+    word.as_bytes().windows(2).any(|pair| {
+        matches!(pair, [lower, upper] if lower.is_ascii_lowercase() && upper.is_ascii_uppercase())
+    })
+}
+
+fn none_context() -> Context {
+    Context {
+        u: Slot::None,
+        v: Slot::None,
+    }
+}
+
+/// Buffers for the two context slots of `context_before`.
+pub struct ContextWords<'a> {
+    /// Buffer of the word before the word before.
+    pub u: &'a mut String,
+    /// Buffer of the previous word.
+    pub v: &'a mut String,
+}
+
 /// Left context of the word starting at byte `end` of `text`. Word slots are
-/// lowercased into `u` / `v`.
-pub fn context_before(text: &str, end: usize, u: &mut String, v: &mut String) -> Context {
+/// lowercased into `words.u` / `words.v`.
+pub fn context_before(text: &str, end: usize, words: ContextWords<'_>) -> Context {
+    let ContextWords { u, v } = words;
+    let end = prefix(text, end).len();
     let g1 = gap_start(text, end);
     if g1 == 0 {
         return Context {
@@ -111,13 +141,8 @@ pub fn context_before(text: &str, end: usize, u: &mut String, v: &mut String) ->
             v: Slot::Bos,
         };
     }
-    match classify_gap(&text[g1..end]) {
-        Gap::Break => {
-            return Context {
-                u: Slot::None,
-                v: Slot::None,
-            };
-        }
+    match classify_gap(text.get(g1..end).unwrap_or("")) {
+        Gap::Break => return none_context(),
         Gap::Stop => {
             return Context {
                 u: Slot::None,
@@ -127,11 +152,12 @@ pub fn context_before(text: &str, end: usize, u: &mut String, v: &mut String) ->
         Gap::Join => {}
     }
     let Some(prev) = word_ending_at(text, g1, v) else {
-        return Context {
-            u: Slot::None,
-            v: Slot::None,
-        };
+        return none_context();
     };
+    context_after(text, prev, u)
+}
+
+fn context_after(text: &str, prev: usize, u: &mut String) -> Context {
     let g2 = gap_start(text, prev);
     if g2 == 0 {
         return Context {
@@ -139,7 +165,7 @@ pub fn context_before(text: &str, end: usize, u: &mut String, v: &mut String) ->
             v: Slot::Word,
         };
     }
-    match classify_gap(&text[g2..prev]) {
+    match classify_gap(text.get(g2..prev).unwrap_or("")) {
         Gap::Break => Context {
             u: Slot::None,
             v: Slot::Word,
