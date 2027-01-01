@@ -115,7 +115,7 @@ impl FolderChanges {
         // Only a folder the user has trusted may run hooks or repo config here,
         // exactly as in the editor: ask the same store, by this folder's path.
         let is_trusted = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
-            .is_some_and(|trusted| trusted.read(cx).can_trust_path(&found.work_directory, cx));
+            .is_some_and(|trusted| trusted.read(cx).can_trust_path(&real_work_directory, cx));
         backend.set_trusted(is_trusted);
         let repository = cx.new(|cx| {
             Repository::for_folder(backend.clone(), found.work_directory.into(), fs.clone(), cx)

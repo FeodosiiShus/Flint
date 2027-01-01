@@ -16,8 +16,6 @@ impl GitPanel {
             (false, "You must resolve conflicts before committing")
         } else if self.commit_blocked_by_buffer_error() {
             (false, "The commit message could not be loaded")
-        } else if self.is_loading_commit_message() || !self.status_read {
-            (false, "Loading the commit message")
         } else if !allow_empty_index
             && !self.has_staged_changes()
             && !self.has_tracked_changes()
@@ -27,6 +25,10 @@ impl GitPanel {
             (false, "No changes to commit")
         } else if self.pending_commit.is_some() {
             (false, "Commit in progress")
+        } else if self.is_loading_commit_message()
+            || (self.detached_repository.is_some() && !self.status_read)
+        {
+            (false, "Loading the commit message")
         } else if !self.has_commit_message(cx) {
             (false, "No commit message")
         } else if !self.has_write_access(cx) {

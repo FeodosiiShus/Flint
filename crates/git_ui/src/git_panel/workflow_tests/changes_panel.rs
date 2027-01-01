@@ -147,8 +147,20 @@ fn open_changes_panel(harness: &mut Harness) {
 }
 
 #[cfg(unix)]
-fn click_changes_row(harness: &mut Harness, repo_path: &str) {
+async fn click_changes_row(harness: &mut Harness, repo_path: &str) {
     let selector = format!("git_changes_entry_{repo_path}");
+    let bounds_selector = selector.clone();
+    harness
+        .wait_for(&selector, |harness| {
+            harness.cx.update(|window, _| window.refresh());
+            harness.cx.run_until_parked();
+            harness
+                .cx
+                .debug_bounds_with_prefix(&bounds_selector)
+                .into_iter()
+                .any(|(name, _)| name == bounds_selector)
+        })
+        .await;
     let bounds = harness
         .cx
         .debug_bounds_with_prefix(&selector)
@@ -183,7 +195,7 @@ async fn staging_and_restoring_work_from_a_row_without_text_changes(cx: &mut Tes
     open_changes_panel(&mut harness);
 
     // Stage the line-ending change from its row, the way the user does.
-    click_changes_row(&mut harness, "src/crlf.txt");
+    click_changes_row(&mut harness, "src/crlf.txt").await;
     // The click opens a fresh diff whose files load from git in the
     // background; wait until the clicked file's row is there.
     harness
@@ -204,7 +216,7 @@ async fn staging_and_restoring_work_from_a_row_without_text_changes(cx: &mut Tes
 
     // The same row unstages it again: Toggle Staged on a fully staged file
     // with no lines to show unstages the whole file.
-    click_changes_row(&mut harness, "src/crlf.txt");
+    click_changes_row(&mut harness, "src/crlf.txt").await;
     harness
         .wait_for("the staged file's row", |harness| {
             active_file_path(harness).as_deref() == Some("src/crlf.txt")
@@ -237,7 +249,7 @@ async fn staging_and_restoring_work_from_a_row_without_text_changes(cx: &mut Tes
     harness
         .wait_for_status(&root, &[" M src/greet.ts", "MM src/crlf.txt"])
         .await;
-    click_changes_row(&mut harness, "src/crlf.txt");
+    click_changes_row(&mut harness, "src/crlf.txt").await;
     harness
         .wait_for("the staged and unstaged file's row", |harness| {
             active_file_path(harness).as_deref() == Some("src/crlf.txt")
@@ -253,7 +265,7 @@ async fn staging_and_restoring_work_from_a_row_without_text_changes(cx: &mut Tes
     );
 
     // Restore the permission change from its row.
-    click_changes_row(&mut harness, "src/greet.ts");
+    click_changes_row(&mut harness, "src/greet.ts").await;
     harness
         .wait_for("the restored file's row", |harness| {
             active_file_path(harness).as_deref() == Some("src/greet.ts")
@@ -450,7 +462,7 @@ async fn the_toolbar_buttons_act_on_a_row_without_changed_lines(cx: &mut TestApp
     open_changes_panel(&mut harness);
 
     // The Stage button on the row stages the whole file.
-    click_changes_row(&mut harness, "src/crlf.txt");
+    click_changes_row(&mut harness, "src/crlf.txt").await;
     harness
         .wait_for("the clicked file's row", |harness| {
             active_file_path(harness).as_deref() == Some("src/crlf.txt")
@@ -467,7 +479,7 @@ async fn the_toolbar_buttons_act_on_a_row_without_changed_lines(cx: &mut TestApp
         .await;
 
     // The Unstage button on the same row unstages it again.
-    click_changes_row(&mut harness, "src/crlf.txt");
+    click_changes_row(&mut harness, "src/crlf.txt").await;
     harness
         .wait_for("the staged file's row", |harness| {
             active_file_path(harness).as_deref() == Some("src/crlf.txt")

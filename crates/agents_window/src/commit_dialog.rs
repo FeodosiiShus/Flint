@@ -278,7 +278,7 @@ impl AgentsWindow {
 pub(crate) fn open_commit_dialog(
     agents_window: Entity<AgentsWindow>,
     thread: Entity<crate::thread::AgentThread>,
-    folder: PathBuf,
+    _folder: PathBuf,
     agent_working: bool,
     window: &mut Window,
     cx: &mut App,
@@ -296,13 +296,16 @@ pub(crate) fn open_commit_dialog(
     if modal_layer.read(cx).has_active_modal() {
         return;
     }
-    let Some((repository, _)) =
+    let Some((repository, folder)) =
         agents_window.read_with(cx, |agents, cx| agents.commit_target(&thread, cx))
     else {
+        // The folder bound above is not in scope here; name the folder the
+        // session works in now, which is the one `commit_target` just refused.
+        let current = thread.read(cx).working_directory().to_path_buf();
         git_ui_core::prompt_could_not_open_commit_dialog(
             window,
             cx,
-            &format!("{} is not in a Git repository", folder.display()),
+            &format!("{} is not in a Git repository", current.display()),
         );
         return;
     };
