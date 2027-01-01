@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui::Modifiers;
 
 use super::rows::TreeRow;
+use super::{FolderListings, TreeDisplay, TreeSelection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryActivation {
@@ -109,4 +110,113 @@ pub(crate) enum ClickOutcome {
     Marked,
     ToggleDirectory,
     OpenFile,
+}
+
+pub(crate) struct SelectionParts<'a> {
+    pub(crate) selection: &'a mut TreeSelection,
+    pub(crate) listings: &'a mut FolderListings,
+    pub(crate) display: &'a mut TreeDisplay,
+}
+
+pub(crate) fn open_kind(parts: &SelectionParts<'_>, rows: &[TreeRow]) -> EntryActivation {
+    match parts.selection.focused() {
+        Some(focused) => selected_entry_kind(rows, focused),
+        None => EntryActivation::Nothing,
+    }
+}
+
+pub(crate) fn collapse(parts: &mut SelectionParts<'_>, rows: &[TreeRow]) -> CollapseOutcome {
+    let SelectionParts {
+        selection,
+        listings,
+        display,
+    } = parts;
+    let Some(focused) = selection.focused().map(Path::to_path_buf) else {
+        return CollapseOutcome::Nothing;
+    };
+    let outcome = collapse_outcome(rows, &focused);
+    match outcome {
+        CollapseOutcome::Collapse => {
+            listings.collapse(&focused);
+            selection.focus(&focused);
+            display.invalidate_rows();
+        }
+        CollapseOutcome::FocusParent(index) => {
+            if let Some(path) = focus_at(rows, index) {
+                selection.focus(&path);
+                display.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            }
+        }
+        CollapseOutcome::Nothing => {}
+    }
+    outcome
+}
+
+pub(crate) fn expand(parts: &mut SelectionParts<'_>, rows: &[TreeRow]) -> ExpandOutcome {
+    let SelectionParts {
+        selection,
+        listings,
+        display,
+    } = parts;
+    let Some(focused) = selection.focused().map(Path::to_path_buf) else {
+        return ExpandOutcome::Nothing;
+    };
+    let outcome = expand_outcome(rows, &focused);
+    match outcome {
+        ExpandOutcome::Expand => {
+            listings.expand(&focused);
+            display.invalidate_rows();
+        }
+        ExpandOutcome::FocusNext => {
+            if let Some(index) = row_index_of(rows, &focused)
+                && let Some(next) = selection.next_plain_row(rows, index)
+            {
+                if let Some(path) = focus_at(rows, next) {
+                    selection.focus(&path);
+                    display.scroll_to_item(next, gpui::ScrollStrategy::Nearest);
+                }
+            }
+        }
+        ExpandOutcome::OpenFile | ExpandOutcome::Nothing => {}
+    }
+    outcome
+}
+
+pub(crate) fn click(parts: &mut SelectionParts<'_>, click: ClickRow) -> ClickOutcome {
+    let ClickRow {
+        rows,
+        path,
+        modifiers,
+    } = click;
+    let rows = &rows;
+    let path = path.as_path();
+    if modifiers.shift {
+        parts.selection.focus_marking_range(rows, path);
+        return ClickOutcome::Marked;
+    }
+    if modifiers.secondary() {
+        parts.selection.toggle_mark_focus(path);
+        return ClickOutcome::Marked;
+    }
+    parts.selection.select_only(path);
+    if selected_entry_kind(rows, path) == EntryActivation::ToggleDirectory {
+        ClickOutcome::ToggleDirectory
+    } else {
+        ClickOutcome::OpenFile
+    }
+}
+
+pub(crate) fn toggle_directory(
+    parts: &mut SelectionParts<'_>,
+    directory: &Path,
+) -> Option<Vec<PathBuf>> {
+    if parts.listings.collapse(directory) {
+        parts.display.invalidate_rows();
+        return None;
+    }
+    let mut shown = parts.listings.expanded_under(directory);
+    shown.push(directory.to_path_buf());
+    parts.listings.expand(directory);
+    parts.display.invalidate_rows();
+    Some(shown)
 }

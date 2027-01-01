@@ -234,8 +234,10 @@ impl Inspector {
     ) {
         let (vanished, paths) = partition_existing_paths(self.fs.as_ref(), paths);
         if !vanished.is_empty() {
-            self.file_tree.forget_selection_under(&vanished);
-            self.file_tree.remove_paths_from_filter(&vanished);
+            self.file_tree.selection.forget_under(&vanished);
+            if self.file_tree.filter.remove_paths(&vanished) {
+                self.file_tree.display.invalidate_rows();
+            }
             cx.notify();
         }
         if paths.is_empty() {
@@ -283,8 +285,10 @@ impl Inspector {
                     }
                 }
                 if let Some((_, last)) = created.last() {
-                    let rows = this.tree_rows();
-                    this.file_tree.select_path(last, &rows);
+                    let __edit = this.name_edit().cloned();
+                    let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
+                    this.file_tree.selection.select_only(last);
+                    this.file_tree.display.scroll_to_path(&rows, last);
                 }
                 if !failures.is_empty() {
                     let detail = failures
@@ -343,18 +347,23 @@ impl Inspector {
         let selection_end = name_edit_selection_end(replaces.is_none(), is_directory, &name);
         let selection = selection.unwrap_or(0..selection_end);
         let searching = self.file_tree.filter.has_query()
-            || !self.file_tree.filter.editor().read(cx).text(cx).is_empty();
+            || !self.file_tree.filter.editor.read(cx).text(cx).is_empty();
         if searching {
-            self.file_tree.filter.editor().update(cx, |editor, cx| {
+            self.file_tree.filter.editor.update(cx, |editor, cx| {
                 editor.set_text("", window, cx);
             });
-            self.set_filter(String::new(), cx);
+            self.file_tree.set_filter(
+                String::new(),
+                self.file_tree
+                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                cx,
+            );
         }
         for ancestor in
             super::file_tree::folder_listings::ancestors_to_expand(&self.directory, &directory)
         {
             self.file_tree.listings.expand(&ancestor);
-            self.load_directory(ancestor, cx);
+            self.file_tree.listings.load(self.fs.clone(), ancestor, cx);
         }
         let reloads = replaces.is_none();
         let edit_directory = directory.clone();
@@ -377,7 +386,8 @@ impl Inspector {
             super::file_tree::reload_directory(self, &edit_directory, cx);
         }
         let shows_name_edit = self
-            .tree_rows()
+            .file_tree
+            .tree_rows(&self.changes.clone(), self.name_edit().cloned().as_ref())
             .iter()
             .any(|row| matches!(row, TreeRow::NameEdit { .. }));
         if self
@@ -387,7 +397,8 @@ impl Inspector {
         {
             self.file_tree.display.invalidate_rows();
         }
-        let rows = self.tree_rows();
+        let __edit = self.name_edit().cloned();
+        let rows = self.file_tree.tree_rows(&self.changes, __edit.as_ref());
         if let Some(index) = rows
             .iter()
             .position(|row| matches!(row, TreeRow::NameEdit { .. }))

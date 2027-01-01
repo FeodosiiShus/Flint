@@ -115,7 +115,10 @@ impl Inspector {
             .into_iter()
             .filter(|folder| self.is_in_open_folders(folder))
             .collect::<HashSet<_>>();
-        folders.extend(self.visible_chain_folders());
+        folders.extend(
+            self.file_tree
+                .visible_chain_folders(&self.changes.clone(), self.name_edit().cloned().as_ref()),
+        );
         folders.extend(
             self.tabs
                 .iter()
@@ -156,7 +159,9 @@ impl Inspector {
         for path in changed_open_files(&self.tabs, &changes) {
             self.read_file_again(&path, window, cx);
         }
-        let chain_folders = self.visible_chain_folders();
+        let chain_folders = self
+            .file_tree
+            .visible_chain_folders(&self.changes.clone(), self.name_edit().cloned().as_ref());
         for folder in folders_to_load(
             &self.file_tree.listings,
             FoldersToLoad {
@@ -165,13 +170,25 @@ impl Inspector {
                 chain_folders: &chain_folders,
             },
         ) {
-            self.load_directory(folder, cx);
+            self.file_tree.listings.load(self.fs.clone(), folder, cx);
         }
         if !changes.listings.is_empty() || !changes.folders.is_empty() {
-            self.invalidate_filter_index(cx);
-            self.refresh_ignored(cx);
-            self.rerun_filter(cx);
-            self.check_deleted_files(window, cx);
+            self.file_tree.invalidate_filter_index(cx);
+            self.file_tree
+                .ignored
+                .refresh(self.fs.clone(), self.directory.clone(), cx);
+            self.file_tree.rerun_filter(
+                self.file_tree
+                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                cx,
+            );
+            self.file_tree.check_deleted_files(
+                &self.changes.clone(),
+                self.fs.clone(),
+                self.changes_view.clone(),
+                window,
+                cx,
+            );
         }
     }
 
@@ -191,12 +208,24 @@ impl Inspector {
         let mut directories = super::file_tree::expanded_folders(&self.file_tree.listings);
         directories.push(self.directory.clone());
         for directory in directories {
-            self.load_directory(directory, cx);
+            self.file_tree.listings.load(self.fs.clone(), directory, cx);
         }
-        self.invalidate_filter_index(cx);
-        self.refresh_ignored(cx);
-        self.rerun_filter(cx);
-        self.check_deleted_files(window, cx);
+        self.file_tree.invalidate_filter_index(cx);
+        self.file_tree
+            .ignored
+            .refresh(self.fs.clone(), self.directory.clone(), cx);
+        self.file_tree.rerun_filter(
+            self.file_tree
+                .search_context_for(self.fs.clone(), self.directory.clone()),
+            cx,
+        );
+        self.file_tree.check_deleted_files(
+            &self.changes.clone(),
+            self.fs.clone(),
+            self.changes_view.clone(),
+            window,
+            cx,
+        );
     }
 
     /// Reads an open file again, after the reading that is under way, if there is one.

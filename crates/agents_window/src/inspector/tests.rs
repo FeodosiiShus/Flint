@@ -146,7 +146,7 @@ fn filter_paths(inspector: &Inspector) -> Vec<PathBuf> {
     inspector
         .file_tree
         .filter
-        .results()
+        .results
         .iter()
         .map(|found| found.path.clone())
         .collect()
@@ -154,7 +154,7 @@ fn filter_paths(inspector: &Inspector) -> Vec<PathBuf> {
 
 fn listing(inspector: &Inspector, directory: &Path) -> Vec<String> {
     match inspector.file_tree.listings.listing(directory) {
-        Some(Listing::Loaded(entries)) => names(entries),
+        Some(Listing::Loaded(entries)) => names(&entries),
         Some(Listing::Loading) => vec!["<loading>".to_string()],
         Some(Listing::Failed(error)) => vec![format!("<failed: {error}>")],
         None => Vec::new(),
@@ -207,9 +207,19 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     inspector.update(cx, |inspector, cx| {
-        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
+            &mut crate::inspector::file_tree::selection::SelectionParts {
+                selection: &mut inspector.file_tree.selection,
+                listings: &mut inspector.file_tree.listings,
+                display: &mut inspector.file_tree.display,
+            },
+            &path("src"),
+        ) {
             for directory in to_load {
-                inspector.load_directory(directory, cx);
+                inspector
+                    .file_tree
+                    .listings
+                    .load(inspector.fs.clone(), directory, cx);
             }
         }
         inspector.sync_disk_watch(cx);
@@ -219,9 +229,19 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
     inspector.update(cx, |inspector, cx| {
         assert!(inspector.file_tree.listings.is_expanded(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
-        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
+            &mut crate::inspector::file_tree::selection::SelectionParts {
+                selection: &mut inspector.file_tree.selection,
+                listings: &mut inspector.file_tree.listings,
+                display: &mut inspector.file_tree.display,
+            },
+            &path("src"),
+        ) {
             for directory in to_load {
-                inspector.load_directory(directory, cx);
+                inspector
+                    .file_tree
+                    .listings
+                    .load(inspector.fs.clone(), directory, cx);
             }
         }
         inspector.sync_disk_watch(cx);
@@ -237,15 +257,14 @@ async fn the_filter_finds_nested_files_outside_skipped_folders(cx: &mut TestAppC
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
 
-    let filter_editor = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.editor().clone()
-    });
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter.editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("Widget", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.file_tree.filter.is_searching());
+        assert!(!inspector.file_tree.filter.searching);
         assert_eq!(filter_paths(inspector), [path("src/deep/widget.rs")]);
     });
 
@@ -458,14 +477,14 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
             [(path("src/main.rs"), 3, 1), (path("notes.md"), 1, 0)]
         );
         assert_eq!(
-            inspector.change_status(&path("src/main.rs")),
+            inspector.file_tree.change_status(&path("src/main.rs")),
             Some(Color::Modified)
         );
         assert_eq!(
-            inspector.change_status(&path("notes.md")),
+            inspector.file_tree.change_status(&path("notes.md")),
             Some(Color::Created)
         );
-        assert_eq!(inspector.change_status(&path("b.txt")), None);
+        assert_eq!(inspector.file_tree.change_status(&path("b.txt")), None);
         assert!(listing(inspector, &root()).contains(&"notes.md".to_string()));
         assert_eq!(
             tab_text(inspector, &path("src/main.rs"), cx).as_deref(),
@@ -473,7 +492,10 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
         );
     });
     inspector.update(cx, |inspector, _| {
-        let rows = inspector.tree_rows();
+        let rows = inspector.file_tree.tree_rows(
+            &inspector.changes.clone(),
+            inspector.name_edit().cloned().as_ref(),
+        );
         inspector.changes = vec![
             changed_file("src/main.rs", Some("fn main() {}\n"), main_text),
             changed_file("notes.md", None, "# Notes\n"),
@@ -497,7 +519,10 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
             inspector.file_tree.display.cached_rows().is_none(),
             "the rows show the new counts"
         );
-        inspector.tree_rows();
+        inspector.file_tree.tree_rows(
+            &inspector.changes.clone(),
+            inspector.name_edit().cloned().as_ref(),
+        );
         inspector.changes = vec![
             changed_file("src/main.rs", None, "x\n"),
             changed_file("notes.md", None, "# Notes\n"),
@@ -577,7 +602,10 @@ async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContex
             .map(|change| (change.added, change.removed))
             .collect::<Vec<_>>();
         assert_eq!(counts, [(1000, 2000), (1000, 2000)]);
-        assert_eq!(inspector.total_line_counts(), Some((2000, 4000)));
+        assert_eq!(
+            inspector.file_tree.total_line_counts(&inspector.changes),
+            Some((2000, 4000))
+        );
     });
 }
 
@@ -736,7 +764,7 @@ async fn find_file_button_focuses_filter_without_terminal_button(cx: &mut TestAp
                 .read(cx)
                 .file_tree
                 .filter
-                .editor()
+                .editor
                 .focus_handle(cx)
                 .is_focused(window)
         );
@@ -967,7 +995,10 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
     inspector.update(cx, |inspector, cx| {
         inspector.changes = files.clone();
         inspector.sync_changes();
-        assert_eq!(inspector.total_line_counts(), None);
+        assert_eq!(
+            inspector.file_tree.total_line_counts(&inspector.changes),
+            None
+        );
         cx.notify();
     });
     set_changes_view(&inspector, files, cx);
@@ -999,15 +1030,14 @@ async fn filtering_with_no_matches_leaves_results_empty(cx: &mut TestAppContext)
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
-    let filter_editor = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.editor().clone()
-    });
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter.editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("zzzz-no-such-file", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.file_tree.filter.is_searching());
+        assert!(!inspector.file_tree.filter.searching);
         assert!(filter_paths(inspector).is_empty());
     });
 }
@@ -1018,9 +1048,8 @@ async fn filter_ignores_skipped_directories(cx: &mut TestAppContext) {
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
-    let filter_editor = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.editor().clone()
-    });
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter.editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("index.js", window, cx)
     });
@@ -1036,9 +1065,8 @@ async fn filter_results_are_bounded_and_deduplicated_across_queries(cx: &mut Tes
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
-    let filter_editor = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.editor().clone()
-    });
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter.editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("widget", window, cx)
     });
@@ -1171,9 +1199,19 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
-        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
+            &mut crate::inspector::file_tree::selection::SelectionParts {
+                selection: &mut inspector.file_tree.selection,
+                listings: &mut inspector.file_tree.listings,
+                display: &mut inspector.file_tree.display,
+            },
+            &path("src"),
+        ) {
             for directory in to_load {
-                inspector.load_directory(directory, cx);
+                inspector
+                    .file_tree
+                    .listings
+                    .load(inspector.fs.clone(), directory, cx);
             }
         }
         inspector.sync_disk_watch(cx);
@@ -1181,17 +1219,37 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
-        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
+            &mut crate::inspector::file_tree::selection::SelectionParts {
+                selection: &mut inspector.file_tree.selection,
+                listings: &mut inspector.file_tree.listings,
+                display: &mut inspector.file_tree.display,
+            },
+            &path("src"),
+        ) {
             for directory in to_load {
-                inspector.load_directory(directory, cx);
+                inspector
+                    .file_tree
+                    .listings
+                    .load(inspector.fs.clone(), directory, cx);
             }
         }
         inspector.sync_disk_watch(cx);
         cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
-        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
+            &mut crate::inspector::file_tree::selection::SelectionParts {
+                selection: &mut inspector.file_tree.selection,
+                listings: &mut inspector.file_tree.listings,
+                display: &mut inspector.file_tree.display,
+            },
+            &path("src"),
+        ) {
             for directory in to_load {
-                inspector.load_directory(directory, cx);
+                inspector
+                    .file_tree
+                    .listings
+                    .load(inspector.fs.clone(), directory, cx);
             }
         }
         inspector.sync_disk_watch(cx);
@@ -1218,18 +1276,27 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
     });
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(
-            inspector.change_status(Path::new("/code/app/new.rs")),
+            inspector
+                .file_tree
+                .change_status(Path::new("/code/app/new.rs")),
             Some(Color::Created)
         );
         assert_eq!(
-            inspector.change_status(Path::new("/code/app/mod.rs")),
+            inspector
+                .file_tree
+                .change_status(Path::new("/code/app/mod.rs")),
             Some(Color::Modified)
         );
         assert_eq!(
-            inspector.change_status(Path::new("/code/app/none.rs")),
+            inspector
+                .file_tree
+                .change_status(Path::new("/code/app/none.rs")),
             None
         );
-        assert_eq!(inspector.total_line_counts(), Some((3, 1)));
+        assert_eq!(
+            inspector.file_tree.total_line_counts(&inspector.changes),
+            Some((3, 1))
+        );
     });
 }
 
@@ -1365,7 +1432,10 @@ async fn a_folder_the_agent_creates_appears_in_the_tree(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
-        inspector.load_directory(path("src"), cx)
+        inspector
+            .file_tree
+            .listings
+            .load(inspector.fs.clone(), path("src"), cx)
     });
     cx.run_until_parked();
 

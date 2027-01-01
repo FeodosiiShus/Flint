@@ -395,8 +395,10 @@ pub(super) fn apply_trash_outcome(
     trashed: Vec<PathBuf>,
     failures: Vec<(PathBuf, String)>,
 ) {
-    this.file_tree.forget_selection_under(&trashed);
-    this.file_tree.remove_paths_from_filter(&trashed);
+    this.file_tree.selection.forget_under(&trashed);
+    if this.file_tree.filter.remove_paths(&trashed) {
+        this.file_tree.display.invalidate_rows();
+    }
     for path in &trashed {
         this.close_tabs_under(path, window, cx);
         if let Some(parent) = path.parent() {
@@ -404,7 +406,13 @@ pub(super) fn apply_trash_outcome(
         }
     }
     if !trashed.is_empty() {
-        this.check_deleted_files(window, cx);
+        this.file_tree.check_deleted_files(
+            &this.changes.clone(),
+            this.fs.clone(),
+            this.changes_view.clone(),
+            window,
+            cx,
+        );
     }
     if !failures.is_empty() {
         let message = trash_failure_message(trashed.len(), failures.len());
@@ -521,7 +529,8 @@ fn apply_renamed_name_edit(
     } = renamed;
     this.rename_tabs(&from, &to, cx);
     this.file_tree
-        .forget_selection_under(std::slice::from_ref(&from));
+        .selection
+        .forget_under(std::slice::from_ref(&from));
     this.rename_tree_state(&from, &to);
     let old_parent = from
         .parent()
