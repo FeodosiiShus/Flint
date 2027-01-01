@@ -33,6 +33,10 @@ if grep -rn wrong src >/dev/null 2>&1; then
   finding "$file" "$line"
   finding "$file" "$line"
 fi
+if grep -rn undefined src >/dev/null 2>&1; then
+  printf '{"reason":"compiler-message","message":{"code":{"code":"E0425"},"level":"error","message":"cannot find it","spans":[],"rendered":"error[E0425]: cannot find it"}}\n'
+  exit 101
+fi
 exit 0
 """
 
@@ -118,6 +122,14 @@ class AgentClippyTest(unittest.TestCase):
         self.assertIn("src/moved.rs:1: unwrap_used:", clippy())
         (repository / "src/moved.rs").unlink()
         self.assertEqual(clippy(), "", "the file is gone")
+        (repository / "src/new.rs").write_text("undefined\n")
+        self.assertIn("error[E0425]: cannot find it", clippy(), "code that doesn't compile")
+        # What an earlier round committed is part of the change as well, and CI compares with main.
+        environment["AGENT_TASK_SINCE"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+        (repository / "src/new.rs").write_text("wrong\n")
+        git("add", "--all")
+        git("commit", "--quiet", "--message", "The round before")
+        self.assertIn("src/new.rs:1: unwrap_used:", clippy())
 
 
 if __name__ == "__main__":
