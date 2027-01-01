@@ -23,36 +23,32 @@ actions!(
 
 impl Inspector {
     pub(crate) fn request_tree(&mut self, cx: &mut Context<Self>) {
-        self.file_tree.tree_requested = true;
-        cx.notify();
+        self.file_tree.display.request(cx);
     }
 
     pub(crate) fn request_tree_from_browse_files(&mut self, cx: &mut Context<Self>) {
-        self.file_tree.tree_requested = true;
-        self.file_tree.opened_by_browse_files = true;
-        cx.notify();
+        self.file_tree.display.request_from_browse_files(cx);
     }
 
     pub(crate) fn forget_browse_open(&mut self) {
-        self.file_tree.opened_by_browse_files = false;
+        self.file_tree.display.forget_browse_open();
     }
 
     pub(crate) fn opened_by_browse_files(&self) -> bool {
-        self.file_tree.opened_by_browse_files
+        self.file_tree.display.opened_by_browse_files()
     }
 
     pub(crate) fn shows_tree(&self) -> bool {
-        self.file_tree.tree_requested
+        self.file_tree.display.shows_tree()
     }
 
     pub(crate) fn forget_tree_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_tree.tree_requested = false;
-        self.file_tree.selection.focused = None;
-        self.file_tree.selection.marked.clear();
-        self.file_tree.filter_editor.update(cx, |editor, cx| {
+        self.file_tree.display.forget_request();
+        self.file_tree.selection.clear();
+        self.file_tree.filter.editor().update(cx, |editor, cx| {
             editor.set_text("", window, cx);
         });
-        self.keep_focus_of(&self.file_tree.filter_editor.focus_handle(cx), window, cx);
+        self.keep_focus_of(&self.file_tree.filter.editor().focus_handle(cx), window, cx);
         self.keep_focus_of(&self.file_tree.focus_handle, window, cx);
         cx.notify();
     }
@@ -60,7 +56,8 @@ impl Inspector {
     pub(crate) fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_tree(cx);
         self.file_tree
-            .filter_editor
+            .filter
+            .editor()
             .focus_handle(cx)
             .focus(window, cx);
     }
@@ -70,13 +67,15 @@ impl Inspector {
         context.add("InspectorTree");
         let filter_focused = self
             .file_tree
-            .filter_editor
+            .filter
+            .editor()
             .focus_handle(cx)
             .is_focused(window);
         let searching = filter_focused
             && !self
                 .file_tree
-                .filter_editor
+                .filter
+                .editor()
                 .read(cx)
                 .text(cx)
                 .trim()
@@ -116,14 +115,7 @@ impl Inspector {
     }
 
     fn selection_path_still_present(&self, path: &Path) -> bool {
-        self.fs.path_exists(path)
-            || self.file_tree.deleted_files.contains(path)
-            || self
-                .file_tree
-                .deleted_files
-                .iter()
-                .any(|deleted| deleted.starts_with(path))
-            || self.file_tree.unchecked_files.contains(path)
+        self.fs.path_exists(path) || self.file_tree.deleted.any_unchecked_under(path)
     }
 
     pub(crate) fn forget_selection_under(&mut self, roots: &[PathBuf]) {
@@ -178,14 +170,8 @@ impl Inspector {
     }
 
     pub(crate) fn remove_paths_from_filter(&mut self, paths: &[PathBuf]) {
-        let before = self.file_tree.filter_results.len();
-        self.file_tree.filter_results.retain(|found| {
-            !paths
-                .iter()
-                .any(|path| found.path.as_path() == path.as_path() || found.path.starts_with(path))
-        });
-        if self.file_tree.filter_results.len() != before {
-            self.file_tree.tree_rows = None;
+        if self.file_tree.filter.remove_paths(paths) {
+            self.file_tree.display.invalidate_rows();
         }
     }
 
@@ -203,7 +189,7 @@ impl Inspector {
             .position(|row| row.path() == Some(path) && !row.is_name_edit())
         {
             self.file_tree
-                .tree_scroll
+                .display
                 .scroll_to_item(index, ScrollStrategy::Nearest);
         }
     }
@@ -216,20 +202,20 @@ impl Inspector {
             if !ancestor.starts_with(&self.directory) {
                 break;
             }
-            self.file_tree.expanded.insert(ancestor.to_path_buf());
+            self.file_tree.listings.expand(ancestor);
             self.load_directory(ancestor.to_path_buf(), cx);
         }
-        if self.file_tree.listings.contains_key(path) {
-            self.file_tree.expanded.insert(path.to_path_buf());
+        if self.file_tree.listings.has_folder(path) {
+            self.file_tree.listings.expand(path);
         }
-        self.file_tree.pending_reveal = Some(path.to_path_buf());
-        self.file_tree.tree_rows = None;
+        self.file_tree.display.set_pending_reveal(path);
+        self.file_tree.display.invalidate_rows();
         self.finish_pending_reveal(cx);
         cx.notify();
     }
 
     pub(crate) fn finish_pending_reveal(&mut self, _cx: &mut Context<Self>) {
-        let Some(target) = self.file_tree.pending_reveal.clone() else {
+        let Some(target) = self.file_tree.display.pending_reveal() else {
             return;
         };
         let rows = self.tree_rows();
@@ -238,14 +224,14 @@ impl Inspector {
             .position(|row| row.path() == Some(target.as_path()))
         {
             self.file_tree
-                .tree_scroll
+                .display
                 .scroll_to_item(index, ScrollStrategy::Nearest);
-            self.file_tree.pending_reveal = None;
+            self.file_tree.display.clear_pending_reveal();
         }
     }
 
     pub(crate) fn reload_directory(&mut self, directory: &Path, cx: &mut Context<Self>) {
-        self.file_tree.tree_rows = None;
+        self.file_tree.display.invalidate_rows();
         self.drop_stale_selection();
         self.invalidate_filter_index(cx);
         self.refresh_ignored(cx);
@@ -255,15 +241,15 @@ impl Inspector {
     }
 
     pub(crate) fn collapse_all_folders(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.file_tree.expanded.clear();
-        self.file_tree.tree_rows = None;
+        self.file_tree.listings.collapse_all();
+        self.file_tree.display.invalidate_rows();
         self.sync_disk_watch(cx);
         cx.notify();
     }
 
     pub(crate) fn toggle_changed_only(&mut self, cx: &mut Context<Self>) {
-        self.file_tree.changed_only = !self.file_tree.changed_only;
-        self.file_tree.tree_rows = None;
+        self.file_tree.settings.toggle_changed_only();
+        self.file_tree.display.invalidate_rows();
         self.file_tree.selection.focused = None;
         self.file_tree.selection.marked.clear();
         cx.notify();
@@ -326,7 +312,7 @@ impl Inspector {
         if let Some((index, path)) = paths.get(choose(selected, paths.len())) {
             self.file_tree.selection.focused = Some(path.to_path_buf());
             self.file_tree
-                .tree_scroll
+                .display
                 .scroll_to_item(*index, ScrollStrategy::Nearest);
             cx.notify();
         }
@@ -374,7 +360,7 @@ impl Inspector {
         };
         self.file_tree.selection.focused = Some(path);
         self.file_tree
-            .tree_scroll
+            .display
             .scroll_to_item(index, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -389,7 +375,7 @@ impl Inspector {
         let rows = self.tree_rows();
         let Some(index) = rows
             .iter()
-            .position(|row| row.path() == Some(focused.as_path()) && !row.is_name_edit())
+            .position(|row| row.is_plain_path(focused.as_path()))
         else {
             return;
         };
@@ -401,9 +387,9 @@ impl Inspector {
     }
 
     fn collapse_directory(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.file_tree.expanded.remove(path);
+        self.file_tree.listings.collapse(path);
         self.file_tree.selection.focused = Some(path.to_path_buf());
-        self.file_tree.tree_rows = None;
+        self.file_tree.display.invalidate_rows();
         self.sync_disk_watch(cx);
         cx.notify();
     }
@@ -418,7 +404,7 @@ impl Inspector {
         let rows = self.tree_rows();
         let Some(index) = rows
             .iter()
-            .position(|row| row.path() == Some(focused.as_path()) && !row.is_name_edit())
+            .position(|row| row.is_plain_path(focused.as_path()))
         else {
             return;
         };
@@ -426,15 +412,15 @@ impl Inspector {
             TreeRow::Directory {
                 expanded: false, ..
             } => {
-                self.file_tree.expanded.insert(focused.clone());
+                self.file_tree.listings.expand(&focused);
                 self.load_directory(focused, cx);
-                self.file_tree.tree_rows = None;
+                self.file_tree.display.invalidate_rows();
                 self.sync_disk_watch(cx);
                 cx.notify();
             }
             TreeRow::Directory { .. } => {
-                if rows.get(index + 1).is_some_and(|row| !row.is_name_edit()) {
-                    self.focus_row(&rows, index + 1, cx);
+                if let Some(next) = self.file_tree.selection.next_plain_row(&rows, index) {
+                    self.focus_row(&rows, next, cx);
                 }
             }
             TreeRow::File { .. } | TreeRow::Match { .. } => {
@@ -649,12 +635,14 @@ impl Inspector {
 
     fn search_field_has_text(&self, window: &Window, cx: &App) -> bool {
         self.file_tree
-            .filter_editor
+            .filter
+            .editor()
             .focus_handle(cx)
             .is_focused(window)
             && !self
                 .file_tree
-                .filter_editor
+                .filter
+                .editor()
                 .read(cx)
                 .text(cx)
                 .trim()
@@ -702,16 +690,7 @@ impl Inspector {
     }
 
     fn toggle_tree_mark(&mut self, path: &Path) -> bool {
-        let selection = &mut self.file_tree.selection;
-        if selection.marked.is_empty() {
-            selection.marked.extend(selection.focused.clone());
-        }
-        if selection.marked.remove(path) {
-            false
-        } else {
-            selection.marked.insert(path.to_path_buf());
-            true
-        }
+        self.file_tree.selection.toggle_mark(path)
     }
 
     fn mark_tree_range(&mut self, path: &Path) {
@@ -721,20 +700,9 @@ impl Inspector {
             .filter(|row| !row.is_name_edit())
             .filter_map(|row| row.path().map(Path::to_path_buf))
             .collect::<Vec<_>>();
-        let Some(target) = paths.iter().position(|candidate| candidate == path) else {
+        let Some(_target) = paths.iter().position(|candidate| candidate == path) else {
             return;
         };
-        let anchor = self
-            .file_tree
-            .selection
-            .focused
-            .as_ref()
-            .and_then(|focused| paths.iter().position(|candidate| candidate == focused))
-            .unwrap_or(target);
-        let start = anchor.min(target);
-        let end = anchor.max(target);
-        for candidate in &paths[start..=end] {
-            self.file_tree.selection.marked.insert(candidate.clone());
-        }
+        self.file_tree.selection.mark_range(&paths, path);
     }
 }

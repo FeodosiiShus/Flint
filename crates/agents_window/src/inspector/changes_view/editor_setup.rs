@@ -1,13 +1,22 @@
 use super::*;
 
+pub(super) struct EditorSetup {
+    pub(super) view: WeakEntity<ChangesView>,
+    pub(super) inspector: WeakEntity<Inspector>,
+    pub(super) is_new_version: bool,
+}
+
 pub(super) fn configure_editor(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
+    setup: EditorSetup,
 ) {
+    let EditorSetup {
+        view,
+        inspector,
+        is_new_version,
+    } = setup;
     editor.set_read_only(true);
     editor.set_show_gutter(true, cx);
     editor.set_show_line_numbers(true, cx);
@@ -34,9 +43,11 @@ pub(super) fn configure_editor(
         custom_context_menu(
             editor,
             point,
-            menu_view.clone(),
-            menu_inspector.clone(),
-            is_new_version,
+            super::super::diff_comment::DiffMenuArgs {
+                view: menu_view.clone(),
+                inspector: menu_inspector.clone(),
+                is_new_version,
+            },
             window,
             cx,
         )
@@ -95,21 +106,11 @@ pub(super) fn configure_editor(
 pub(super) fn custom_context_menu(
     editor: &mut Editor,
     point: editor::DisplayPoint,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
+    args: super::super::diff_comment::DiffMenuArgs,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
-    super::super::diff_comment::custom_context_menu(
-        editor,
-        point,
-        view,
-        inspector,
-        is_new_version,
-        window,
-        cx,
-    )
+    super::super::diff_comment::custom_context_menu(editor, point, args, window, cx)
 }
 
 pub(super) struct ChangesAddon {
@@ -169,6 +170,15 @@ impl Addon for ChangesAddon {
         else {
             return menu;
         };
-        extend_inspector_path_menu(menu, &path, &self.inspector, false, None, cx)
+        extend_inspector_path_menu(
+            menu,
+            InspectorPathMenu {
+                path,
+                inspector: self.inspector.clone(),
+                include_copy_path: false,
+                row: None,
+            },
+            cx,
+        )
     }
 }
