@@ -15,16 +15,40 @@ use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
+mod changes;
+#[cfg(test)]
+mod changes_tests;
 mod commit_buffer;
+pub(crate) mod commit_button;
+pub(crate) mod commit_contents;
 pub(crate) mod commit_editor;
+pub(crate) mod commit_launcher;
+pub(crate) mod commit_message;
+pub(crate) mod commit_text;
+mod commit_toggles;
+pub(crate) mod panel_lifecycle;
+mod pending_work;
+pub(crate) mod remote_operations;
+pub(crate) mod staging_actions;
+pub(crate) mod stash_actions;
+pub(crate) mod uncommit;
 
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::{picker_prompt, render_remote_button};
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
+use changes::ChangesList;
+pub(crate) use changes::GitStatusEntry;
+pub(crate) use changes::pending_stage_status;
+pub(crate) use changes::{repository_can_stage_all, repository_can_unstage_all};
 use collections::{BTreeMap, HashMap};
 use commit_buffer::merge_draft;
+pub(crate) use commit_button::CommitButton;
 use commit_editor::configure_commit_message_editor;
+pub(crate) use commit_launcher::CommitLauncher;
+pub(crate) use commit_message::CommitMessage;
+pub(crate) use commit_text::CommitTextSuggester;
+pub(crate) use commit_toggles::CommitToggles;
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorMode, MultiBuffer, MultiBufferOffset, RewrapOptions};
 use git::repository::{
@@ -47,12 +71,16 @@ use language::{Buffer, BufferEvent, File, Language};
 use menu;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
+pub(crate) use pending_work::PendingWork;
 use project::{
     Fs, Project, ProjectItem as _,
     git_store::{GitStoreEvent, Repository, RepositoryEvent, pending_op},
 };
+pub(crate) use remote_operations::RemoteOperations;
 use serde::{Deserialize, Serialize};
 use settings::{Settings, update_settings_file};
+pub(crate) use staging_actions::StagingActions;
+pub(crate) use stash_actions::StashActions;
 use std::future::Future;
 use std::path::Path;
 use std::{sync::Arc, time::Duration};
@@ -63,7 +91,8 @@ use ui::{
     PopoverMenuHandle, prelude::*,
 };
 use ui_input::InputField;
-use util::{ResultExt, TryFutureExt, maybe};
+pub(crate) use uncommit::Uncommit;
+use util::{ResultExt, TryFutureExt};
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     ModalView, Workspace,
@@ -110,7 +139,7 @@ where
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StashKind {
+pub(crate) enum StashKind {
     All,
     Tracked,
     Staged,
@@ -164,7 +193,9 @@ impl StashMessageModal {
         let message = (!message.is_empty()).then_some(message);
         let kind = self.kind;
         self.panel
-            .update(cx, |panel, cx| panel.perform_stash(kind, message, cx))
+            .update(cx, |panel, cx| {
+                StashActions.perform_stash(panel, kind, message, cx)
+            })
             .ok();
         cx.emit(DismissEvent);
     }
@@ -264,13 +295,13 @@ pub fn register(workspace: &mut Workspace) {
     });
     workspace.register_action(|workspace, _: &git::Init, window, cx| {
         if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-            panel.update(cx, |panel, cx| panel.git_init(window, cx));
+            panel.update(cx, |panel, cx| RemoteOperations.git_init(panel, window, cx));
         }
     });
     workspace.register_action(|workspace, _: &ShowGitJobQueue, window, cx| {
         if let Some(panel) = workspace.panel::<GitPanel>(cx) {
             panel.update(cx, |panel, cx| {
-                panel.show_git_job_queue(window, cx);
+                panel_lifecycle::show_git_job_queue(panel, window, cx);
             });
         }
     });
@@ -299,50 +330,17 @@ struct SerializedCommitMessage {
     amend_pending: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
-pub struct GitStatusEntry {
-    pub(crate) repo_path: RepoPath,
-    pub(crate) status: FileStatus,
-    pub(crate) staging: StageStatus,
-}
-
 pub struct GitPanel {
     pub(crate) active_repository: Option<Entity<Repository>>,
-    pub(crate) commit_editor: Entity<Editor>,
-    pub(crate) status_entries: Vec<GitStatusEntry>,
-    single_staged_entry: Option<GitStatusEntry>,
-    single_tracked_entry: Option<GitStatusEntry>,
-    conflicted_staged_count: usize,
-    new_staged_count: usize,
-    tracked_count: usize,
-    tracked_staged_count: usize,
-    changes_count: usize,
+    pub(crate) commit_message: CommitMessage,
+    pub(crate) commit_toggles: CommitToggles,
+    pub(crate) changes: ChangesList,
+    pub(crate) pending: PendingWork,
     focus_handle: FocusHandle,
     fs: Arc<dyn Fs>,
-    pending_commit: Option<Task<()>>,
-    pending_remote_operation: Option<RemoteOperationKind>,
-    amend_pending: bool,
-    original_commit_message: Option<String>,
-    /// The commit a pending amend would rewrite.
-    amend_head: Option<SharedString>,
-    pending_commit_message_restores: BTreeMap<String, SerializedCommitMessage>,
-    signoff_enabled: bool,
-    skip_hooks_enabled: bool,
-    pending_serialization: Task<()>,
     pub(crate) project: Entity<Project>,
-    update_status_entries_task: Task<()>,
-    reopen_commit_buffer_task: Task<()>,
-    /// What the editor shows for a repository whose commit buffer is still loading, one per
-    /// repository, so that text typed for one can't reach another.
-    loading_commit_buffers: HashMap<EntityId, Entity<Buffer>>,
-    pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
     pub(crate) workspace: WeakEntity<Workspace>,
-    commit_template: Option<GitCommitTemplate>,
-    /// The hidden Git Commit Message language, whose # lines are message text, not comments.
-    git_commit_message_language: Option<Arc<Language>>,
     tool_window: Entity<GitToolWindow>,
-    _commit_message_buffer_subscription: Option<Subscription>,
-    remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
 }
 
 const COMMIT_EDITOR_LINES: usize = 18;
@@ -433,8 +431,9 @@ impl GitPanel {
             // just to let us render a placeholder editor.
             // Once the active git repo is set, this buffer will be replaced.
             let temporary_buffer = cx.new(|cx| Buffer::local(initial_commit_message, cx));
-            let commit_editor =
-                cx.new(|cx| commit_message_editor(temporary_buffer, project.clone(), window, cx));
+            let commit_editor = cx.new(|cx| {
+                commit_message_editor(temporary_buffer.clone(), project.clone(), window, cx)
+            });
             let tool_window = cx.new(|cx| {
                 GitToolWindow::new(workspace_handle.clone(), project.clone(), window, cx)
             });
@@ -452,7 +451,7 @@ impl GitPanel {
                     | GitStoreEvent::RepositoryRemoved(_)
                     | GitStoreEvent::ActiveRepositoryChanged(_)
                     | GitStoreEvent::GlobalConfigurationUpdated => {
-                        this.schedule_update(window, cx);
+                        panel_lifecycle::schedule_update(this, window, cx);
                     }
                     GitStoreEvent::IndexWriteError(error) => {
                         this.workspace
@@ -483,90 +482,28 @@ impl GitPanel {
 
             let mut this = Self {
                 active_repository,
-                commit_editor,
-                status_entries: Vec::new(),
-                single_staged_entry: None,
-                single_tracked_entry: None,
-                conflicted_staged_count: 0,
-                new_staged_count: 0,
-                tracked_count: 0,
-                tracked_staged_count: 0,
-                changes_count: 0,
+                commit_message: CommitMessage::new(
+                    commit_editor,
+                    temporary_buffer,
+                    pending_commit_message_restores,
+                ),
+                commit_toggles: CommitToggles::new(
+                    signoff_enabled,
+                    amend_pending,
+                    original_commit_message,
+                ),
+                changes: ChangesList::new(),
+                pending: PendingWork::new(),
                 focus_handle,
                 fs,
-                pending_commit: None,
-                pending_remote_operation: None,
-                amend_pending,
-                original_commit_message,
-                amend_head: None,
-                pending_commit_message_restores,
-                signoff_enabled,
-                skip_hooks_enabled: false,
-                pending_serialization: Task::ready(()),
                 project,
-                update_status_entries_task: Task::ready(()),
-                reopen_commit_buffer_task: Task::ready(()),
-                loading_commit_buffers: HashMap::default(),
-                pending_commit_modal: None,
                 workspace: workspace_handle,
-                commit_template: None,
-                git_commit_message_language: None,
                 tool_window,
-                _commit_message_buffer_subscription: None,
-                remote_action_menu_handle: PopoverMenuHandle::default(),
             };
 
-            this.schedule_update(window, cx);
+            panel_lifecycle::schedule_update(&mut this, window, cx);
             this
         })
-    }
-
-    fn serialization_key(workspace: &Workspace) -> Option<String> {
-        workspace
-            .database_id()
-            .map(|id| i64::from(id).to_string())
-            .or(workspace.session_id())
-            .map(|id| format!("{}-{:?}", GIT_PANEL_KEY, id))
-    }
-
-    fn serialize(&mut self, cx: &mut Context<Self>) {
-        let signoff_enabled = self.signoff_enabled;
-        let commit_messages = self.serialized_commit_messages(cx);
-        let kvp = KeyValueStore::global(cx);
-
-        self.pending_serialization = cx.spawn(async move |git_panel, cx| {
-            cx.background_executor()
-                .timer(SERIALIZATION_THROTTLE_TIME)
-                .await;
-            let Some(serialization_key) = git_panel
-                .update(cx, |git_panel, cx| {
-                    git_panel
-                        .workspace
-                        .read_with(cx, |workspace, _| Self::serialization_key(workspace))
-                        .ok()
-                        .flatten()
-                })
-                .ok()
-                .flatten()
-            else {
-                return;
-            };
-            cx.background_spawn(
-                async move {
-                    kvp.write_kvp(
-                        serialization_key,
-                        serde_json::to_string(&SerializedGitPanel {
-                            signoff_enabled,
-                            commit_messages,
-                        })?,
-                    )
-                    .await?;
-                    anyhow::Ok(())
-                }
-                .log_err(),
-            )
-            .await;
-        });
     }
 
     fn close_panel(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
@@ -587,1170 +524,10 @@ impl GitPanel {
         }
     }
 
-    fn resolve_conflicts_after_pull(
-        &self,
-        repository: Entity<Repository>,
-        rebase: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        merge_tool::resolve_conflicts_after_pull(
-            self.conflict_context(repository, window),
-            rebase,
-            cx,
-        );
-    }
-
-    pub(crate) fn open_commit_modal_for_repository(
-        &mut self,
-        repository: Entity<Repository>,
-        force_mode: ForceMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.pending_commit_modal = None;
-        if self.active_repository.as_ref() == Some(&repository)
-            && self.project.read(cx).active_repository(cx).as_ref() == Some(&repository)
-            && repository.read(cx).commit_message_buffer() == Some(&self.commit_message_buffer(cx))
-        {
-            self.open_commit_modal(force_mode, window, cx);
-            return;
-        }
-
-        repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
-        if self.project.read(cx).active_repository(cx).as_ref() != Some(&repository) {
-            self.show_error_toast(
-                "commit",
-                anyhow::anyhow!("This repository is no longer open in the project"),
-                cx,
-            );
-            return;
-        }
-        // The `ActiveRepositoryChanged` event emitted above reopens the commit buffer, which then
-        // opens the modal. Reopening it here as well could create two buffers for one repository.
-        self.pending_commit_modal = Some((repository, force_mode));
-    }
-
-    fn open_commit_modal(&self, force_mode: ForceMode, window: &Window, cx: &mut Context<Self>) {
-        let workspace = self.workspace.clone();
-        // Opening the modal updates the workspace and this panel, which may both be in use here.
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    CommitModal::toggle(workspace, Some(force_mode), window, cx)
-                })
-                .log_err();
-        });
-    }
-
-    pub(crate) fn change_repository_stage(
-        &mut self,
-        repository: Entity<Repository>,
-        stage: bool,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn({
-            async move |this, cx| {
-                let result = this
-                    .update(cx, |_this, cx| {
-                        repository.update(cx, |repo, cx| {
-                            if stage {
-                                repo.stage_all(cx)
-                            } else {
-                                repo.unstage_all(cx)
-                            }
-                        })
-                    })?
-                    .await;
-
-                this.update(cx, |this, cx| {
-                    if let Err(err) = result {
-                        this.show_error_toast(if stage { "add" } else { "reset" }, err, cx);
-                    }
-                    this.refresh_counts(cx);
-                    cx.notify()
-                })
-            }
-        })
-        .detach();
-    }
-
-    fn refresh_counts(&mut self, cx: &App) {
-        if let Some(repository) = self.active_repository.clone() {
-            self.update_counts(repository.read(cx));
-        }
-    }
-
-    pub(crate) fn stage_status_for_entry(entry: &GitStatusEntry, repo: &Repository) -> StageStatus {
-        // Checking for current staged/unstaged file status is a chained operation:
-        // 1. first, we check for any pending operation recorded in repository
-        // 2. if there are no pending ops either running or finished, we then ask the repository
-        //    for the most up-to-date file status read from disk - we do this since `entry` arg to this function `render_entry`
-        //    is likely to be staled, and may lead to weird artifacts in the form of subsecond auto-uncheck/check on
-        //    the checkbox's state (or flickering) which is undesirable.
-        // 3. finally, if there is no info about this `entry` in the repo, we fall back to whatever status is encoded
-        //    in `entry` arg.
-        Self::pending_stage_status(&entry.repo_path, repo)
-            .or_else(|| {
-                repo.status_for_path(&entry.repo_path)
-                    .map(|status| status.status.staging())
-            })
-            .unwrap_or(entry.staging)
-    }
-
-    pub(crate) fn pending_stage_status(path: &RepoPath, repo: &Repository) -> Option<StageStatus> {
-        repo.pending_ops_for_path(path).and_then(|ops| {
-            // In case the last operation in the list of pending operations
-            // failed, we can't assume the stage status for this entry and
-            // need to fallback to the actual state in the repo.
-            if ops.last_op_errored() {
-                return None;
-            }
-
-            if ops.staging() || ops.staged() {
-                Some(StageStatus::Staged)
-            } else {
-                Some(StageStatus::Unstaged)
-            }
-        })
-    }
-
-    pub fn stage_all(&mut self, _: &StageAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(repository) = self.active_repository.clone() {
-            self.change_repository_stage(repository, true, cx);
-        }
-    }
-
-    pub fn unstage_all(&mut self, _: &UnstageAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(repository) = self.active_repository.clone() {
-            self.change_repository_stage(repository, false, cx);
-        }
-    }
-
-    fn toggle_staged_for_entry(
-        &mut self,
-        repository: Entity<Repository>,
-        entry: &GitStatusEntry,
-        cx: &mut Context<Self>,
-    ) {
-        let stage = match Self::stage_status_for_entry(entry, repository.read(cx)) {
-            StageStatus::Staged => false,
-            StageStatus::Unstaged | StageStatus::PartiallyStaged => true,
-        };
-        self.change_file_stage(repository, stage, vec![entry.clone()], cx);
-    }
-
-    fn change_file_stage(
-        &mut self,
-        repository: Entity<Repository>,
-        stage: bool,
-        entries: Vec<GitStatusEntry>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn({
-            async move |this, cx| {
-                let result = this
-                    .update(cx, |this, cx| {
-                        let task = repository.update(cx, |repo, cx| {
-                            let repo_paths = entries
-                                .iter()
-                                .map(|entry| entry.repo_path.clone())
-                                .unique()
-                                .collect();
-                            if stage {
-                                repo.stage_entries(repo_paths, cx)
-                            } else {
-                                repo.unstage_entries(repo_paths, cx)
-                            }
-                        });
-                        this.refresh_counts(cx);
-                        cx.notify();
-                        task
-                    })?
-                    .await;
-
-                this.update(cx, |this, cx| {
-                    if let Err(err) = result {
-                        this.show_error_toast(if stage { "add" } else { "reset" }, err, cx);
-                        this.refresh_counts(cx);
-                    }
-                    cx.notify();
-                })
-            }
-        })
-        .detach();
-    }
-
-    pub fn total_staged_count(&self) -> usize {
-        self.tracked_staged_count + self.new_staged_count + self.conflicted_staged_count
-    }
-
-    pub fn stash_pop(&mut self, _: &StashPop, window: &mut Window, cx: &mut Context<Self>) {
-        self.unstash(true, window, cx);
-    }
-
-    pub fn stash_apply(&mut self, _: &StashApply, window: &mut Window, cx: &mut Context<Self>) {
-        self.unstash(false, window, cx);
-    }
-
-    fn unstash(&mut self, pop: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
-            return;
-        };
-        crate::stash_picker::unstash(
-            active_repository,
-            self.workspace.clone(),
-            None,
-            pop,
-            window,
-            cx,
-        )
-        .detach();
-    }
-
-    pub fn stash_all(&mut self, _: &StashAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_for_stash_message(StashKind::All, window, cx);
-    }
-
-    pub fn stash_tracked(&mut self, _: &StashTracked, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_for_stash_message(StashKind::Tracked, window, cx);
-    }
-
-    pub fn stash_staged(&mut self, _: &StashStaged, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_for_stash_message(StashKind::Staged, window, cx);
-    }
-
-    fn prompt_for_stash_message(
-        &mut self,
-        kind: StashKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.active_repository.is_none() {
-            return;
-        }
-        // `git::StashAll` is also registered on the workspace, which dispatches it while
-        // `Workspace` is leased, so opening the modal inline would re-enter that update.
-        cx.defer_in(window, move |this, window, cx| {
-            let panel = cx.entity().downgrade();
-            this.workspace
-                .update(cx, |workspace, cx| {
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        StashMessageModal::new(panel, kind, window, cx)
-                    });
-                })
-                .ok();
-        });
-    }
-
-    fn perform_stash(&mut self, kind: StashKind, message: Option<String>, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
-            return;
-        };
-
-        cx.spawn({
-            async move |this, cx| {
-                let stash_task = active_repository
-                    .update(cx, |repo, cx| match kind {
-                        StashKind::All => repo.stash_all(message, cx),
-                        StashKind::Tracked => repo.stash_tracked(message, cx),
-                        StashKind::Staged => repo.stash_staged(message, cx),
-                    })
-                    .await;
-                this.update(cx, |this, cx| {
-                    stash_task
-                        .map_err(|e| {
-                            this.show_error_toast(kind.error_action(), e, cx);
-                        })
-                        .ok();
-                    cx.notify();
-                })
-            }
-        })
-        .detach();
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub fn commit_message_buffer(&self, cx: &App) -> Entity<Buffer> {
-        self.commit_editor
-            .read(cx)
-            .buffer()
-            .read(cx)
-            .as_singleton()
-            .unwrap()
-    }
-
     /// Commits staged changes with the current commit message.
     /// When `amend_pending` is true, performs an amend commit instead.
     ///
     /// Returns `true` if the commit was executed, `false` otherwise.
-    pub(crate) fn commit(
-        &mut self,
-        commit_editor_focus_handle: &FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if commit_editor_focus_handle.contains_focused(window, cx) {
-            if self.is_loading_commit_message() || !self.has_commit_message(cx) {
-                return false;
-            }
-            let options = self.commit_options();
-            self.commit_changes(options, window, cx);
-            true
-        } else {
-            cx.propagate();
-            false
-        }
-    }
-
-    /// Commits staged changes with the current commit message and, once the commit succeeds,
-    /// pushes the branch, like IntelliJ's "Commit and Push…".
-    pub(crate) fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.active_repository.clone() else {
-            return;
-        };
-        let options = self.commit_options();
-        let Some(completion) = self.commit_changes_with_completion(options, false, window, cx)
-        else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(())) = completion.await {
-                this.update_in(cx, |this, window, cx| {
-                    if repository.read(cx).branch.is_some() {
-                        this.push_repository(repository, false, false, window, cx);
-                    } else {
-                        BranchContext::new(this.workspace.clone(), repository).notify(
-                            BranchNotice::warning("There is no checked-out branch to push.")
-                                .title("Cannot Push"),
-                            cx,
-                        );
-                    }
-                })?;
-            }
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-    }
-
-    /// Enters the amend state on first invocation, loading the last commit
-    /// message for editing. On second invocation, performs the amend commit
-    /// by delegating to [`Self::commit`]. Returns `true` if a commit was
-    /// executed.
-    pub(crate) fn amend(
-        &mut self,
-        commit_editor_focus_handle: &FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if commit_editor_focus_handle.contains_focused(window, cx) {
-            // The last commit's message would land in the stand-in and be merged with the draft.
-            if self.head_commit(cx).is_some() && !self.is_loading_commit_message() {
-                if !self.amend_pending {
-                    self.toggle_amend_pending(cx);
-                } else {
-                    return self.commit(commit_editor_focus_handle, window, cx);
-                }
-            }
-            false
-        } else {
-            cx.propagate();
-            false
-        }
-    }
-    pub fn head_commit(&self, cx: &App) -> Option<CommitDetails> {
-        self.active_repository
-            .as_ref()
-            .and_then(|repo| repo.read(cx).head_commit.as_ref())
-            .cloned()
-    }
-
-    pub fn load_last_commit_message(&mut self, cx: &mut Context<Self>) {
-        let Some(head_commit) = self.head_commit(cx) else {
-            return;
-        };
-
-        let recent_sha = head_commit.sha.to_string();
-        let detail_task = self.load_commit_details(recent_sha, cx);
-        let version = self.commit_message_buffer(cx).read(cx).version();
-        cx.spawn(async move |this, cx| {
-            if let Ok(message) = detail_task.await.map(|detail| detail.message) {
-                this.update(cx, |this, cx| {
-                    let buffer = this.commit_message_buffer(cx);
-                    // Amend was left, or the message typed over, while the commit loaded.
-                    if !this.amend_pending || buffer.read(cx).has_edits_since(&version) {
-                        return;
-                    }
-                    buffer.update(cx, |buffer, cx| {
-                        let start = buffer.anchor_before(0);
-                        let end = buffer.anchor_after(buffer.len());
-                        buffer.edit([(start..end, message)], None, cx);
-                    });
-                    this.refresh_commit_message_language(cx);
-                })
-                .log_err();
-            }
-        })
-        .detach();
-    }
-
-    fn custom_or_suggested_commit_message(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let git_commit_language = self
-            .commit_editor
-            .read(cx)
-            .language_at(MultiBufferOffset(0), cx);
-        let message = self.commit_editor.read(cx).text(cx);
-        if message.is_empty() {
-            return self
-                .suggest_commit_message(cx)
-                .filter(|message| !message.trim().is_empty());
-        } else if message.trim().is_empty() {
-            return None;
-        }
-        let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(message, cx);
-            buffer.set_language(git_commit_language, cx);
-            buffer
-        });
-        let editor = cx.new(|cx| Editor::for_buffer(buffer, None, window, cx));
-        let wrapped_message = editor.update(cx, |editor, cx| {
-            editor.select_all(&Default::default(), window, cx);
-            editor.rewrap(
-                RewrapOptions {
-                    override_language_settings: false,
-                    preserve_existing_whitespace: true,
-                    line_length: None,
-                },
-                cx,
-            );
-            editor.text(cx)
-        });
-        if wrapped_message.trim().is_empty() {
-            return None;
-        }
-        Some(wrapped_message)
-    }
-
-    fn has_commit_message(&self, cx: &mut Context<Self>) -> bool {
-        let text = self.commit_editor.read(cx).text(cx);
-        if !text.trim().is_empty() {
-            true
-        } else if text.is_empty() {
-            self.suggest_commit_message(cx)
-                .is_some_and(|text| !text.trim().is_empty())
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn commit_options(&self) -> CommitOptions {
-        CommitOptions {
-            amend: self.amend_pending,
-            signoff: self.signoff_enabled,
-            allow_empty: false,
-            no_verify: self.skip_hooks_enabled,
-            include_tracked_changes: false,
-            strip_comments: false,
-        }
-    }
-
-    fn message_keeps_git_comment_lines(&self, cx: &App) -> bool {
-        let mut message = self.commit_editor.read(cx).text(cx);
-        if message.is_empty() {
-            message = self.suggest_commit_message(cx).unwrap_or_default();
-        }
-        self.message_has_template_or_merge_comment_lines(&message, cx)
-    }
-
-    /// The repository's files with edits that aren't saved yet. A file that changed on disk
-    /// after it was loaded is left alone, as IntelliJ never saves a document over a file
-    /// that changed externally; so are git-ignored files and files of other repositories.
-    pub(crate) fn edited_files_in_repository(
-        &self,
-        repository: &Entity<Repository>,
-        cx: &App,
-    ) -> Vec<(Entity<Buffer>, RepoPath)> {
-        let project = self.project.read(cx);
-        let git_store = project.git_store().read(cx);
-        project
-            .opened_buffers(cx)
-            .into_iter()
-            .filter_map(|buffer| {
-                let buffer_state = buffer.read(cx);
-                let can_be_saved = buffer_state.has_unsaved_edits()
-                    && !buffer_state.has_conflict()
-                    && buffer_state
-                        .file()
-                        .is_some_and(|file| file.disk_state().exists());
-                if !can_be_saved {
-                    return None;
-                }
-                let project_path = buffer_state.project_path(cx)?;
-                if project
-                    .entry_for_path(&project_path, cx)
-                    .is_some_and(|entry| entry.is_ignored)
-                {
-                    return None;
-                }
-                let (buffer_repository, repo_path) =
-                    git_store.repository_and_path_for_project_path(&project_path, cx)?;
-                (&buffer_repository == repository).then_some((buffer, repo_path))
-            })
-            .collect()
-    }
-
-    pub(crate) fn commit_changes(
-        &mut self,
-        options: CommitOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        drop(self.commit_changes_with_completion(options, false, window, cx));
-    }
-
-    pub(crate) fn commit_changes_with_completion(
-        &mut self,
-        options: CommitOptions,
-        staged_only: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<futures::channel::oneshot::Receiver<anyhow::Result<()>>> {
-        if self.pending_commit.is_some() || self.is_loading_commit_message() {
-            return None;
-        }
-        let Some(active_repository) = self.active_repository.clone() else {
-            return None;
-        };
-        let error_spawn = |title, detail, window: &mut Window, cx: &mut App| {
-            let prompt = window.prompt(
-                PromptLevel::Warning,
-                title,
-                detail,
-                &[PromptButton::ok("OK")],
-                cx,
-            );
-            cx.spawn(async move |_| {
-                prompt.await.ok();
-            })
-            .detach();
-        };
-
-        if self.has_unstaged_conflicts() {
-            error_spawn(
-                "There are still conflicts",
-                Some("You must stage these before committing"),
-                window,
-                cx,
-            );
-            return None;
-        }
-
-        let askpass = self.askpass_delegate("git commit", window, cx);
-        let commit_message = self.custom_or_suggested_commit_message(window, cx);
-
-        let Some(message) = commit_message else {
-            return None;
-        };
-
-        let include_tracked_changes = !staged_only && !self.has_staged_changes();
-        let options = CommitOptions {
-            include_tracked_changes,
-            strip_comments: !options.amend && self.message_keeps_git_comment_lines(cx),
-            ..options
-        };
-
-        // Like IntelliJ's `saveAllDocuments` before a commit: the commit must contain what the
-        // editors show, or the committed files would still look changed afterwards.
-        let edited_files = self.edited_files_in_repository(&active_repository, cx);
-        let save_task = self.project.update(cx, |project, cx| {
-            project.save_buffers(
-                edited_files
-                    .iter()
-                    .map(|(buffer, _)| buffer.clone())
-                    .collect(),
-                cx,
-            )
-        });
-        let notice_repository = active_repository.clone();
-        let mut saved_tracked_paths = Vec::new();
-        if include_tracked_changes {
-            // A saved file that had no changes on disk becomes a tracked change; a new file stays
-            // out of the commit as it would without the save.
-            for (_, repo_path) in &edited_files {
-                let is_new_file = self.status_entries.iter().any(|status_entry| {
-                    &status_entry.repo_path == repo_path && status_entry.status.is_created()
-                });
-                if !is_new_file {
-                    saved_tracked_paths.push(repo_path.clone());
-                }
-            }
-
-            let has_tracked_changes = !saved_tracked_paths.is_empty()
-                || self
-                    .status_entries
-                    .iter()
-                    .any(|status_entry| !status_entry.status.is_created());
-            if !has_tracked_changes && !options.amend && !self.has_merge_to_conclude(cx) {
-                error_spawn("No changes to commit", None, window, cx);
-                return None;
-            }
-        }
-        let task = cx.spawn(async move |_, cx| {
-            save_task.await?;
-            let commit_task = active_repository.update(cx, |repo, cx| {
-                repo.commit_with_saved_paths(
-                    message.into(),
-                    None,
-                    options,
-                    saved_tracked_paths,
-                    askpass,
-                    cx,
-                )
-            });
-            commit_task.await?
-        });
-        let message_buffer = self.commit_message_buffer(cx);
-        let (completion, receiver) = futures::channel::oneshot::channel();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |this, window, cx| {
-                this.pending_commit.take();
-
-                match &result {
-                    Ok(()) if this.commit_message_buffer(cx) == message_buffer => {
-                        this.set_skip_hooks_enabled(false, cx);
-                        if options.amend {
-                            this.set_amend_pending(false, cx);
-                        } else {
-                            this.commit_editor
-                                .update(cx, |editor, cx| editor.clear(window, cx));
-                            this.original_commit_message = None;
-                            this.refresh_commit_message_language(cx);
-                            this.serialize(cx);
-                        }
-                    }
-                    Ok(()) if !options.amend => {
-                        message_buffer.update(cx, |buffer, cx| {
-                            buffer.set_text("", cx);
-                        });
-                        this.refresh_commit_message_language(cx);
-                        this.serialize(cx);
-                    }
-                    Ok(()) => {}
-                    // The batch caller reports failures with its accumulated commit results.
-                    Err(_) if staged_only => {}
-                    Err(error) => {
-                        if let Some(notice) = commit_failed_notice(error, this.workspace.clone()) {
-                            BranchContext::new(this.workspace.clone(), notice_repository.clone())
-                                .notify(notice, cx);
-                        }
-                    }
-                }
-            })
-            .log_err();
-            if completion.send(result).is_err() {
-                log::debug!("commit completion receiver was dropped");
-            }
-        });
-
-        self.pending_commit = Some(task);
-        Some(receiver)
-    }
-
-    pub(crate) fn uncommit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Replacing a running commit or uncommit would drop its completion.
-        if self.pending_commit.is_some() {
-            return;
-        }
-        let Some(repo) = self.active_repository.clone() else {
-            return;
-        };
-
-        let confirmation = self.check_for_pushed_commits(window, cx);
-        let prior_head = self.load_commit_details("HEAD".to_string(), cx);
-
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = maybe!(async {
-                if let Ok(true) = confirmation.await {
-                    let prior_head = prior_head.await?;
-                    let parent = repo
-                        .update(cx, |repo, cx| {
-                            repo.show_commit(format!("{}^", prior_head.sha), cx)
-                        })
-                        .await
-                        .with_context(|| {
-                            format!("Could not find the parent of commit {}", prior_head.sha)
-                        })?;
-
-                    repo.update(cx, |repo, _| {
-                        repo.undo_commit(prior_head.sha.to_string(), parent.sha.to_string())
-                    })
-                    .await??;
-
-                    Ok(Some(prior_head))
-                } else {
-                    Ok(None)
-                }
-            })
-            .await;
-
-            this.update_in(cx, |this, window, cx| {
-                this.pending_commit.take();
-                match result {
-                    Ok(None) => {}
-                    Ok(Some(prior_commit)) => {
-                        // Leaving amend mode restores the draft, so it has to come first.
-                        this.set_amend_pending(false, cx);
-                        this.commit_editor.update(cx, |editor, cx| {
-                            editor.set_text(prior_commit.message, window, cx)
-                        });
-                        this.refresh_commit_message_language(cx);
-                    }
-                    Err(e) => this.show_error_toast("reset", e, cx),
-                }
-            })
-            .ok();
-        });
-
-        self.pending_commit = Some(task);
-    }
-
-    fn check_for_pushed_commits(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl Future<Output = anyhow::Result<bool>> + use<> {
-        let repo = self.active_repository.clone();
-        let mut cx = window.to_async(cx);
-
-        async move {
-            let repo = repo.context("No active repository")?;
-
-            let pushed_to: Vec<SharedString> = repo
-                .update(&mut cx, |repo, _| repo.check_for_pushed_commits())
-                .await??;
-
-            if pushed_to.is_empty() {
-                Ok(true)
-            } else {
-                #[derive(strum::EnumIter, strum::VariantNames)]
-                #[strum(serialize_all = "title_case")]
-                enum CancelUncommit {
-                    Cancel,
-                    Uncommit,
-                }
-                let detail = format!(
-                    "This commit was already pushed to {}.",
-                    pushed_to.into_iter().join(", ")
-                );
-                let result = cx
-                    .update(|window, cx| prompt("Are you sure?", Some(&detail), window, cx))?
-                    .await?;
-
-                match result {
-                    CancelUncommit::Cancel => Ok(false),
-                    CancelUncommit::Uncommit => Ok(true),
-                }
-            }
-        }
-    }
-
-    /// Suggests a commit message based on the changed files and their statuses
-    pub fn suggest_commit_message(&self, cx: &App) -> Option<String> {
-        if let Some(merge_message) = self
-            .active_repository
-            .as_ref()
-            .and_then(|repo| repo.read(cx).merge.message.as_ref())
-        {
-            return Some(merge_message.to_string());
-        }
-
-        let git_status_entry = if let Some(staged_entry) = &self.single_staged_entry {
-            Some(staged_entry)
-        } else if self.total_staged_count() == 0
-            && let Some(single_tracked_entry) = &self.single_tracked_entry
-        {
-            Some(single_tracked_entry)
-        } else {
-            None
-        }?;
-
-        let action_text = if git_status_entry.status.is_deleted() {
-            Some("Delete")
-        } else if git_status_entry.status.is_created() {
-            Some("Create")
-        } else if git_status_entry.status.is_modified() {
-            Some("Update")
-        } else {
-            None
-        }?;
-
-        let file_name = git_status_entry
-            .repo_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string();
-
-        Some(format!("{} {}", action_text, file_name))
-    }
-
-    fn get_fetch_options(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<FetchOptions>> {
-        let repo = self.active_repository.clone();
-        let workspace = self.workspace.clone();
-
-        cx.spawn_in(window, async move |_, cx| {
-            let repo = repo?;
-            let remotes = repo
-                .update(cx, |repo, _| repo.get_remotes(None, false))
-                .await
-                .ok()?
-                .log_err()?;
-
-            let mut remotes: Vec<_> = remotes.into_iter().map(FetchOptions::Remote).collect();
-            if remotes.len() > 1 {
-                remotes.push(FetchOptions::All);
-            }
-            let selection = cx
-                .update(|window, cx| {
-                    picker_prompt::prompt(
-                        "Pick which remote to fetch",
-                        remotes.iter().map(|r| r.name()).collect(),
-                        workspace,
-                        window,
-                        cx,
-                    )
-                })
-                .ok()?
-                .await?;
-            remotes.get(selection).cloned()
-        })
-    }
-
-    pub(crate) fn fetch(
-        &mut self,
-        is_fetch_all: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_push_and_pull(cx) {
-            return;
-        }
-
-        let Some(repo) = self.active_repository.clone() else {
-            return;
-        };
-        if !self.start_remote_operation(RemoteOperationKind::Fetch, cx) {
-            return;
-        }
-
-        let askpass = self.askpass_delegate("git fetch", window, cx);
-        let this = cx.weak_entity();
-
-        let fetch_options = if is_fetch_all {
-            Task::ready(Some(FetchOptions::All))
-        } else {
-            self.get_fetch_options(window, cx)
-        };
-
-        window
-            .spawn(cx, async move |cx| {
-                let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
-                    this.clear_remote_operation(cx);
-                });
-
-                let Some(fetch_options) = fetch_options.await else {
-                    return Ok(());
-                };
-                let fetch = repo.update(cx, |repo, cx| {
-                    repo.fetch(fetch_options.clone(), askpass, cx)
-                });
-
-                let remote_message = fetch.await?;
-                this.update(cx, |this, cx| {
-                    let action = match fetch_options {
-                        FetchOptions::All | FetchOptions::Unshallow => RemoteAction::Fetch(None),
-                        FetchOptions::Remote(remote)
-                        | FetchOptions::RemoteBranch { remote, .. } => {
-                            RemoteAction::Fetch(Some(remote))
-                        }
-                    };
-                    match remote_message {
-                        Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
-                        Err(e) => {
-                            log::error!("Error while fetching {:?}", e);
-                            this.show_error_toast(action.name(), e, cx)
-                        }
-                    }
-
-                    anyhow::Ok(())
-                })
-                .ok();
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
-    }
-
-    pub(crate) fn git_clone(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = self.workspace.clone();
-
-        crate::clone::clone_and_open(
-            repo.into(),
-            workspace,
-            window,
-            cx,
-            Arc::new(|_workspace: &mut workspace::Workspace, _window, _cx| {}),
-        );
-    }
-
-    pub(crate) fn git_init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let worktrees = self
-            .project
-            .read(cx)
-            .visible_worktrees(cx)
-            .filter(|worktree| !worktree.read(cx).is_single_file())
-            .collect::<Vec<_>>();
-
-        let worktree = if let [worktree] = worktrees.as_slice() {
-            Task::ready(Some(worktree.clone()))
-        } else if worktrees.is_empty() {
-            let result = window.prompt(
-                PromptLevel::Warning,
-                "Unable to initialize a git repository",
-                Some("Open a directory first"),
-                &["OK"],
-                cx,
-            );
-            cx.background_executor()
-                .spawn(async move {
-                    result.await.ok();
-                })
-                .detach();
-            return;
-        } else {
-            let worktree_directories = worktrees
-                .iter()
-                .map(|worktree| worktree.read(cx).abs_path())
-                .map(|worktree_abs_path| {
-                    if let Ok(path) = worktree_abs_path.strip_prefix(util::paths::home_dir()) {
-                        Path::new("~")
-                            .join(path)
-                            .to_string_lossy()
-                            .to_string()
-                            .into()
-                    } else {
-                        worktree_abs_path.to_string_lossy().into_owned().into()
-                    }
-                })
-                .collect_vec();
-            let prompt = picker_prompt::prompt(
-                "Where would you like to initialize this git repository?",
-                worktree_directories,
-                self.workspace.clone(),
-                window,
-                cx,
-            );
-
-            cx.spawn(async move |_, _| prompt.await.map(|ix| worktrees[ix].clone()))
-        };
-
-        cx.spawn_in(window, async move |this, cx| {
-            let worktree = match worktree.await {
-                Some(worktree) => worktree,
-                None => {
-                    return;
-                }
-            };
-
-            let Ok(result) = this.update(cx, |this, cx| {
-                let fallback_branch_name = GitPanelSettings::get_global(cx)
-                    .fallback_branch_name
-                    .clone();
-                this.project.read(cx).git_init(
-                    worktree.read(cx).abs_path(),
-                    fallback_branch_name,
-                    cx,
-                )
-            }) else {
-                return;
-            };
-
-            let result = result.await;
-
-            this.update_in(cx, |this, _, cx| match result {
-                Ok(()) => {}
-                Err(e) => this.show_error_toast("init", e, cx),
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub(crate) fn pull(&mut self, rebase: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_push_and_pull(cx) {
-            return;
-        }
-        let Some(repo) = self.active_repository.clone() else {
-            return;
-        };
-        let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
-        };
-        if !self.start_remote_operation(RemoteOperationKind::Pull, cx) {
-            return;
-        }
-
-        let remote = self.get_remote(repo.clone(), false, false, window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
-                this.clear_remote_operation(cx);
-            });
-
-            let remote = match remote.await {
-                Ok(Some(remote)) => remote,
-                Ok(None) => {
-                    return Ok(());
-                }
-                Err(e) => {
-                    log::error!("Failed to get current remote: {}", e);
-                    this.update(cx, |this, cx| this.show_error_toast("pull", e, cx))
-                        .ok();
-                    return Ok(());
-                }
-            };
-
-            let askpass = this.update_in(cx, |this, window, cx| {
-                this.askpass_delegate(format!("git pull {}", remote.name), window, cx)
-            })?;
-
-            let branch_name = branch
-                .upstream
-                .is_none()
-                .then(|| branch.name().to_owned().into());
-
-            let pull = repo.update(cx, |repo, cx| {
-                repo.pull(branch_name, remote.name.clone(), rebase, askpass, cx)
-            });
-
-            let remote_message = pull.await?;
-
-            let action = RemoteAction::Pull(remote);
-            this.update_in(cx, |this, window, cx| {
-                match remote_message {
-                    Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
-                    Err(e) => {
-                        log::error!("Error while pulling {:?}", e);
-                        this.show_error_toast(action.name(), e, cx)
-                    }
-                }
-                this.resolve_conflicts_after_pull(repo, rebase, window, cx);
-            })
-            .ok();
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-    }
-
-    pub(crate) fn push(
-        &mut self,
-        force_push: bool,
-        select_remote: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(repository) = self.active_repository.clone() {
-            self.push_repository(repository, force_push, select_remote, window, cx);
-        }
-    }
-
-    fn push_repository(
-        &mut self,
-        repo: Entity<Repository>,
-        force_push: bool,
-        select_remote: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_push_and_pull(cx) {
-            return;
-        }
-        let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
-        };
-        if !self.start_remote_operation(RemoteOperationKind::Push, cx) {
-            return;
-        }
-
-        let options = if force_push {
-            Some(PushOptions::Force)
-        } else {
-            match branch.upstream {
-                Some(Upstream {
-                    tracking: UpstreamTracking::Gone,
-                    ..
-                })
-                | None => Some(PushOptions::SetUpstream),
-                _ => None,
-            }
-        };
-        let remote = self.get_remote(repo.clone(), select_remote, true, window, cx);
-        let context = BranchContext::new(self.workspace.clone(), repo);
-
-        cx.spawn_in(window, async move |this, cx| {
-            let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
-                this.clear_remote_operation(cx);
-            });
-
-            let remote = remote.await.and_then(|remote| {
-                remote.context(
-                    "No remote available to push to. Add a remote to be able to publish changes.",
-                )
-            });
-            let remote = match remote {
-                Ok(remote) => remote,
-                Err(error) => {
-                    log::error!("Failed to get current remote: {}", error);
-                    cx.update(|_, cx| {
-                        if let Some(notice) = push_not_started_notice(&error) {
-                            context.notify(notice, cx);
-                        }
-                    })?;
-                    return Ok(());
-                }
-            };
-
-            let upstream = branch.upstream.as_ref().filter(|upstream| {
-                matches!(upstream.tracking, UpstreamTracking::Tracked(_))
-                    && upstream.remote_name() == Some(&*remote.name)
-            });
-            let protected_branches = cx.update(|_, cx| protected_branch_patterns(cx))?;
-            let remote_branch = push_target_branch(branch.name(), upstream, &protected_branches);
-            let target = PushTarget {
-                branch: branch.name().to_owned().into(),
-                remote: remote.name,
-                remote_branch: remote_branch.into(),
-            };
-            let request = PushRequest {
-                pushed_commits: upstream_ahead_count(&branch, &target),
-                target,
-                options,
-                upstream_to_set: None,
-            };
-            push_and_report(context, request, cx).await;
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-    }
-
     pub(crate) fn show_console(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -1765,505 +542,14 @@ impl GitPanel {
         });
     }
 
-    pub fn create_pull_request(
-        &self,
-        action: &zed_actions::git::CreatePullRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pushed_branch = (|| {
-            let repo = self
-                .active_repository
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
-            let requested = action.remote_name.clone().zip(action.remote_branch.clone());
-            let current_branch = repo.read(cx).branch.clone();
-            let (remote_name, source_branch) =
-                pull_request_target(requested, current_branch.as_ref())?;
-            anyhow::Ok((repo, remote_name, source_branch))
-        })();
-
-        cx.spawn_in(window, async move |panel, cx| {
-            let result: anyhow::Result<()> = async {
-                let (repo, remote_name, source_branch) = pushed_branch?;
-                let remote_urls = repo.update(cx, |repo, _| repo.remote_urls()).await??;
-                let remote_url = remote_urls
-                    .get(&remote_name)
-                    .with_context(|| format!("Remote {remote_name} has no URL"))?;
-                cx.update(|_, cx| {
-                    let provider_registry = GitHostingProviderRegistry::global(cx);
-                    let (provider, parsed_remote) =
-                        git::parse_git_remote_url(provider_registry, remote_url)
-                            .with_context(|| format!("Unsupported remote URL: {remote_url}"))?;
-                    let url = provider
-                        .build_create_pull_request_url(&parsed_remote, &source_branch)
-                        .context("Unable to construct pull request URL")?;
-                    cx.open_url(url.as_str());
-                    anyhow::Ok(())
-                })?
-            }
-            .await;
-
-            if let Err(error) = result {
-                log::error!("Error while creating pull request {error:?}");
-                panel
-                    .update(cx, |panel, cx| {
-                        panel.show_error_toast("create pull request", error, cx)
-                    })
-                    .log_err();
-            }
-        })
-        .detach();
-    }
-
-    fn askpass_delegate(
-        &self,
-        operation: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AskPassDelegate {
-        let workspace = self.workspace.clone();
-        let operation = operation.into();
-        let window = window.window_handle();
-        AskPassDelegate::new_with_cancellation(
-            &mut cx.to_async(),
-            move |prompt, tx, cancellation, cx| {
-                window
-                    .update(cx, |_, window, cx| {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.toggle_modal(window, cx, |window, cx| {
-                                AskPassModal::new(
-                                    operation.clone(),
-                                    prompt.into(),
-                                    tx,
-                                    cancellation,
-                                    window,
-                                    cx,
-                                )
-                            });
-                        })
-                    })
-                    .ok();
-            },
-        )
-    }
-
-    fn can_push_and_pull(&self, cx: &App) -> bool {
-        !self.project.read(cx).is_via_collab()
-    }
-
-    fn start_remote_operation(
-        &mut self,
-        kind: RemoteOperationKind,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.pending_remote_operation.is_some() {
-            return false;
-        }
-
-        self.pending_remote_operation = Some(kind);
-        cx.notify();
-        true
-    }
-
-    fn clear_remote_operation(&mut self, cx: &mut Context<Self>) {
-        self.pending_remote_operation.take();
-        cx.notify();
-    }
-
-    fn get_remote(
-        &mut self,
-        repo: Entity<Repository>,
-        always_select: bool,
-        is_push: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl Future<Output = anyhow::Result<Option<Remote>>> + use<> {
-        let workspace = self.workspace.clone();
-        let mut cx = window.to_async(cx);
-
-        async move {
-            let current_remotes: Vec<Remote> = repo
-                .update(&mut cx, |repo, _| {
-                    let current_branch = if always_select {
-                        None
-                    } else {
-                        let current_branch = repo.branch.as_ref().context("No active branch")?;
-                        Some(current_branch.name().to_string())
-                    };
-                    anyhow::Ok(repo.get_remotes(current_branch, is_push))
-                })?
-                .await??;
-
-            let current_remotes: Vec<_> = current_remotes
-                .into_iter()
-                .map(|remotes| remotes.name)
-                .collect();
-            let selection = cx
-                .update(|window, cx| {
-                    picker_prompt::prompt(
-                        remote_picker_prompt(is_push),
-                        current_remotes.clone(),
-                        workspace,
-                        window,
-                        cx,
-                    )
-                })?
-                .await;
-
-            Ok(selection
-                .and_then(|selection| current_remotes.get(selection).cloned())
-                .map(|name| Remote { name }))
-        }
-    }
-
-    pub(crate) fn increase_font_size(
-        &mut self,
-        action: &IncreaseBufferFontSize,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_font_size_action(action.persist, px(1.0), cx);
-    }
-
-    pub(crate) fn decrease_font_size(
-        &mut self,
-        action: &DecreaseBufferFontSize,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_font_size_action(action.persist, px(-1.0), cx);
-    }
-
-    fn handle_font_size_action(&mut self, persist: bool, delta: Pixels, cx: &mut Context<Self>) {
-        if persist {
-            update_settings_file(self.fs.clone(), cx, move |settings, cx| {
-                let git_commit_buffer_font_size =
-                    ThemeSettings::get_global(cx).git_commit_buffer_font_size(cx) + delta;
-
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "The error has to be handled"
-                )]
-                let _ = settings.theme.git_commit_buffer_font_size.insert(
-                    f32::from(theme_settings::clamp_font_size(git_commit_buffer_font_size)).into(),
-                );
-            });
-        } else {
-            theme_settings::adjust_git_commit_buffer_font_size(cx, |size| size + delta);
-        }
-    }
-
-    pub(crate) fn reset_font_size(
-        &mut self,
-        action: &ResetBufferFontSize,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if action.persist {
-            update_settings_file(self.fs.clone(), cx, move |settings, _| {
-                settings.theme.git_commit_buffer_font_size = None;
-            });
-        } else {
-            theme_settings::reset_git_commit_buffer_font_size(cx);
-        }
-    }
-
-    fn schedule_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let new_active_repository = self.project.read(cx).active_repository(cx);
-        let active_repository_changed = self.active_repository.as_ref().map(Entity::entity_id)
-            != new_active_repository.as_ref().map(Entity::entity_id);
-        if active_repository_changed {
-            self.set_skip_hooks_enabled(false, cx);
-            if self.amend_pending {
-                // Leaving a repository with a pending amend: undo it so the amend
-                // state doesn't carry over to the newly active repository. The
-                // commit editor still holds the previous repository's buffer here
-                // (`reopen_commit_buffer` swaps it asynchronously below), so this
-                // restores the pre-amend draft into that repository's buffer.
-                self.set_amend_pending(false, cx);
-            }
-        }
-        self.active_repository = new_active_repository;
-        self.reopen_commit_buffer(window, cx);
-        self.update_status_entries_task = cx.spawn(async move |git_panel, cx| {
-            cx.background_executor().timer(UPDATE_DEBOUNCE).await;
-            git_panel
-                .update(cx, |git_panel, cx| git_panel.update_status_entries(cx))
-                .ok();
-        });
-    }
-
-    fn reopen_commit_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_repo) = self.active_repository.clone() else {
-            self.reopen_commit_buffer_task = Task::ready(());
-            self.pending_commit_modal = None;
-            return;
-        };
-        let active_repository_abs_path = active_repo
-            .read(cx)
-            .work_directory_abs_path
-            .to_string_lossy()
-            .into_owned();
-        let load_buffer = active_repo.update(cx, |active_repo, cx| {
-            let project = self.project.read(cx);
-            active_repo.open_commit_buffer(
-                Some(project.languages().clone()),
-                project.buffer_store().clone(),
-                cx,
-            )
-        });
-        let load_template = self.load_commit_template(cx);
-        self.show_loading_commit_buffer(&active_repo, window, cx);
-
-        self.reopen_commit_buffer_task = cx.spawn_in(window, async move |git_panel, cx| {
-            let result = async {
-                // Set up the buffer before awaiting the commit template as the
-                // request may never resolve (for example, a collab host that
-                // doesn't know about `LoadCommitTemplate`) and must not block the
-                // commit editor from attaching to the shared buffer.
-                let buffer = load_buffer.await?;
-                git_panel.update_in(cx, |git_panel, window, cx| {
-                    // What was typed while the buffer loaded, and the text it started with.
-                    let typed_while_loading = git_panel
-                        .loading_commit_buffers
-                        .remove(&active_repo.entity_id())
-                        .filter(|loading| loading.read(cx).has_edits_since(&Default::default()))
-                        .map(|loading| {
-                            let loading = loading.read(cx);
-                            (loading.text(), loading.base_text().to_string())
-                        })
-                        .filter(|(typed, _)| !typed.trim().is_empty());
-
-                    if git_panel
-                        .commit_editor
-                        .read(cx)
-                        .buffer()
-                        .read(cx)
-                        .as_singleton()
-                        .as_ref()
-                        != Some(&buffer)
-                    {
-                        git_panel.commit_editor = cx.new(|cx| {
-                            commit_message_editor(
-                                buffer.clone(),
-                                git_panel.project.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                    }
-
-                    // Create subscription such that, any edit on the commit
-                    // editor's buffer will be serialized and saved to the database
-                    // in order to be able to restore it in case there's a
-                    // disconnect.
-                    git_panel._commit_message_buffer_subscription =
-                        Some(Self::serialize_on_edit(&buffer, cx));
-
-                    // Check whether there's a pending commit message for this
-                    // repository and, if that's the case, update the buffer's
-                    // text.
-                    if let Some(restored_commit_message) = git_panel
-                        .pending_commit_message_restores
-                        .remove(&active_repository_abs_path)
-                    {
-                        git_panel.amend_pending = restored_commit_message.amend_pending;
-                        git_panel.original_commit_message =
-                            restored_commit_message.original_message;
-
-                        if let Some(message) = restored_commit_message.message
-                            && buffer.read(cx).text().trim().is_empty()
-                        {
-                            buffer.update(cx, |buffer, cx| {
-                                buffer.set_text(message, cx);
-                            });
-                        }
-                    }
-
-                    if let Some((typed, started_with)) = typed_while_loading {
-                        buffer.update(cx, |buffer, cx| {
-                            let message = merge_draft(typed, buffer.text(), &started_with);
-                            buffer.set_text(message, cx);
-                        });
-                    }
-                    git_panel.refresh_commit_message_language(cx);
-                    cx.notify();
-                })?;
-
-                git_panel.update_in(cx, |git_panel, window, cx| {
-                    if let Some((repository, force_mode)) = git_panel.pending_commit_modal.take()
-                        && repository == active_repo
-                    {
-                        git_panel.open_commit_modal(force_mode, window, cx);
-                    }
-                })?;
-
-                // Only apply the template if it's non-empty and the buffer has no
-                // content, so we never override a commit message that was already
-                // in progress.
-                let commit_template = load_template.await?;
-                git_panel.update(cx, |git_panel, cx| {
-                    git_panel.commit_template = commit_template;
-
-                    if let Some(commit_template) = git_panel.commit_template.as_ref()
-                        && !commit_template.template.is_empty()
-                        && buffer.read(cx).text().trim().is_empty()
-                    {
-                        buffer.update(cx, |buffer, cx| {
-                            buffer.set_text(commit_template.template.clone(), cx);
-                        });
-                    }
-                    git_panel.refresh_commit_message_language(cx);
-                })?;
-
-                anyhow::Ok(())
-            }
-            .await;
-
-            if let Err(error) = result {
-                log::error!("failed to reopen the commit buffer: {error:#}");
-                git_panel
-                    .update(cx, |git_panel, cx| {
-                        git_panel.keep_loading_commit_buffer(
-                            &active_repo,
-                            &active_repository_abs_path,
-                            cx,
-                        );
-                        if git_panel.pending_commit_modal.take().is_some() {
-                            git_panel.show_error_toast("commit", error, cx);
-                        }
-                    })
-                    .log_err();
-            }
-        });
-    }
-
     fn update_status_entries(&mut self, cx: &mut Context<Self>) {
         self.active_repository = self.project.read(cx).active_repository(cx);
         self.abandon_stale_amend(cx);
-        self.status_entries.clear();
-        self.single_staged_entry = None;
-        self.single_tracked_entry = None;
-        self.changes_count = 0;
-        self.conflicted_staged_count = 0;
-        self.new_staged_count = 0;
-        self.tracked_count = 0;
-        self.tracked_staged_count = 0;
-
-        let Some(repo) = self.active_repository.as_ref() else {
-            cx.notify();
-            return;
-        };
-        let repo = repo.read(cx);
-
-        let mut has_conflicts = false;
-        let mut staged_count = 0;
-        let mut last_staged_index = None;
-        let mut tracked_change_count = 0;
-        let mut last_tracked_index = None;
-        for status_entry in repo.cached_status() {
-            if let Some(pending) = repo.pending_ops_for_path(&status_entry.repo_path)
-                && pending
-                    .ops
-                    .iter()
-                    .any(|op| op.git_status == pending_op::GitStatus::Reverted && op.finished())
-            {
-                continue;
-            }
-            self.changes_count += 1;
-
-            let is_conflict = repo.had_conflict_on_last_merge_head_change(&status_entry.repo_path);
-            let staging = status_entry.status.staging();
-            has_conflicts |= is_conflict;
-            if !is_conflict && !status_entry.status.is_created() {
-                tracked_change_count += 1;
-                last_tracked_index = Some(self.status_entries.len());
-            }
-            if staging.has_staged() {
-                staged_count += 1;
-                last_staged_index = Some(self.status_entries.len());
-            }
-            self.status_entries.push(GitStatusEntry {
-                repo_path: status_entry.repo_path,
-                status: status_entry.status,
-                staging,
-            });
+        self.changes.clear();
+        if let Some(repo) = self.active_repository.clone() {
+            self.changes.rebuild(repo.read(cx));
         }
-
-        if !has_conflicts {
-            if staged_count == 1
-                && let Some(entry) =
-                    last_staged_index.and_then(|index| self.status_entries.get(index))
-            {
-                if repo
-                    .pending_ops_for_path(&entry.repo_path)
-                    .is_none_or(|ops| ops.staged())
-                {
-                    self.single_staged_entry = Some(entry.clone());
-                }
-            } else if repo.pending_ops_summary().item_summary.staging_count == 1
-                && let Some(ops) = repo.pending_ops().find(|ops| ops.staging())
-            {
-                self.single_staged_entry =
-                    repo.status_for_path(&ops.repo_path)
-                        .map(|status| GitStatusEntry {
-                            repo_path: ops.repo_path.clone(),
-                            status: status.status,
-                            staging: StageStatus::Staged,
-                        });
-            }
-        }
-
-        if tracked_change_count == 1 {
-            self.single_tracked_entry = last_tracked_index
-                .and_then(|index| self.status_entries.get(index))
-                .cloned();
-        }
-
-        self.update_counts(repo);
         cx.notify();
-    }
-
-    fn update_counts(&mut self, repo: &Repository) {
-        self.conflicted_staged_count = 0;
-        self.new_staged_count = 0;
-        self.tracked_count = 0;
-        self.tracked_staged_count = 0;
-
-        for status_entry in &self.status_entries {
-            let has_staged = GitPanel::stage_status_for_entry(status_entry, repo).has_staged();
-            if repo.had_conflict_on_last_merge_head_change(&status_entry.repo_path) {
-                if has_staged {
-                    self.conflicted_staged_count += 1;
-                }
-            } else if status_entry.status.is_created() {
-                if has_staged {
-                    self.new_staged_count += 1;
-                }
-            } else {
-                self.tracked_count += 1;
-                if has_staged {
-                    self.tracked_staged_count += 1;
-                }
-            }
-        }
-    }
-
-    pub(crate) fn has_staged_changes(&self) -> bool {
-        self.tracked_staged_count > 0
-            || self.new_staged_count > 0
-            || self.conflicted_staged_count > 0
-    }
-
-    fn has_tracked_changes(&self) -> bool {
-        self.tracked_count > 0
-    }
-
-    pub fn has_unstaged_conflicts(&self) -> bool {
-        self.status_entries
-            .iter()
-            .any(|entry| entry.status.is_conflicted() && entry.staging.has_unstaged())
     }
 
     fn show_error_toast(&self, action: impl Into<SharedString>, e: anyhow::Error, cx: &mut App) {
@@ -2273,372 +559,57 @@ impl GitPanel {
         show_error_toast(workspace, action, e, cx)
     }
 
-    fn show_git_job_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.active_repository.as_ref() else {
-            let workspace = self.workspace.clone();
-            cx.defer(move |cx| {
-                if let Some(workspace) = workspace.upgrade() {
-                    workspace.update(cx, |workspace, cx| {
-                        struct GitJobQueueToast;
-                        workspace.show_toast(
-                            workspace::Toast::new(
-                                NotificationId::unique::<GitJobQueueToast>(),
-                                "No active repository",
-                            )
-                            .autohide(),
-                            cx,
-                        );
-                    });
-                }
-            });
-            return;
-        };
-
-        let repo_path = repo.read(cx).work_directory_abs_path.display().to_string();
-        let queue_value = repo.read(cx).job_debug_queue().to_debug_value();
-        let title = format!("Git Job Queue: {repo_path}");
-
-        let json_language = self.project.read(cx).languages().language_for_name("JSON");
-        let project = self.project.clone();
-        let workspace = self.workspace.clone();
-
-        window
-            .spawn(cx, async move |cx| {
-                let json_language = json_language.await.ok();
-
-                // Best-effort: gather runtime diagnostics off the main thread.
-                // Any failure inside `gather` is logged and produces an empty
-                // section; this `.await` itself cannot meaningfully fail and
-                // must never prevent us from showing the queue dump.
-                let diagnostics = cx
-                    .background_spawn(crate::git_runtime_diagnostics::gather())
-                    .await;
-
-                let mut combined = queue_value;
-                if let serde_json::Value::Object(ref mut map) = combined
-                    && let serde_json::Value::Object(diag_map) = diagnostics
-                    && !diag_map.is_empty()
-                {
-                    map.insert(
-                        "runtime_diagnostics".into(),
-                        serde_json::Value::Object(diag_map),
-                    );
-                }
-
-                let text = serde_json::to_string_pretty(&combined).unwrap_or_default();
-
-                let buffer = project
-                    .update(cx, |project, cx| {
-                        project.create_buffer(json_language, false, cx)
-                    })
-                    .await?;
-
-                buffer.update(cx, |buffer, cx| {
-                    buffer.set_text(text, cx);
-                    buffer.set_capability(language::Capability::ReadWrite, cx);
-                });
-
-                workspace.update_in(cx, |workspace, window, cx| {
-                    let buffer =
-                        cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(title.clone()));
-
-                    workspace.add_item_to_active_pane(
-                        Box::new(cx.new(|cx| {
-                            let mut editor =
-                                Editor::for_multibuffer(buffer, Some(project.clone()), window, cx);
-                            editor.set_breadcrumb_header(title);
-                            editor.disable_mouse_wheel_zoom();
-                            editor
-                        })),
-                        None,
-                        true,
-                        window,
-                        cx,
-                    );
-                })?;
-
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
-    }
-
-    fn show_remote_output(
-        &mut self,
-        action: RemoteAction,
-        info: RemoteCommandOutput,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        workspace.update(cx, |workspace, cx| {
-            let SuccessMessage { message, style } = remote_output::format_output(&action, info);
-            let workspace_weak = cx.weak_entity();
-            let operation = action.name();
-
-            let status_toast = StatusToast::new(message, cx, move |this, _cx| {
-                use remote_output::SuccessStyle::*;
-                let this = this.severity(match style {
-                    Toast => Severity::Info,
-                    ToastWithLog { .. } => Severity::Success,
-                });
-                match style {
-                    Toast => this,
-                    ToastWithLog { output } => this.action("View Log", move |window, cx| {
-                        let output = output.clone();
-                        let output =
-                            format!("stdout:\n{}\nstderr:\n{}", output.stdout, output.stderr);
-                        workspace_weak
-                            .update(cx, move |workspace, cx| {
-                                open_output(operation, workspace, &output, window, cx)
-                            })
-                            .ok();
-                    }),
-                }
-            });
-            workspace.toggle_status_toast(status_toast, cx)
-        });
-    }
-
-    pub(crate) fn repository_can_stage_all(repository: &Repository) -> bool {
-        repository
-            .cached_status()
-            .any(|entry| entry.status.staging().has_unstaged())
-    }
-
-    pub(crate) fn repository_can_unstage_all(repository: &Repository) -> bool {
-        repository.cached_status().any(|entry| {
-            Self::pending_stage_status(&entry.repo_path, repository)
-                .unwrap_or_else(|| entry.status.staging())
-                .has_staged()
-        })
-    }
-
-    fn has_merge_to_conclude(&self, cx: &App) -> bool {
-        self.active_repository
-            .as_ref()
-            .is_some_and(|repository| repository.read(cx).merge.message.is_some())
-    }
-
-    pub fn configure_commit_button(&self, cx: &mut Context<Self>) -> (bool, &'static str) {
-        self.configure_commit_button_for_index(false, cx)
-    }
-
-    pub(crate) fn configure_commit_button_for_index(
-        &self,
-        allow_empty_index: bool,
-        cx: &mut Context<Self>,
-    ) -> (bool, &'static str) {
-        if self.has_unstaged_conflicts() {
-            (false, "You must resolve conflicts before committing")
-        } else if !allow_empty_index
-            && !self.has_staged_changes()
-            && !self.has_tracked_changes()
-            && !self.amend_pending
-            && !self.has_merge_to_conclude(cx)
-        {
-            (false, "No changes to commit")
-        } else if self.pending_commit.is_some() {
-            (false, "Commit in progress")
-        } else if self.is_loading_commit_message() {
-            (false, "Loading the commit message")
-        } else if !self.has_commit_message(cx) {
-            (false, "No commit message")
-        } else if !self.has_write_access(cx) {
-            (false, "You do not have write access to this project")
-        } else {
-            (true, self.commit_button_title())
-        }
-    }
-
-    pub fn commit_button_title(&self) -> &'static str {
-        if self.amend_pending {
-            if self.has_staged_changes() {
-                "Amend"
-            } else if self.has_tracked_changes() {
-                "Amend Tracked"
-            } else {
-                "Amend"
-            }
-        } else if self.has_staged_changes() {
-            "Commit"
-        } else {
-            "Commit Tracked"
-        }
-    }
-
-    pub(crate) fn render_remote_button(&self, cx: &App) -> Option<AnyElement> {
-        let branch = self.active_repository.as_ref()?.read(cx).branch.clone();
-        if !self.can_push_and_pull(cx) {
-            return None;
-        }
-        Some(
-            h_flex()
-                .gap(px(4.))
-                .flex_shrink_0()
-                .when_some(branch, |this, branch| {
-                    let focus_handle = Some(self.focus_handle(cx));
-
-                    this.children(render_remote_button(
-                        "remote-button",
-                        &branch,
-                        focus_handle,
-                        true,
-                        self.pending_remote_operation,
-                        self.remote_action_menu_handle.clone(),
-                        cx,
-                    ))
-                })
-                .into_any_element(),
-        )
-    }
-
-    fn render_buffer_header_controls(
-        &self,
-        entity: &Entity<Self>,
-        file: &Arc<dyn File>,
-        _: &Window,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let project_path = (file.worktree_id(cx), file.path().clone()).into();
-        let (repository, repo_path) = self
-            .project
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .repository_and_path_for_project_path(&project_path, cx)?;
-        let repo = repository.read(cx);
-        let status = repo.status_for_path(&repo_path)?;
-        let staging = status.status.staging();
-        let is_staging_or_staged = repo
-            .pending_ops_for_path(&repo_path)
-            .map(|ops| !ops.last_op_errored() && (ops.staging() || ops.staged()))
-            .or_else(|| staging.as_bool());
-
-        let entry = GitStatusEntry {
-            repo_path,
-            status: status.status,
-            staging,
-        };
-        let checkbox = Checkbox::new("stage-file", is_staging_or_staged.into())
-            .disabled(!self.has_write_access(cx))
-            .on_click({
-                let git_panel = entity.downgrade();
-                move |_, _, cx| {
-                    git_panel
-                        .update(cx, |this, cx| {
-                            this.toggle_staged_for_entry(repository.clone(), &entry, cx);
-                            cx.stop_propagation();
-                        })
-                        .ok();
-                }
-            });
-        Some(
-            h_flex()
-                .id("start-slot")
-                .debug_selector(|| "stage-file".into())
-                .text_ui_lg(cx)
-                .child(checkbox)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    // prevent the list item active state triggering when toggling checkbox
-                    cx.stop_propagation();
-                })
-                .into_any_element(),
-        )
-    }
-
-    pub fn load_commit_details(
-        &self,
-        sha: String,
-        cx: &mut Context<Self>,
-    ) -> Task<anyhow::Result<CommitDetails>> {
-        let Some(repo) = self.active_repository.clone() else {
-            return Task::ready(Err(anyhow::anyhow!("no active repo")));
-        };
-        repo.update(cx, |repo, cx| repo.show_commit(sha, cx))
-    }
-
-    fn has_write_access(&self, cx: &App) -> bool {
-        !self.project.read(cx).is_read_only(cx)
-    }
-
-    pub fn load_commit_template(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Task<anyhow::Result<Option<GitCommitTemplate>>> {
-        let Some(repo) = self.active_repository.clone() else {
-            return Task::ready(Err(anyhow::anyhow!("no active repo")));
-        };
-        repo.update(cx, |repo, cx| {
-            let rx = repo.load_commit_template_text();
-            cx.spawn(async move |_, _| rx.await?)
-        })
-    }
-
     pub fn amend_pending(&self) -> bool {
-        self.amend_pending
+        self.commit_toggles.amend_pending()
     }
 
     /// Sets the pending amend state, ensuring that the original commit message
     /// is either saved, when `value` is `true` and there's no pending amend, or
     /// restored, when `value` is `false` and there's a pending amend.
     pub fn set_amend_pending(&mut self, value: bool, cx: &mut Context<Self>) {
-        if value && !self.amend_pending {
-            self.amend_head = self.head_sha(cx);
-            let current_message = self.commit_message_buffer(cx).read(cx).text();
-            self.original_commit_message = if current_message.trim().is_empty() {
-                None
-            } else {
-                Some(current_message)
-            };
-        } else if !value && self.amend_pending {
-            self.amend_head = None;
-            let message = self.original_commit_message.take().unwrap_or_default();
-            self.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, message)], None, cx);
-            });
+        if value && !self.commit_toggles.amend_pending() {
+            let current_message = self.commit_message.buffer().read(cx).text();
+            let head = self.commit_toggles.head_sha(self, cx);
+            self.commit_toggles.begin_amend(&current_message, head);
+        } else if !value && self.commit_toggles.amend_pending() {
+            let message = self.commit_toggles.end_amend();
+            self.commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, message)], None, cx);
+                });
         }
 
-        self.amend_pending = value;
-        self.refresh_commit_message_language(cx);
-        self.serialize(cx);
+        CommitTextSuggester.refresh_commit_message_language(self, cx);
+        panel_lifecycle::serialize(self, cx);
         cx.notify();
     }
 
-    fn head_sha(&self, cx: &App) -> Option<SharedString> {
-        let repository = self.active_repository.as_ref()?.read(cx);
-        Some(repository.head_commit.as_ref()?.sha.clone())
-    }
-
-    /// Leaves amend mode when HEAD is no longer the commit it was started on, as after
-    /// switching branches: confirming would rewrite another commit with its message.
     fn abandon_stale_amend(&mut self, cx: &mut Context<Self>) {
-        if !self.amend_pending || self.pending_commit.is_some() {
+        if !self.commit_toggles.amend_pending() || self.pending.commit_running() {
             return;
         }
-        let Some(head) = self.head_sha(cx) else {
+        let Some(head) = self.commit_toggles.head_sha(self, cx) else {
             return;
         };
-        match &self.amend_head {
-            None => self.amend_head = Some(head),
-            Some(amend_head) if *amend_head != head => self.set_amend_pending(false, cx),
-            Some(_) => {}
+        if self.commit_toggles.note_head(&head) {
+            self.set_amend_pending(false, cx);
         }
     }
 
     pub fn signoff_enabled(&self) -> bool {
-        self.signoff_enabled
+        self.commit_toggles.signoff_enabled()
     }
 
     pub fn skip_hooks_enabled(&self) -> bool {
-        self.skip_hooks_enabled
+        self.commit_toggles.skip_hooks_enabled()
     }
 
     fn set_skip_hooks_enabled(&mut self, value: bool, cx: &mut Context<Self>) {
-        if self.skip_hooks_enabled != value {
-            self.skip_hooks_enabled = value;
+        if self.commit_toggles.set_skip_hooks_enabled(value) {
             cx.notify();
         }
     }
@@ -2649,12 +620,12 @@ impl GitPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_skip_hooks_enabled(!self.skip_hooks_enabled, cx);
+        self.set_skip_hooks_enabled(!self.commit_toggles.skip_hooks_enabled(), cx);
     }
 
     pub fn set_signoff_enabled(&mut self, value: bool, cx: &mut Context<Self>) {
-        self.signoff_enabled = value;
-        self.serialize(cx);
+        self.commit_toggles.set_signoff_enabled(value);
+        panel_lifecycle::serialize(self, cx);
         cx.notify();
     }
 
@@ -2664,7 +635,7 @@ impl GitPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_signoff_enabled(!self.signoff_enabled, cx);
+        self.set_signoff_enabled(!self.commit_toggles.signoff_enabled(), cx);
     }
 
     pub async fn load(
@@ -2673,7 +644,8 @@ impl GitPanel {
     ) -> anyhow::Result<Entity<Self>> {
         let serialized_panel = match workspace
             .read_with(&cx, |workspace, cx| {
-                Self::serialization_key(workspace).map(|key| (key, KeyValueStore::global(cx)))
+                panel_lifecycle::serialization_key(workspace)
+                    .map(|key| (key, KeyValueStore::global(cx)))
             })
             .ok()
             .flatten()
@@ -2697,9 +669,9 @@ impl GitPanel {
     }
 
     pub(crate) fn toggle_amend_pending(&mut self, cx: &mut Context<Self>) {
-        self.set_amend_pending(!self.amend_pending, cx);
-        if self.amend_pending {
-            self.load_last_commit_message(cx);
+        self.set_amend_pending(!self.commit_toggles.amend_pending(), cx);
+        if self.commit_toggles.amend_pending() {
+            CommitTextSuggester.load_last_commit_message(self, cx);
         }
     }
 }
@@ -2707,7 +679,7 @@ impl GitPanel {
 #[cfg(any(test, feature = "test-support"))]
 impl GitPanel {
     pub fn take_status_update_for_test(&mut self) -> Task<()> {
-        std::mem::replace(&mut self.update_status_entries_task, Task::ready(()))
+        self.changes.take_update_task()
     }
 
     pub fn new_test(
@@ -2763,9 +735,13 @@ impl editor::Addon for GitPanelAddon {
         let file = buffer.file()?;
         let git_panel = self.workspace.upgrade()?.read(cx).panel::<GitPanel>(cx)?;
 
-        git_panel
-            .read(cx)
-            .render_buffer_header_controls(&git_panel, file, window, cx)
+        StagingActions.render_buffer_header_controls(
+            &git_panel.read(cx),
+            &git_panel,
+            file,
+            window,
+            cx,
+        )
     }
 }
 
@@ -2818,7 +794,7 @@ impl Panel for GitPanel {
         if !GitPanelSettings::get_global(cx).show_count_badge {
             return None;
         }
-        let total = self.changes_count;
+        let total = self.changes.changes_count();
         (total > 0).then(|| total.to_string())
     }
 
@@ -2858,6 +834,120 @@ fn remote_picker_prompt(is_push: bool) -> &'static str {
     } else {
         "Pick which remote to pull from"
     }
+}
+
+fn suggested_action(entry: &GitStatusEntry) -> Option<&'static str> {
+    if entry.status.is_deleted() {
+        Some("Delete")
+    } else if entry.status.is_created() {
+        Some("Create")
+    } else if entry.status.is_modified() {
+        Some("Update")
+    } else {
+        None
+    }
+}
+
+async fn undo_confirmed_commit(
+    repo: &Entity<Repository>,
+    cx: &mut AsyncWindowContext,
+    confirmation: impl Future<Output = anyhow::Result<bool>>,
+    prior_head: Task<anyhow::Result<CommitDetails>>,
+) -> anyhow::Result<Option<CommitDetails>> {
+    if !matches!(confirmation.await, Ok(true)) {
+        return Ok(None);
+    }
+    let prior_head = prior_head.await?;
+    let parent = repo
+        .update(cx, |repo, cx| {
+            repo.show_commit(format!("{}^", prior_head.sha), cx)
+        })
+        .await
+        .with_context(|| format!("Could not find the parent of commit {}", prior_head.sha))?;
+    repo.update(cx, |repo, _| {
+        repo.undo_commit(prior_head.sha.to_string(), parent.sha.to_string())
+    })
+    .await??;
+    Ok(Some(prior_head))
+}
+
+pub(crate) struct SaveRequest<'a> {
+    pub repository: &'a Entity<Repository>,
+    pub include_tracked_changes: bool,
+    pub amend: bool,
+}
+
+struct CommitLaunch {
+    repository: Entity<Repository>,
+    message: String,
+    options: CommitOptions,
+    saved_tracked_paths: Vec<RepoPath>,
+    askpass: AskPassDelegate,
+    save_task: Task<anyhow::Result<()>>,
+    notice_repository: Entity<Repository>,
+    staged_only: bool,
+}
+
+struct PreparedCommit {
+    message: String,
+    options: CommitOptions,
+    include_tracked_changes: bool,
+    askpass: AskPassDelegate,
+}
+
+struct CommitCompletion<'a> {
+    result: &'a anyhow::Result<()>,
+    message_buffer: &'a Entity<Buffer>,
+    notice_repository: &'a Entity<Repository>,
+    amend: bool,
+    staged_only: bool,
+}
+
+fn commit_error_prompt(title: &str, detail: Option<&str>, window: &mut Window, cx: &mut App) {
+    let prompt = window.prompt(
+        PromptLevel::Warning,
+        title,
+        detail,
+        &[PromptButton::ok("OK")],
+        cx,
+    );
+    cx.spawn(async move |_| {
+        prompt.await.ok();
+    })
+    .detach();
+}
+
+struct ReopenFailure<'a> {
+    active_repo: &'a Entity<Repository>,
+    active_repository_abs_path: &'a str,
+    error: anyhow::Error,
+}
+
+fn report_reopen_failure(
+    git_panel: &WeakEntity<GitPanel>,
+    failure: ReopenFailure<'_>,
+    cx: &mut AsyncWindowContext,
+) {
+    let ReopenFailure {
+        active_repo,
+        active_repository_abs_path,
+        error,
+    } = failure;
+    log::error!("failed to reopen the commit buffer: {error:#}");
+    git_panel
+        .update(cx, |git_panel, cx| {
+            git_panel.commit_message.keep_loading_commit_buffer(
+                &mut git_panel.commit_toggles,
+                active_repo,
+                active_repository_abs_path,
+                cx,
+            );
+            CommitTextSuggester.refresh_commit_message_language(git_panel, cx);
+            if git_panel.pending.take_pending_commit_modal().is_some() {
+                git_panel.show_error_toast("commit", error, cx);
+            }
+        })
+        .log_err();
 }
 
 pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool {
@@ -2906,9 +996,7 @@ mod tests {
     }
 
     async fn await_git_panel_entries(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) {
-        let handle = cx.update_window_entity(panel, |panel, _, _| {
-            std::mem::replace(&mut panel.update_status_entries_task, Task::ready(()))
-        });
+        let handle = cx.update_window_entity(panel, |panel, _, _| panel.changes.take_update_task());
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
     }
@@ -3070,7 +1158,7 @@ mod tests {
         .await;
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            panel.commit_and_push(window, cx);
+            CommitLauncher.commit_and_push(panel, window, cx);
         });
         cx.run_until_parked();
 
@@ -3102,11 +1190,11 @@ mod tests {
             assert!(!panel.skip_hooks_enabled());
             panel.toggle_skip_hooks(&SkipHooks, window, cx);
             assert!(panel.skip_hooks_enabled());
-            assert!(panel.commit_options().no_verify);
+            assert!(panel.commit_toggles.commit_options().no_verify);
 
             panel.toggle_skip_hooks(&SkipHooks, window, cx);
             assert!(!panel.skip_hooks_enabled());
-            assert!(!panel.commit_options().no_verify);
+            assert!(!panel.commit_toggles.commit_options().no_verify);
         });
     }
 
@@ -3127,8 +1215,8 @@ mod tests {
         )
         .await;
         panel.read_with(&cx, |panel, _| {
-            assert_eq!(panel.status_entries.len(), 2);
-            assert_eq!(panel.changes_count, 2);
+            assert_eq!(panel.changes.entries().len(), 2);
+            assert_eq!(panel.changes.changes_count(), 2);
         });
 
         let repository = panel.read_with(&cx, |panel, _| {
@@ -3147,8 +1235,8 @@ mod tests {
 
         panel.update(&mut cx, |panel, cx| panel.update_status_entries(cx));
         panel.read_with(&cx, |panel, _| {
-            assert_eq!(panel.status_entries.len(), 1);
-            assert_eq!(panel.changes_count, panel.status_entries.len());
+            assert_eq!(panel.changes.entries().len(), 1);
+            assert_eq!(panel.changes.changes_count(), panel.changes.entries().len());
         });
     }
 
@@ -3201,11 +1289,13 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Commit everything", cx));
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
 
@@ -3305,11 +1395,13 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Commit", cx));
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
 
@@ -3357,14 +1449,16 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Test commit", cx));
             panel.toggle_skip_hooks(&SkipHooks, window, cx);
-            assert!(panel.commit_options().no_verify);
+            assert!(panel.commit_toggles.commit_options().no_verify);
 
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
 
@@ -3472,16 +1566,20 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Second commit", cx));
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
         assert_eq!(gate.waiting(), 1, "the commit waits at the gate");
 
-        panel.update_in(&mut cx, |panel, window, cx| panel.uncommit(window, cx));
+        panel.update_in(&mut cx, |panel, window, cx| {
+            Uncommit.uncommit(panel, window, cx)
+        });
         cx.run_until_parked();
         gate.open();
         cx.run_until_parked();
@@ -3491,9 +1589,9 @@ mod tests {
             .expect("fake repository should exist");
         assert_eq!(commit_count, 1, "the running commit must not be undone");
         panel.read_with(&cx, |panel, cx| {
-            assert!(panel.pending_commit.is_none());
+            assert!(!panel.pending.commit_running());
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "",
                 "the commit finished normally and cleared its message"
             );
@@ -3521,9 +1619,11 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Publish", cx));
-            panel.commit_and_push(window, cx);
+            CommitLauncher.commit_and_push(panel, window, cx);
         });
         cx.run_until_parked();
 
@@ -3552,7 +1652,7 @@ mod tests {
         );
         panel.read_with(&cx, |panel, _| {
             assert!(
-                panel.pending_remote_operation.is_none(),
+                panel.pending.remote_operation().is_none(),
                 "the push released the remote operation slot"
             );
         });
@@ -3625,9 +1725,11 @@ mod tests {
 
         panel.update_in(cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Commit in A", cx));
-            panel.commit_and_push(window, cx);
+            CommitLauncher.commit_and_push(panel, window, cx);
         });
         cx.run_until_parked();
         assert_eq!(gate.waiting(), 1, "the commit waits at the gate");
@@ -3636,7 +1738,9 @@ mod tests {
         cx.run_until_parked();
         panel.update(cx, |panel, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Draft for B", cx));
         });
         gate.open();
@@ -3656,7 +1760,7 @@ mod tests {
         assert_eq!(pushed_remote_branches(dot_git_b), Vec::<String>::new());
         panel.read_with(cx, |panel, cx| {
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "Draft for B"
             );
         });
@@ -3695,7 +1799,7 @@ mod tests {
         cx.run_until_parked();
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            panel.push(false, true, window, cx)
+            RemoteOperations.push(panel, false, true, window, cx)
         });
         cx.run_until_parked();
 
@@ -3724,10 +1828,13 @@ mod tests {
         await_git_panel_entries(&panel, &mut cx).await;
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            assert_eq!(panel.configure_commit_button(cx), (true, "Commit Tracked"));
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            assert_eq!(
+                CommitButton.configure_commit_button(panel, cx),
+                (true, "Commit Tracked")
+            );
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
 
@@ -3763,9 +1870,11 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Detached", cx));
-            panel.commit_and_push(window, cx);
+            CommitLauncher.commit_and_push(panel, window, cx);
         });
         cx.run_until_parked();
 
@@ -3808,11 +1917,13 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Fix the build", cx));
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
 
@@ -3825,7 +1936,7 @@ mod tests {
         );
         panel.read_with(&cx, |panel, cx| {
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "Fix the build",
                 "a failed commit keeps its message"
             );
@@ -3852,7 +1963,9 @@ mod tests {
         fs.set_remote_for_repo(dot_git, "fork", "https://example.com/fork.git");
         cx.run_until_parked();
 
-        panel.update_in(&mut cx, |panel, window, cx| panel.pull(false, window, cx));
+        panel.update_in(&mut cx, |panel, window, cx| {
+            RemoteOperations.pull(panel, false, window, cx)
+        });
         cx.run_until_parked();
 
         let prompt = workspace.update_in(&mut cx, |workspace, window, cx| {
@@ -3897,7 +2010,7 @@ mod tests {
         cx.run_until_parked();
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            panel.stash_pop(&StashPop, window, cx)
+            StashActions.stash_pop(panel, &StashPop, window, cx)
         });
         cx.run_until_parked();
         let remaining = fs
@@ -3907,7 +2020,7 @@ mod tests {
         assert!(branch_notices(&workspace, &mut cx).is_empty());
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            panel.stash_pop(&StashPop, window, cx)
+            StashActions.stash_pop(panel, &StashPop, window, cx)
         });
         cx.run_until_parked();
         assert_eq!(
@@ -3945,14 +2058,16 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Test commit", cx));
             panel.toggle_skip_hooks(&SkipHooks, window, cx);
-            assert!(panel.commit_options().no_verify);
+            assert!(panel.commit_toggles.commit_options().no_verify);
 
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            assert!(panel.commit(&focus_handle, window, cx));
+            assert!(CommitLauncher.commit(panel, &focus_handle, window, cx));
         });
         cx.run_until_parked();
 
@@ -3985,7 +2100,9 @@ mod tests {
         cx.run_until_parked();
 
         let panel = workspace.update_in(cx, GitPanel::new);
-        panel.update_in(cx, |panel, window, cx| panel.git_init(window, cx));
+        panel.update_in(cx, |panel, window, cx| {
+            RemoteOperations.git_init(panel, window, cx)
+        });
         cx.run_until_parked();
 
         assert!(
@@ -4054,7 +2171,7 @@ mod tests {
         let panel = workspace.update_in(cx, GitPanel::new);
         await_git_panel_entries(&panel, cx).await;
 
-        let status_entries = panel.read_with(cx, |panel, _| panel.status_entries.clone());
+        let status_entries = panel.read_with(cx, |panel, _| panel.changes.entries().to_vec());
         pretty_assertions::assert_eq!(
             status_entries,
             [
@@ -4106,40 +2223,52 @@ mod tests {
 
         // Test: User has commit message, enables amend (saves message), then disables (restores message)
         panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, "Initial commit message")], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, "Initial commit message")], None, cx);
+                });
 
             panel.set_amend_pending(true, cx);
-            assert!(panel.original_commit_message.is_some());
+            assert!(panel.commit_toggles.original_message().is_some());
 
             panel.set_amend_pending(false, cx);
-            let current_message = panel.commit_message_buffer(cx).read(cx).text();
+            let current_message = panel.commit_message.buffer().clone().read(cx).text();
             assert_eq!(current_message, "Initial commit message");
-            assert!(panel.original_commit_message.is_none());
+            assert!(panel.commit_toggles.original_message().is_none());
         });
 
         // Test: User has empty commit message, enables amend, then disables (clears message)
         panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, "")], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, "")], None, cx);
+                });
 
             panel.set_amend_pending(true, cx);
-            assert!(panel.original_commit_message.is_none());
+            assert!(panel.commit_toggles.original_message().is_none());
 
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, "Previous commit message")], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, "Previous commit message")], None, cx);
+                });
 
             panel.set_amend_pending(false, cx);
-            let current_message = panel.commit_message_buffer(cx).read(cx).text();
+            let current_message = panel.commit_message.buffer().clone().read(cx).text();
             assert_eq!(current_message, "");
         });
     }
@@ -4175,14 +2304,16 @@ mod tests {
     fn set_draft(panel: &Entity<GitPanel>, text: &str, cx: &mut VisualTestContext) {
         panel.update(cx, |panel, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text(text, cx));
         });
     }
 
     fn draft(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> String {
         panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).read(cx).text()
+            panel.commit_message.buffer().clone().read(cx).text()
         })
     }
 
@@ -4295,11 +2426,15 @@ mod tests {
 
         let message_a = "Restore repository A message";
         panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, message_a)], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, message_a)], None, cx);
+                });
         });
 
         repository_b.update(cx, |repository, cx| repository.set_as_active_repository(cx));
@@ -4307,15 +2442,19 @@ mod tests {
 
         let message_b = "Restore repository B message";
         let serialized_panel = panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, message_b)], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, message_b)], None, cx);
+                });
 
             SerializedGitPanel {
                 signoff_enabled: false,
-                commit_messages: panel.serialized_commit_messages(cx),
+                commit_messages: panel.commit_message.serialized_commit_messages(panel, cx),
             }
         });
 
@@ -4339,24 +2478,42 @@ mod tests {
         cx.run_until_parked();
 
         restored_panel.read_with(cx, |panel, cx| {
-            assert_eq!(panel.commit_message_buffer(cx).read(cx).text(), message_b);
+            assert_eq!(
+                panel.commit_message.buffer().clone().read(cx).text(),
+                message_b
+            );
         });
 
         repository_a.update(cx, |repository, cx| repository.set_as_active_repository(cx));
         cx.run_until_parked();
 
         restored_panel.read_with(cx, |panel, cx| {
-            assert_eq!(panel.commit_message_buffer(cx).read(cx).text(), message_a);
+            assert_eq!(
+                panel.commit_message.buffer().clone().read(cx).text(),
+                message_a
+            );
         });
 
         restored_panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, "")], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, "")], None, cx);
+                });
         });
 
+        assert_mismatched_draft_not_restored(&workspace, message_a, cx);
+    }
+
+    fn assert_mismatched_draft_not_restored(
+        workspace: &Entity<Workspace>,
+        message_a: &str,
+        cx: &mut VisualTestContext,
+    ) {
         let mismatched_serialized_panel = SerializedGitPanel {
             signoff_enabled: false,
             commit_messages: BTreeMap::from_iter([(
@@ -4382,7 +2539,7 @@ mod tests {
             // The draft is not restored because the serialized work directory
             // does not match the active repository, so it cannot leak across
             // repositories.
-            assert_eq!(panel.commit_message_buffer(cx).read(cx).text(), "");
+            assert_eq!(panel.commit_message.buffer().clone().read(cx).text(), "");
         });
     }
 
@@ -4439,7 +2596,7 @@ mod tests {
 
         panel.read_with(cx, |panel, cx| {
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "Template1\n",
                 "template should be applied initially"
             );
@@ -4456,7 +2613,7 @@ mod tests {
         .unwrap();
         let serialized_panel = panel.update(cx, |panel, cx| SerializedGitPanel {
             signoff_enabled: false,
-            commit_messages: panel.serialized_commit_messages(cx),
+            commit_messages: panel.commit_message.serialized_commit_messages(panel, cx),
         });
         let buffer = repository.read_with(cx, |repository, _| {
             repository.commit_message_buffer().unwrap().clone()
@@ -4474,7 +2631,7 @@ mod tests {
 
         restored_panel.read_with(cx, |panel, cx| {
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "Template2\n",
                 "updated commit template should be re-applied across restarts"
             );
@@ -4533,11 +2690,15 @@ mod tests {
         // User edits the buffer after the template was applied.
         let user_message = "fix: my actual commit\n";
         panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, user_message)], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, user_message)], None, cx);
+                });
         });
 
         // The commit template returned by the fake git repository changes
@@ -4551,7 +2712,7 @@ mod tests {
         .unwrap();
         let serialized_panel = panel.update(cx, |panel, cx| SerializedGitPanel {
             signoff_enabled: false,
-            commit_messages: panel.serialized_commit_messages(cx),
+            commit_messages: panel.commit_message.serialized_commit_messages(panel, cx),
         });
 
         // Simulate a restart and restore from the serialized state.
@@ -4571,7 +2732,7 @@ mod tests {
 
         restored_panel.read_with(cx, |panel, cx| {
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 user_message,
                 "user-typed draft must be restored verbatim, never overwritten by a later template"
             );
@@ -4652,17 +2813,25 @@ mod tests {
         // Enter an amend on repository A, then simulate the amend flow loading
         // the last commit message into the editor.
         panel.update(cx, |panel, cx| {
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, "Draft for A")], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, "Draft for A")], None, cx);
+                });
             panel.set_amend_pending(true, cx);
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                let start = buffer.anchor_before(0);
-                let end = buffer.anchor_after(buffer.len());
-                buffer.edit([(start..end, "Amended message")], None, cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    let start = buffer.anchor_before(0);
+                    let end = buffer.anchor_after(buffer.len());
+                    buffer.edit([(start..end, "Amended message")], None, cx);
+                });
             assert!(panel.amend_pending());
             panel.set_skip_hooks_enabled(true, cx);
             assert!(panel.skip_hooks_enabled());
@@ -4678,7 +2847,7 @@ mod tests {
             assert!(!panel.skip_hooks_enabled());
             // Only the active repository may serialize a pending amend, and we
             // just left repository A's amend, so nothing is left pending.
-            let serialized = panel.serialized_commit_messages(cx);
+            let serialized = panel.commit_message.serialized_commit_messages(panel, cx);
             assert!(serialized.values().all(|message| !message.amend_pending));
         });
 
@@ -4734,20 +2903,24 @@ mod tests {
         cx.run_until_parked();
         panel.read_with(cx, |panel, cx| {
             assert!(panel.active_repository.is_some());
-            assert!(panel.head_commit(cx).is_some());
+            assert!(CommitTextSuggester.head_commit(panel, cx).is_some());
         });
 
         panel.update_in(cx, |panel, window, cx| {
             // Update the commit editor's message to ensure that its contents
             // are later restored, after amending is finished.
-            panel.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                buffer.set_text("refactor: update main.rs", cx);
-            });
+            panel
+                .commit_message
+                .buffer()
+                .clone()
+                .update(cx, |buffer, cx| {
+                    buffer.set_text("refactor: update main.rs", cx);
+                });
 
             // Start amending the previous commit.
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            panel.amend(&focus_handle, window, cx);
+            CommitLauncher.amend(panel, &focus_handle, window, cx);
         });
 
         // Since `GitPanel.amend` attempts to fetch the latest commit message in
@@ -4758,18 +2931,18 @@ mod tests {
 
         panel.update_in(cx, |panel, window, cx| {
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "initial commit"
             );
             assert_eq!(
-                panel.original_commit_message,
+                panel.commit_toggles.original_message().cloned(),
                 Some("refactor: update main.rs".to_string())
             );
 
             // Finish amending the previous commit.
-            let focus_handle = panel.commit_editor.focus_handle(cx);
+            let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
             focus_handle.focus(window, cx);
-            panel.amend(&focus_handle, window, cx);
+            CommitLauncher.amend(panel, &focus_handle, window, cx);
         });
 
         // Since the actual commit logic is run in a background task, we need to
@@ -4782,10 +2955,10 @@ mod tests {
             // After amending, the commit editor's message should be restored to
             // the original message.
             assert_eq!(
-                panel.commit_message_buffer(cx).read(cx).text(),
+                panel.commit_message.buffer().clone().read(cx).text(),
                 "refactor: update main.rs"
             );
-            assert!(panel.original_commit_message.is_none());
+            assert!(panel.commit_toggles.original_message().is_none());
         });
     }
 
@@ -4814,20 +2987,32 @@ mod tests {
         panel.update(cx, |panel, cx| {
             // The first remote operation starts and records its kind, which the
             // button uses to render an "in progress" tooltip.
-            assert!(panel.start_remote_operation(RemoteOperationKind::Fetch, cx));
+            assert!(
+                panel
+                    .pending
+                    .start_remote_operation(RemoteOperationKind::Fetch)
+            );
             assert!(matches!(
-                panel.pending_remote_operation,
+                panel.pending.remote_operation(),
                 Some(RemoteOperationKind::Fetch)
             ));
 
             // A second remote operation is refused while one is pending, even a
             // different kind: we serialize all remote ops.
-            assert!(!panel.start_remote_operation(RemoteOperationKind::Push, cx));
+            assert!(
+                !panel
+                    .pending
+                    .start_remote_operation(RemoteOperationKind::Push)
+            );
 
             // Clearing the pending operation re-opens the gate.
-            panel.clear_remote_operation(cx);
-            assert!(panel.pending_remote_operation.is_none());
-            assert!(panel.start_remote_operation(RemoteOperationKind::Pull, cx));
+            panel.pending.clear_remote_operation();
+            assert!(panel.pending.remote_operation().is_none());
+            assert!(
+                panel
+                    .pending
+                    .start_remote_operation(RemoteOperationKind::Pull)
+            );
         });
     }
 
@@ -4860,13 +3045,12 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
         let panel = workspace.update_in(cx, GitPanel::new);
 
-        let handle = cx.update_window_entity(&panel, |panel, _, _| {
-            std::mem::replace(&mut panel.update_status_entries_task, Task::ready(()))
-        });
+        let handle =
+            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
 
-        let entries = panel.read_with(cx, |panel, _| panel.status_entries.clone());
+        let entries = panel.read_with(cx, |panel, _| panel.changes.entries().to_vec());
 
         // GitPanel
         // - Tracked:
@@ -4876,12 +3060,15 @@ mod tests {
         //
         // The commit message should now read:
         // "Update tracked"
-        let message = panel.update(cx, |panel, cx| panel.suggest_commit_message(cx));
+        let message = panel.update(cx, |panel, cx| {
+            CommitTextSuggester.suggest_commit_message(panel, cx)
+        });
         assert_eq!(message, Some("Update tracked".to_string()));
 
         let first_status_entry = entries[0].clone();
         panel.update(cx, |panel, cx| {
-            panel.toggle_staged_for_entry(
+            StagingActions.toggle_staged_for_entry(
+                panel,
                 panel.active_repository.clone().unwrap(),
                 &first_status_entry,
                 cx,
@@ -4903,9 +3090,8 @@ mod tests {
 
         cx.executor().run_until_parked();
 
-        let handle = cx.update_window_entity(&panel, |panel, _, _| {
-            std::mem::replace(&mut panel.update_status_entries_task, Task::ready(()))
-        });
+        let handle =
+            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
 
@@ -4917,12 +3103,15 @@ mod tests {
         //
         // The commit message should still read:
         // "Update tracked"
-        let message = panel.update(cx, |panel, cx| panel.suggest_commit_message(cx));
+        let message = panel.update(cx, |panel, cx| {
+            CommitTextSuggester.suggest_commit_message(panel, cx)
+        });
         assert_eq!(message, Some("Update tracked".to_string()));
 
         let second_status_entry = entries[1].clone();
         panel.update(cx, |panel, cx| {
-            panel.toggle_staged_for_entry(
+            StagingActions.toggle_staged_for_entry(
+                panel,
                 panel.active_repository.clone().unwrap(),
                 &second_status_entry,
                 cx,
@@ -4944,9 +3133,8 @@ mod tests {
 
         cx.executor().run_until_parked();
 
-        let handle = cx.update_window_entity(&panel, |panel, _, _| {
-            std::mem::replace(&mut panel.update_status_entries_task, Task::ready(()))
-        });
+        let handle =
+            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
 
@@ -4959,11 +3147,14 @@ mod tests {
         // The commit message should now read:
         // "Enter commit message"
         // (which means we should see None returned).
-        let message = panel.update(cx, |panel, cx| panel.suggest_commit_message(cx));
+        let message = panel.update(cx, |panel, cx| {
+            CommitTextSuggester.suggest_commit_message(panel, cx)
+        });
         assert!(message.is_none());
 
         panel.update(cx, |panel, cx| {
-            panel.toggle_staged_for_entry(
+            StagingActions.toggle_staged_for_entry(
+                panel,
                 panel.active_repository.clone().unwrap(),
                 &first_status_entry,
                 cx,
@@ -4985,9 +3176,8 @@ mod tests {
 
         cx.executor().run_until_parked();
 
-        let handle = cx.update_window_entity(&panel, |panel, _, _| {
-            std::mem::replace(&mut panel.update_status_entries_task, Task::ready(()))
-        });
+        let handle =
+            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
 
@@ -4999,11 +3189,14 @@ mod tests {
         //
         // The commit message should now read:
         // "Update untracked"
-        let message = panel.update(cx, |panel, cx| panel.suggest_commit_message(cx));
+        let message = panel.update(cx, |panel, cx| {
+            CommitTextSuggester.suggest_commit_message(panel, cx)
+        });
         assert_eq!(message, Some("Create untracked".to_string()));
 
         panel.update(cx, |panel, cx| {
-            panel.toggle_staged_for_entry(
+            StagingActions.toggle_staged_for_entry(
+                panel,
                 panel.active_repository.clone().unwrap(),
                 &second_status_entry,
                 cx,
@@ -5025,9 +3218,8 @@ mod tests {
 
         cx.executor().run_until_parked();
 
-        let handle = cx.update_window_entity(&panel, |panel, _, _| {
-            std::mem::replace(&mut panel.update_status_entries_task, Task::ready(()))
-        });
+        let handle =
+            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
 
@@ -5039,7 +3231,9 @@ mod tests {
         //
         // The commit message should now read:
         // "Update tracked"
-        let message = panel.update(cx, |panel, cx| panel.suggest_commit_message(cx));
+        let message = panel.update(cx, |panel, cx| {
+            CommitTextSuggester.suggest_commit_message(panel, cx)
+        });
         assert_eq!(message, Some("Update tracked".to_string()));
     }
 

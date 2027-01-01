@@ -17,7 +17,7 @@ pub(super) fn register_commit_languages(project: &Entity<Project>, cx: &mut Test
 impl Harness {
     fn message_language_name(&mut self) -> Option<String> {
         self.panel.read_with(&self.cx, |panel, cx| {
-            let buffer = panel.commit_message_buffer(cx);
+            let buffer = panel.commit_message.buffer().clone();
             buffer
                 .read(cx)
                 .language()

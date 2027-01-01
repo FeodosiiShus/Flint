@@ -746,7 +746,7 @@ fn show_commit_dialog(
             );
             // Leaving amend mode restores the draft, so it has to come first.
             git_panel.update(cx, |git_panel, cx| git_panel.set_amend_pending(false, cx));
-            let buffer = git_panel.read(cx).commit_message_buffer(cx);
+            let buffer = git_panel.read(cx).commit_message.buffer().clone();
             let text = buffer.read(cx).text();
             buffer.update(cx, |buffer, cx| buffer.set_text(message, cx));
             CommitModal::toggle(workspace, Some(ForceMode::Commit), window, cx);
@@ -810,6 +810,7 @@ pub(crate) fn new_branch_from_commit(
 #[cfg(test)]
 mod tests {
     mod commit_modal;
+    use commit_modal::commit_message;
     mod retry;
 
     use super::*;
@@ -1059,19 +1060,6 @@ mod tests {
         })
         .expect("read committed resolution");
         assert_batch_requests(&fs, operation, Some(fs::FakeGitOperation::Commit), true);
-    }
-
-    fn commit_message(
-        workspace: &gpui::Entity<workspace::Workspace>,
-        cx: &mut gpui::VisualTestContext,
-    ) -> gpui::Entity<language::Buffer> {
-        workspace.read_with(cx, |workspace, cx| {
-            workspace
-                .panel::<GitPanel>(cx)
-                .expect("git panel")
-                .read(cx)
-                .commit_message_buffer(cx)
-        })
     }
 
     async fn finish_conflict_commit_over_a_draft(

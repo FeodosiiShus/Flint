@@ -9,6 +9,7 @@ mod no_text_changes;
 mod retained;
 mod scroll_reset;
 mod sorting;
+mod staging;
 
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
@@ -226,53 +227,6 @@ impl DiffMultibuffer {
         self.branch_diff.update(cx, |branch_diff, cx| {
             branch_diff.set_repo(repo, cx);
         });
-    }
-
-    pub(crate) fn can_stage_all(&self, cx: &App) -> bool {
-        self.repo(cx)
-            .is_some_and(|repository| GitPanel::repository_can_stage_all(repository.read(cx)))
-    }
-
-    pub(crate) fn can_unstage_all(&self, cx: &App) -> bool {
-        self.repo(cx)
-            .is_some_and(|repository| GitPanel::repository_can_unstage_all(repository.read(cx)))
-    }
-
-    pub(crate) fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
-        let Some(repository) = self.repo(cx) else {
-            return;
-        };
-        self.workspace
-            .update(cx, |workspace, cx| {
-                if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-                    panel.update(cx, |panel, cx| {
-                        panel.change_repository_stage(repository, stage, cx)
-                    });
-                }
-            })
-            .log_err();
-    }
-
-    fn commit_in_shown_repository(
-        &mut self,
-        force_mode: ForceMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let panel = self
-            .workspace
-            .upgrade()
-            .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx));
-        if let Some((panel, repository)) = panel.zip(self.repo(cx))
-            && (panel.read(cx).active_repository.as_ref() != Some(&repository)
-                || panel.read(cx).pending_commit_modal.is_some())
-        {
-            panel.update(cx, |panel, cx| {
-                panel.open_commit_modal_for_repository(repository, force_mode, window, cx);
-            });
-        } else {
-            cx.propagate();
-        }
     }
 
     pub(crate) fn is_dirty(&self, cx: &App) -> bool {
@@ -1038,7 +992,7 @@ impl Render for DiffMultibuffer {
                     .upgrade()
                     .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx))
                 {
-                    panel.read(cx).render_remote_button(cx)
+                    crate::git_panel::RemoteOperations.render_remote_button(&panel.read(cx), cx)
                 } else {
                     None
                 };

@@ -332,7 +332,9 @@ async fn text_typed_for_a_loading_repository_stays_with_it(cx: &mut TestAppConte
     switch_repository_without_loading(&mut harness, "second", move |_, cx| {
         panel.update(cx, |panel, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text("For the second", cx));
         });
         first.update(cx, |repository, cx| repository.set_as_active_repository(cx));
@@ -371,7 +373,9 @@ async fn saving_drafts_while_a_repository_loads_keeps_its_draft(cx: &mut TestApp
     switch_repository_without_loading(&mut harness, "second", {
         let saved = saved.clone();
         move |_, cx| {
-            *saved.borrow_mut() = Some(panel.read(cx).serialized_commit_messages(cx));
+            *saved.borrow_mut() = Some(panel.read_with(cx, |panel, cx| {
+                panel.commit_message.serialized_commit_messages(panel, cx)
+            }));
         }
     });
     harness.cx.run_until_parked();
@@ -779,7 +783,7 @@ async fn closing_a_running_amend_that_fails_keeps_the_edited_message(cx: &mut Te
     assert!(
         harness
             .panel
-            .read_with(&harness.cx, |panel, _| panel.pending_commit.is_some()),
+            .read_with(&harness.cx, |panel, _| panel.pending.commit_running()),
         "the amend is running"
     );
     harness.cx.dispatch_action(menu::Cancel);
@@ -818,7 +822,7 @@ async fn escape_closes_the_commit_dialog_without_cancelling_the_running_commit(
     assert!(
         harness
             .panel
-            .read_with(&harness.cx, |panel, _| panel.pending_commit.is_some()),
+            .read_with(&harness.cx, |panel, _| panel.pending.commit_running()),
         "the commit is running"
     );
     assert!(

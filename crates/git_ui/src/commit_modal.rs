@@ -1,8 +1,8 @@
 mod commit_contents;
 mod render;
 
-use crate::git_panel::GitPanel;
 use crate::git_panel::commit_editor::configure_commit_message_editor;
+use crate::git_panel::{CommitButton, CommitLauncher, CommitTextSuggester, GitPanel};
 use git::{Amend, Commit, Signoff, SkipHooks};
 use git_ui_core::GitPickerPopover;
 use settings::{Settings, SettingsStore};
@@ -109,8 +109,8 @@ impl CommitModal {
             {
                 return None;
             }
-            let options = panel.commit_options();
-            panel.commit_changes_with_completion(options, staged_only, window, cx)
+            let options = panel.commit_toggles.commit_options();
+            CommitLauncher.commit_changes_with_completion(panel, options, staged_only, window, cx)
         });
         let Some(receiver) = result else {
             if self.batch_commit {
@@ -172,7 +172,7 @@ impl CommitModal {
             return;
         }
         self.git_panel.update(cx, |panel, cx| {
-            panel.commit_and_push(window, cx);
+            CommitLauncher.commit_and_push(panel, window, cx);
         });
         cx.emit(DismissEvent);
     }
@@ -198,7 +198,7 @@ impl CommitModal {
 
         git_panel.update(cx, |git_panel, cx| {
             // A request still waiting for its commit buffer would toggle this modal closed.
-            git_panel.pending_commit_modal = None;
+            git_panel.pending.set_pending_commit_modal(None);
             if let Some(force_mode) = force_mode {
                 match force_mode {
                     ForceMode::Amend => {
@@ -210,7 +210,7 @@ impl CommitModal {
                             && !git_panel.amend_pending()
                         {
                             git_panel.set_amend_pending(true, cx);
-                            git_panel.load_last_commit_message(cx);
+                            CommitTextSuggester.load_last_commit_message(git_panel, cx);
                         }
                     }
                     ForceMode::Commit => {
@@ -233,7 +233,7 @@ impl CommitModal {
             repository.update(cx, |repository, cx| repository.rescan(cx));
         }
 
-        let suggested = git_panel.read(cx).suggest_commit_message(cx);
+        let suggested = CommitTextSuggester.suggest_commit_message(&git_panel.read(cx), cx);
         let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
         let (field_editor, message_field) =
             Self::build_message_field(&git_panel, placeholder, window, cx);
@@ -303,8 +303,8 @@ impl CommitModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<Editor>, Entity<InputField>) {
-        let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
-        let panel_editor = git_panel.read(cx).commit_editor.clone();
+        let panel_buffer = git_panel.read(cx).commit_message.buffer().clone();
+        let panel_editor = git_panel.read(cx).commit_message.editor().clone();
         let project = git_panel.read(cx).project.clone();
         let text_style = Self::message_text_style(cx);
         let field_editor = cx.new(|cx| {
@@ -370,7 +370,7 @@ impl CommitModal {
             .message_field
             .focus_handle(cx)
             .contains_focused(window, cx);
-        let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
+        let panel_buffer = git_panel.read(cx).commit_message.buffer().clone();
         if self.field_editor.read(cx).buffer().read(cx).as_singleton() != Some(panel_buffer) {
             let (old_text, selections) = self.field_editor.update(cx, |editor, cx| {
                 let snapshot = editor.display_snapshot(cx);
@@ -382,7 +382,7 @@ impl CommitModal {
                     .collect::<Vec<_>>();
                 (editor.text(cx), selections)
             });
-            let suggested = git_panel.read(cx).suggest_commit_message(cx);
+            let suggested = CommitTextSuggester.suggest_commit_message(&git_panel.read(cx), cx);
             let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
             let (field_editor, message_field) =
                 Self::build_message_field(&git_panel, placeholder, window, cx);
@@ -417,7 +417,8 @@ impl CommitModal {
 
     /// An empty message is committed as the suggested one, so the dialog has to show it.
     fn update_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let suggested_commit_message = self.git_panel.read(cx).suggest_commit_message(cx);
+        let suggested_commit_message =
+            CommitTextSuggester.suggest_commit_message(&self.git_panel.read(cx), cx);
         let placeholder = suggested_commit_message
             .as_deref()
             .unwrap_or("Enter commit message");
@@ -456,7 +457,8 @@ impl CommitModal {
                     let amend_enabled = git_panel.amend_pending();
                     let signoff_enabled = git_panel.signoff_enabled();
                     let skip_hooks_enabled = git_panel.skip_hooks_enabled();
-                    let has_previous_commit = git_panel.head_commit(cx).is_some();
+                    let has_previous_commit =
+                        CommitTextSuggester.head_commit(git_panel, cx).is_some();
 
                     Some(ContextMenu::build(window, cx, |context_menu, _, _| {
                         context_menu
@@ -610,13 +612,13 @@ impl CommitModal {
         let (can_commit, tooltip, commit_label, commit_options) =
             self.git_panel.update(cx, |git_panel, cx| {
                 let (can_commit, tooltip) =
-                    git_panel.configure_commit_button_for_index(batch_commit, cx);
+                    CommitButton.configure_commit_button_for_index(git_panel, batch_commit, cx);
                 let title = if batch_commit {
                     "Commit"
                 } else {
-                    git_panel.commit_button_title()
+                    CommitButton.commit_button_title(git_panel)
                 };
-                let commit_options = git_panel.commit_options();
+                let commit_options = git_panel.commit_toggles.commit_options();
                 (can_commit, tooltip, title, commit_options)
             });
 
@@ -769,7 +771,10 @@ impl CommitModal {
         cx: &mut Context<Self>,
     ) {
         // Closing the dialog would look like a commit, and in a batch would end it.
-        if self.working || self.git_panel.read(cx).is_loading_commit_message() {
+        if self.working
+            || self.git_panel.read(cx).active_repository.is_some()
+                && self.git_panel.read(cx).commit_message.is_loading()
+        {
             return;
         }
         if self
@@ -802,7 +807,7 @@ impl CommitModal {
         }
         let focus_handle = self.message_focus_handle(window, cx);
         if self.git_panel.update(cx, |git_panel, cx| {
-            git_panel.amend(&focus_handle, window, cx)
+            CommitLauncher.amend(git_panel, &focus_handle, window, cx)
         }) {
             cx.emit(DismissEvent);
         }
@@ -823,7 +828,8 @@ impl CommitModal {
         cx: &mut Context<Self>,
     ) {
         self.git_panel.update(cx, |git_panel, cx| {
-            git_panel.increase_font_size(action, window, cx);
+            crate::git_panel::commit_editor::CommitFont
+                .increase_font_size(git_panel, action, window, cx);
         });
     }
 
@@ -834,7 +840,8 @@ impl CommitModal {
         cx: &mut Context<Self>,
     ) {
         self.git_panel.update(cx, |git_panel, cx| {
-            git_panel.decrease_font_size(action, window, cx);
+            crate::git_panel::commit_editor::CommitFont
+                .decrease_font_size(git_panel, action, window, cx);
         });
     }
 
@@ -845,7 +852,8 @@ impl CommitModal {
         cx: &mut Context<Self>,
     ) {
         self.git_panel.update(cx, |git_panel, cx| {
-            git_panel.reset_font_size(action, window, cx);
+            crate::git_panel::commit_editor::CommitFont
+                .reset_font_size(git_panel, action, window, cx);
         });
     }
 }

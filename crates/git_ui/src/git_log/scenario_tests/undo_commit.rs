@@ -50,7 +50,7 @@ async fn undoing_the_last_commit_stages_its_changes_and_restores_its_message(
         .wait_for("the undo", |scenario| {
             head(&repository) == history.second
                 && panel.read_with(&scenario.cx, |panel, cx| {
-                    panel.commit_message_buffer(cx).read(cx).text().trim() == "add b"
+                    panel.commit_message.buffer().clone().read(cx).text().trim() == "add b"
                 })
         })
         .await;
