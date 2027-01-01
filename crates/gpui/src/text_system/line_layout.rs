@@ -56,6 +56,12 @@ pub struct ShapedGlyph {
 
     /// Whether this glyph is an emoji
     pub is_emoji: bool,
+
+    /// Whether the shaper placed this glyph as part of a right-to-left run.
+    ///
+    /// A single glyph's direction cannot be recovered from glyph indices, so
+    /// the text system that shaped it has to record it here.
+    pub is_rtl: bool,
 }
 
 impl LineLayout {
@@ -108,6 +114,9 @@ impl LineLayout {
 
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
+        if index >= self.len {
+            return boundaries::end_boundary_x(self);
+        }
         for run in &self.runs {
             for glyph in &run.glyphs {
                 if glyph.index >= index {
@@ -116,6 +125,12 @@ impl LineLayout {
             }
         }
         self.width
+    }
+
+    /// The x interval of the glyph slots whose characters lie in
+    /// `[start, end)`, or `None` for an empty range with no glyphs.
+    pub fn covered_x_interval(&self, start: usize, end: usize) -> Option<(Pixels, Pixels)> {
+        boundaries::covered_interval(self, start, end)
     }
 
     /// The corresponding Font at the given index
@@ -128,68 +143,6 @@ impl LineLayout {
             }
         }
         None
-    }
-
-    /// Split this layout at a byte index, returning `(prefix, suffix)`.
-    ///
-    /// - `prefix` contains glyphs for bytes `[0, byte_index)` with original positions.
-    ///   Its width equals the x-advance up to the split point.
-    /// - `suffix` contains glyphs for bytes `[byte_index, len)` with positions
-    ///   shifted left so the first glyph starts at x=0, and byte indices rebased to 0.
-    /// - `font_size`, `ascent`, and `descent` are copied to both halves.
-    pub fn split_at(&self, byte_index: usize) -> (LineLayout, LineLayout) {
-        let x_offset = self.x_for_index(byte_index);
-
-        // Partition glyph runs. A single run may contribute glyphs to both halves.
-        let mut left_runs = Vec::new();
-        let mut right_runs = Vec::new();
-
-        for run in &self.runs {
-            let split_pos = run.glyphs.partition_point(|g| g.index < byte_index);
-
-            if split_pos > 0 {
-                left_runs.push(ShapedRun {
-                    font_id: run.font_id,
-                    glyphs: run.glyphs[..split_pos].to_vec(),
-                });
-            }
-
-            if split_pos < run.glyphs.len() {
-                let right_glyphs = run.glyphs[split_pos..]
-                    .iter()
-                    .map(|g| ShapedGlyph {
-                        id: g.id,
-                        position: point(g.position.x - x_offset, g.position.y),
-                        index: g.index - byte_index,
-                        is_emoji: g.is_emoji,
-                    })
-                    .collect();
-                right_runs.push(ShapedRun {
-                    font_id: run.font_id,
-                    glyphs: right_glyphs,
-                });
-            }
-        }
-
-        let left = LineLayout {
-            font_size: self.font_size,
-            width: x_offset,
-            ascent: self.ascent,
-            descent: self.descent,
-            runs: left_runs,
-            len: byte_index,
-        };
-
-        let right = LineLayout {
-            font_size: self.font_size,
-            width: self.width - x_offset,
-            ascent: self.ascent,
-            descent: self.descent,
-            runs: right_runs,
-            len: self.len - byte_index,
-        };
-
-        (left, right)
     }
 }
 
@@ -981,125 +934,8 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
     }
 }
 
+mod boundaries;
 mod wrap_tokens;
 
 #[cfg(test)]
-mod tests {
-    use super::wrap_tokens::apply_force_width_to_layout;
-    use super::*;
-    use crate::GlyphId;
-
-    fn glyph_at(x: f32, index: usize) -> ShapedGlyph {
-        ShapedGlyph {
-            id: GlyphId(0),
-            position: point(px(x), px(0.)),
-            index,
-            is_emoji: false,
-        }
-    }
-
-    fn make_layout(glyphs: Vec<ShapedGlyph>) -> LineLayout {
-        LineLayout {
-            font_size: px(16.),
-            width: px(100.),
-            ascent: px(12.),
-            descent: px(4.),
-            runs: vec![ShapedRun {
-                font_id: FontId(0),
-                glyphs,
-            }],
-            len: 0,
-        }
-    }
-
-    fn glyph_x_positions(layout: &LineLayout) -> Vec<f32> {
-        layout.runs[0]
-            .glyphs
-            .iter()
-            .map(|g| f32::from(g.position.x))
-            .collect()
-    }
-
-    #[test]
-    fn test_force_width_latin_unchanged() {
-        let cell_width = px(8.);
-        let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(8., 1), glyph_at(16., 2)]);
-
-        apply_force_width_to_layout(&mut layout, cell_width);
-
-        let positions = glyph_x_positions(&layout);
-        assert_eq!(positions, vec![0., 8., 16.]);
-    }
-
-    #[test]
-    fn test_force_width_combining_marks_not_advanced() {
-        let cell_width = px(8.);
-        // Simulates Thai "กี" — base consonant at x=0, combining vowel also at x=0
-        let mut layout = make_layout(vec![
-            glyph_at(0., 0), // ก (base)
-            glyph_at(0., 3), // ี (combining mark, same x)
-        ]);
-
-        apply_force_width_to_layout(&mut layout, cell_width);
-
-        let positions = glyph_x_positions(&layout);
-        assert_eq!(positions, vec![0., 0.]);
-    }
-
-    #[test]
-    fn test_force_width_base_after_combining_mark() {
-        let cell_width = px(8.);
-        let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(0., 3), glyph_at(8., 6)]);
-
-        apply_force_width_to_layout(&mut layout, cell_width);
-
-        let positions = glyph_x_positions(&layout);
-        assert_eq!(positions, vec![0., 0., 8.]);
-    }
-
-    #[test]
-    fn test_force_width_multiple_combining_marks() {
-        let cell_width = px(8.);
-        // Simulates "ก้" — base + vowel + tone mark (two combining marks stacked)
-        let mut layout = make_layout(vec![
-            glyph_at(0., 0), // ก (base)
-            glyph_at(0., 3), // vowel (combining)
-            glyph_at(0., 6), // tone mark (combining)
-            glyph_at(8., 9), // next base
-        ]);
-
-        apply_force_width_to_layout(&mut layout, cell_width);
-
-        let positions = glyph_x_positions(&layout);
-        assert_eq!(positions, vec![0., 0., 0., 8.]);
-    }
-
-    #[test]
-    fn test_force_width_corrects_drifted_base_positions() {
-        let cell_width = px(8.);
-        // Font metrics don't perfectly match cell grid — glyphs drift >1px from cell boundary
-        let mut layout = make_layout(vec![
-            glyph_at(0.5, 0),  // within 1px tolerance, kept as-is
-            glyph_at(10.2, 1), // >1px off from 8.0, corrected
-            glyph_at(19.8, 2), // >1px off from 16.0, corrected
-        ]);
-
-        apply_force_width_to_layout(&mut layout, cell_width);
-
-        let positions = glyph_x_positions(&layout);
-        assert_eq!(positions, vec![0.5, 8., 16.]);
-    }
-
-    #[test]
-    fn test_force_width_combining_mark_after_within_tolerance_base() {
-        let cell_width = px(8.);
-        // Base glyph is within 1px of grid so it keeps its shaped position.
-        // The combining mark must align to the base's actual position, not the grid slot.
-        let mut layout = make_layout(vec![glyph_at(0.5, 0), glyph_at(0.5, 3)]);
-
-        apply_force_width_to_layout(&mut layout, cell_width);
-
-        let positions = glyph_x_positions(&layout);
-        assert_eq!(positions, vec![0.5, 0.5]);
-    }
-}
+mod tests;
