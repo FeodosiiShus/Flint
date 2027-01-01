@@ -5,6 +5,9 @@ publish.workspace = true
 edition.workspace = true
 license = "GPL-3.0-or-later"
 
+[package.metadata.flint]
+layer = 4
+
 [dependencies]
 file_icons.workspace = true
 fs.workspace = true

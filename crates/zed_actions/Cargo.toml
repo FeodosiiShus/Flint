@@ -18,5 +18,8 @@ schemars.workspace = true
 serde.workspace = true
 util.workspace = true
 
+[package.metadata.flint]
+layer = 3
+
 [package.metadata.cargo-shear]
 ignored = ["util"]

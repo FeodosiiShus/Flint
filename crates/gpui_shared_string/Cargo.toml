@@ -5,6 +5,9 @@ publish.workspace = true
 edition.workspace = true
 license = "Apache-2.0"
 
+[package.metadata.flint]
+layer = 1
+
 [lib]
 path = "gpui_shared_string.rs"
 test = false

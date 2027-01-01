@@ -44,6 +44,9 @@ settings = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
 ui = { workspace = true, features = ["test-support"] }
 
+[package.metadata.flint]
+layer = 3
+
 [package.metadata.cargo-shear]
 ignored = ["log"]
 

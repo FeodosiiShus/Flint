@@ -42,5 +42,8 @@ text = { workspace = true, features = ["test-support"] }
 unindent.workspace = true
 zlog.workspace = true
 
+[package.metadata.flint]
+layer = 2
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

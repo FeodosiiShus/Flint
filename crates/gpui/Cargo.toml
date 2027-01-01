@@ -133,6 +133,9 @@ reqwest_client = { workspace = true, features = ["test-support"] }
 [target.'cfg(target_os = "macos")'.build-dependencies]
 bindgen = "0.72"
 
+[package.metadata.flint]
+layer = 1
+
 [package.metadata.cargo-shear]
 ignored = [
     "bindgen",
