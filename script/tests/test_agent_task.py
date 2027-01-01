@@ -112,6 +112,7 @@ case "$stage" in
     ;;
   fix)
     echo "the answer of the fix" > "$AGENT_TASK_WORK/answers.md"
+    if [ -n "${FAKE_CAUSE_OF_THE_FIX:-}" ]; then echo "$FAKE_CAUSE_OF_THE_FIX" > "$AGENT_TASK_WORK/cause.md"; fi
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
     if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
@@ -150,7 +151,9 @@ case "$stage" in
     if [ "$part" = "${FAKE_FINDER:-task}" ]; then said="$FAKE_REVIEW"; fi
     if [ "$part" != "${FAKE_SILENT:-}" ] || [ "$(grep -c "^review$" "$FAKE_STAGES")" -gt "${FAKE_SILENCES:-0}" ]; then
       printf '%s\nthe finding of %s\n' "$said" "$part" > "$AGENT_TASK_WORK/review-$part.md"
-      if [ "${FAKE_PROOF-no bug}" != "" ]; then echo "Proof: ${FAKE_PROOF-no bug}" >> "$AGENT_TASK_WORK/review-$part.md"; fi
+      proof="${FAKE_PROOF-no bug}"
+      if [ "$part" = fixes ]; then proof="${FAKE_PROOF_OF_THE_FIX-$proof}"; fi
+      if [ "$proof" != "" ]; then echo "Proof: $proof" >> "$AGENT_TASK_WORK/review-$part.md"; fi
     fi
     ;;
 esac
@@ -543,6 +546,25 @@ class AgentTaskTest(unittest.TestCase):
             with self.subTest(name):
                 self.run_task(review="FAIL", FAKE_WRITES=STEPS + feature + writes)
                 self.assertEqual("Nobody has taken this task for a bug fix" in self.prompts["reviewfixes"], asked)
+
+    def test_a_fix_that_names_a_cause_makes_no_bug_of_a_task_that_a_reviewer_took_for_a_feature(self):
+        feature = STEPS + f"code 'close();' '{ASSERTION}'\n" + 'rm "$AGENT_TASK_WORK/cause.md"\n'
+        # A branch with red checks is fixed before anybody has judged the task.
+        unjudged = {"GO_ON": "true", "logs": {"Clippy": "error: меню 🙂\n"}}
+        cases = [
+            ("a reviewer said that it is none", {"review": "FAIL", "FAKE_WRITES": feature}, "no bug", "PASS\n"),
+            ("the reviewer of the fix takes it for one", {"review": "FAIL", "FAKE_WRITES": feature}, None, "UNPROVEN\n"),
+            ("nobody has judged it", unjudged, "no bug", "UNPROVEN\n"),
+        ]
+        for name, settings, proof, verdict in cases:
+            with self.subTest(name):
+                # The first reviewer always says "no bug", the one of the fix what the case says.
+                result, _, _ = self.run_task(
+                    FAKE_CAUSE_OF_THE_FIX="editor.rs:1 a mistake of this change", FAKE_PROOF="no bug",
+                    FAKE_PROOF_OF_THE_FIX=proof or "missing - nothing failed", **settings)
+                self.assertEqual(self.left["verdict"], verdict, result.stderr)
+                if proof and verdict == "PASS\n":
+                    self.assertIn("Nobody has taken this task for a bug fix", self.prompts["reviewfixes"])
 
     def test_a_change_that_a_person_merges_needs_no_proof_by_a_rust_test(self):
         tool = "echo 'меню 🙂' > script/menu-check\n"
