@@ -188,6 +188,17 @@ FAKE_TESTS = WITNESS + """if [ "$1" != nextest ]; then
 fi
 if grep -qs "builds for minutes" crates/*/code; then exec sleep 300; fi
 if [[ "$*" == *" --no-run" ]]; then exit; fi
+# The runs of script/agent-proof on the code of main and on that of the change.
+if [ -n "${FAKE_BUG:-}" ] && [[ "$*" == *" -E "* ]]; then
+  if grep -qF "$FAKE_BUG" crates/editor/editor.rs; then
+    echo "    PASS [   0.005s] (1/1) editor tests::regression"
+    exit
+  fi
+  echo "    FAIL [   0.005s] (1/1) editor tests::regression"
+  echo "    thread panicked at editor.rs:6:9:"
+  echo "    меню 🙂 stays open"
+  exit 100
+fi
 # What a session is told about the tests that it runs itself.
 if [ -n "${FAKE_SAYS:-}" ]; then
   printf '%b\n' "$FAKE_SAYS"
@@ -523,15 +534,38 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
-    def test_a_writer_that_fixed_first_is_told_once_to_show_the_test_red(self):
+    def test_a_writer_that_fixed_first_has_its_proof_without_taking_the_fix_out(self):
+        first = f"code 'close();' '{ASSERTION}'; run $'{GREEN}'\n"
+        # The runner answers for the code that it finds: the bug is there while the fix isn't.
+        result, stages, patch = self.run_task(FAKE_WRITES=STEPS + first, FAKE_PROOF=SHOWN, FAKE_BUG="close();")
+        self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
+        self.assertEqual(self.received, "", "nothing is left to ask of the writer")
+        self.assertEqual(self.left["verdict"], "PASS\n", self.left["history.md"])
+        self.assertIn("меню 🙂 stays open", self.prompts["reviewtask"], "the reviewer judges the failure")
+        self.assertIn("close();", patch, "the fix is back")
+
+    def test_a_writer_is_told_once_when_the_code_of_main_shows_no_proof(self):
         first = f"code 'close();' '{ASSERTION}'; run $'{GREEN}'\n"
         cases = [("it does", bug(RED), "PASS\n"), ("it can't", "true\n", "UNPROVEN\n")]
         for name, then, verdict in cases:
             with self.subTest(name):
                 result, stages, _ = self.run_task(FAKE_WRITES=STEPS + first, FAKE_REMINDED=then, FAKE_PROOF=SHOWN)
                 self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
-                self.assertEqual(self.received.count("no run shows that"), 1, result.stderr)
+                self.assertEqual(self.received.count("doesn't show that"), 1, result.stderr)
+                self.assertNotIn("Take only the fix out", self.received)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
+
+    def test_a_git_repository_left_in_the_project_is_not_part_of_the_change(self):
+        # As the sandbox leaves them: git can't remove one whose hooks are read-only, with or without a commit.
+        left = ('git init --quiet crates/editor/xt_empty; git init --quiet xt_cherry; echo a > xt_cherry/a; '
+                'git -C xt_cherry add a; git -C xt_cherry -c user.name=a -c user.email=a@a commit --quiet -m a\n')
+        first = f"code 'close();' '{ASSERTION}'\n" + left + f"run $'{GREEN}'\n"
+        result, _, patch = self.run_task(FAKE_WRITES=STEPS + first, FAKE_PROOF=SHOWN, FAKE_BUG="close();")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("xt_", patch)
+        self.assertEqual(self.left["verdict"], "PASS\n", self.left["history.md"])
+        for name in ("xt_cherry", "crates/editor/xt_empty"):
+            self.assertIn(name, result.stderr, "the log names it")
 
     def test_the_proof_goes_on_to_the_next_round(self):
         self.run_task(FAKE_WRITES=STEPS + bug(RED), FAKE_PROOF=SHOWN)
