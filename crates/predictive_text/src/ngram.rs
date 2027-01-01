@@ -24,6 +24,7 @@ mod maintenance;
 pub mod model;
 pub mod next_words;
 pub mod query;
+mod session;
 pub mod snapshot;
 mod structures;
 pub mod text;

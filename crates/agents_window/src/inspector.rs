@@ -596,8 +596,26 @@ impl Render for Inspector {
         };
         let tab_strip = self.render_tab_strip(window, cx);
         let search_row = self.render_search_row(cx);
-        let tree_width = self.file_tree.tree_width_now(width, cx);
-        let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
+        let tree = show_tree.then(|| {
+            let paint = file_tree::TreePaint {
+                changes: Rc::from(self.changes.clone()),
+                directory: self.directory.clone(),
+                fs: self.fs.clone(),
+                active_file: self.active_file.clone(),
+                open_menu: self.open_tree_menu.clone(),
+                changes_view: self.changes_view.clone(),
+                placeholder_visible: self.loading.placeholder_visible(),
+                sizing: file_tree::TreeSizing {
+                    width: file_tree::size::TreeWidth::at(width, cx),
+                },
+                editing: file_tree::TreeEditing {
+                    name_edit: self.file_actions.name_edit.clone(),
+                    name_editor: self.file_actions.name_editor.clone(),
+                    validation: self.file_actions.validation.clone(),
+                },
+            };
+            self.file_tree.render(&paint, window, cx)
+        });
         let panel = v_flex()
             .size_full()
             .min_w_0()

@@ -48,7 +48,7 @@ impl TreeWidth {
     }
 
     /// The width for a panel of `panel_width`, clamped so the file content keeps its room.
-    pub(super) fn at(panel_width: Pixels, cx: &App) -> Pixels {
+    pub(crate) fn at(panel_width: Pixels, cx: &App) -> Pixels {
         let preferred = Self::current(cx)
             .unwrap_or_else(|| (panel_width * TREE_DEFAULT_FRACTION).min(px(TREE_WIDTH)));
         clamped_tree_width(preferred, panel_width)

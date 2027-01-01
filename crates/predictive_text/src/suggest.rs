@@ -249,7 +249,14 @@ fn next_words(model: &Model, before: &str, lead: &str) -> Option<Suggestion> {
     // A stand-in word behind the cursor makes its context the words before it.
     let probe = format!("{before}{lead}x");
     let (mut u, mut v) = (String::new(), String::new());
-    let context = context_before(&probe, probe.len() - 1, &mut u, &mut v);
+    let context = context_before(
+        &probe,
+        probe.len() - 1,
+        crate::ngram::text::ContextWords {
+            u: &mut u,
+            v: &mut v,
+        },
+    );
     if context.v != Slot::Word {
         return None;
     }

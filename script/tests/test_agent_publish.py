@@ -195,8 +195,58 @@ exec "{shutil.which('git')}" "$@"
         self.git("checkout", "--quiet", "main")
         self.artifact("candidate-issue-1-1-1-1", "new\n", start=foreign)
         self.artifact("agent-task-issue-1-1", "new\n", start=foreign, verdict="PASS")
-        self.assertEqual(self.publish(), {})
+        self.assertEqual(self.publish(status=1), {})
+        self.assertIn("::error::The last result", self.said)
         self.assertEqual(self.checked, [])
+        self.assertEqual(self.git("branch", "--list", "agent/*"), "")
+
+    def test_an_earlier_candidate_never_stands_in_for_a_result_that_cannot_be_rebuilt(self):
+        cases = [(verdict, damage, before) for verdict in ("PASS", "UNPROVEN", "FAIL")
+                 for damage in ("patch", "start", "nothing") for before in (True, False)]
+        for verdict, damage, before in cases:
+            with self.subTest(verdict=verdict, damage=damage, before=before):
+                self.setUp()
+                if damage == "start":
+                    foreign = self.commit("foreign", "code", "of somebody else 🙂\n")
+                    self.git("checkout", "--quiet", "main")
+                if before:
+                    self.artifact("candidate-issue-1-1-1-1", "first\n")
+                self.artifact("agent-task-issue-1-1", "second 🙂\n", verdict=verdict)
+                folder = self.root / "artifacts" / str(len(self.artifacts) - 1)
+                if damage == "patch":
+                    patch = folder / "agent-task.patch"
+                    patch.write_text(patch.read_text().replace("-old", "-other"))
+                elif damage == "start":
+                    (folder / "start").write_text(f"{foreign}\n")
+                else:
+                    (folder / "agent-task.patch").write_text("")
+                self.assertEqual(self.publish(status=1), {}, "nobody can merge the first one")
+                self.assertIn("::error::The last result", self.said)
+                self.assertEqual([self.code(commit) for commit in self.checked], ["first\n"] * before)
+                if before:
+                    self.assertEqual(self.code("agent/issue-1-7"), "first\n", "it stays for whoever goes on")
+                else:
+                    self.assertEqual(self.git("branch", "--list", "agent/*"), "")
+
+    def test_a_session_that_failed_leaves_the_decision_about_a_retry_to_the_judge(self):
+        for before in (True, False):
+            with self.subTest(before=before):
+                self.setUp()
+                if before:
+                    self.artifact("candidate-issue-1-1-1-1", "first\n")
+                self.artifact("agent-task-issue-1-1")
+                said = self.publish()
+                self.assertEqual(said.get("result"), "failure" if before else None)
+
+    def test_a_result_that_takes_everything_back_is_what_is_checked(self):
+        branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
+        self.git("checkout", "--quiet", "main")
+        self.artifact("candidate-issue-1-1-1-1", "worse\n", start=branch)
+        self.artifact("agent-task-issue-1-1", start=branch, verdict="PASS")
+        said = self.publish(ref="agent/issue-1-7")
+        self.assertEqual((said["commit"], said["result"]), (branch, "success"))
+        self.assertEqual(self.git("rev-parse", "agent/issue-1-7"), branch)
+        self.assertEqual(self.checked[-1], branch)
 
     def test_a_round_goes_on_with_the_branch_and_the_newest_main(self):
         branch = self.commit("agent/issue-1-7", "code", "first round\n")
