@@ -46,6 +46,82 @@ fn tail_of(thread: &Entity<AgentThread>, cx: &mut TestAppContext) -> TranscriptT
         .expect("the conversation is kept")
 }
 
+/// A reopen whose stored seam is cleared, replaying a failed turn's work,
+/// then a turn-end, a genuine prompt and a message steered into it. The
+/// seam saved afterwards must come from the replay itself: the genuine
+/// prompt is a start, the steered message is not.
+fn reopen_cleared_with_work(
+    tail: TranscriptTail,
+    cx: &mut TestAppContext,
+) -> (Vec<String>, Vec<String>) {
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") => {
+                for (kind, text) in [
+                    ("user_message_chunk", "first"),
+                    ("agent_message_chunk", "first answer"),
+                    ("session_info_update", "turn_completion"),
+                    ("user_message_chunk", "second"),
+                    ("agent_message_chunk", "second answer"),
+                    ("user_message_chunk", "steered"),
+                    ("user_message_chunk", "third"),
+                    ("agent_message_chunk", "third answer"),
+                ] {
+                    let update = if kind == "session_info_update" {
+                        json!({"sessionUpdate": kind, "_meta": {"kiro": {"kind": text}}})
+                    } else if kind == "user_message_chunk" && text == "steered" {
+                        json!({"sessionUpdate": kind, "messageId": text,
+                            "_meta": {"kiro": {"messageId": "steer-1", "source": "steer"}},
+                            "content": {"type": "text", "text": text}})
+                    } else {
+                        json!({"sessionUpdate": kind, "messageId": text,
+                            "content": {"type": "text", "text": text}})
+                    };
+                    agent.update("session-1", update);
+                }
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    let session = PastSession {
+        id: "session-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    let reopened = cx.new(|cx| {
+        let mut reopened =
+            AgentThread::restore(options(Harness::KiroCli), session, launcher, None, cx);
+        reopened.show_until_loaded(tail, cx);
+        reopened
+    });
+    cx.run_until_parked();
+    reopened.read_with(cx, |thread, _| {
+        assert!(thread.stored_tail().is_none(), "the replay has arrived");
+        let saved = thread.tail_to_store().expect("kept again");
+        let prompts = saved
+            .turn_prompts()
+            .iter()
+            .filter_map(|at| {
+                thread
+                    .shown_entries()
+                    .get(*at)
+                    .and_then(|entry| match entry {
+                        ThreadEntry::User { text } => Some(text.to_string()),
+                        _ => None,
+                    })
+            })
+            .collect::<Vec<_>>();
+        (shown(thread), prompts)
+    })
+}
+
 fn reopen_with(
     harness: Harness,
     tail: TranscriptTail,
@@ -784,4 +860,92 @@ async fn a_later_stopped_turn_stays_under_its_prompt_when_an_earlier_stopped_tur
         ),
         first
     );
+}
+
+#[gpui::test]
+async fn a_cleared_stored_seam_keeps_the_replay_recorded_starts(cx: &mut TestAppContext) {
+    // A tail saved before seams were recorded, or cleared on restore:
+    // "first" fails with no TurnEnd, "second" stops mid-answer and a
+    // message steered into it. The replay shows the failed turn's work,
+    // ends it, then the genuine prompt and the steered message. The
+    // saved seam must record "second" and not "steered", so the stopped
+    // answer stays under its own prompt on the next reopen.
+    let thread = start(Harness::KiroCli, "first", cx);
+    with_answer(&thread, "first answer", cx);
+    thread.update(cx, |thread, _| {
+        thread.turn = None;
+        thread.sent_messages.clear();
+    });
+    cx.run_until_parked();
+    replay_user(&thread, "second", cx);
+    thread.update(cx, |thread, _cx| {
+        thread.note_sent_message("second");
+        let mut turn =
+            crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
+        turn.message = Some(crate::thread::message_queue::UserMessage::from(
+            "second".to_string(),
+        ));
+        thread.turn = Some(turn);
+    });
+    cx.run_until_parked();
+    with_answer(&thread, "second answer", cx);
+    with_user(&thread, "steered", cx);
+    thread.update(cx, |thread, _| {
+        let joining = thread.note_joining_message();
+        thread.note_sent_message("steered");
+        thread.take_joining_message(joining);
+    });
+    cx.run_until_parked();
+    // A later turn, which Flint quits during: its prompt stands after the
+    // stopped turn's kept answer, so a seam saved off the reopen must
+    // remap it past the inserted answer and notice.
+    thread.update(cx, |thread, _| {
+        thread.turn = None;
+        thread.sent_messages.clear();
+    });
+    cx.run_until_parked();
+    replay_user(&thread, "third", cx);
+    thread.update(cx, |thread, _cx| {
+        thread.note_sent_message("third");
+        let mut turn =
+            crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
+        turn.message = Some(crate::thread::message_queue::UserMessage::from(
+            "third".to_string(),
+        ));
+        thread.turn = Some(turn);
+    });
+    cx.run_until_parked();
+    with_answer(&thread, "third answer", cx);
+    let mut tail = tail_of(&thread, cx);
+    // Clear the stored seam, as a tail saved before seams were recorded
+    // or cleared on restore would arrive.
+    {
+        let encoded = tail.encode().expect("it can be stored");
+        let json = zstd::decode_all(encoded.as_slice()).expect("it expands");
+        let mut value: serde_json::Value = serde_json::from_slice(&json).expect("it reads");
+        if let Some(prompts) = value.get_mut("turn_prompts").and_then(|v| v.as_array_mut()) {
+            prompts.clear();
+        }
+        if let Some(object) = value.as_object_mut() {
+            object.insert("stopped_at".into(), serde_json::Value::Null);
+        }
+        let json = serde_json::to_vec(&value).expect("it writes");
+        let encoded = zstd::encode_all(json.as_slice(), 3).expect("it compresses");
+        tail = TranscriptTail::decode(&encoded).expect("it can be read");
+    }
+    let (first, prompts) = reopen_cleared_with_work(tail, cx);
+    assert_eq!(
+        first,
+        [
+            "user: first",
+            "agent: first answer",
+            "user: second",
+            "agent: second answer",
+            "user: steered",
+            "user: third",
+            "agent: third answer",
+            "notice: Stopped.",
+        ]
+    );
+    assert_eq!(prompts, ["first", "second", "third"]);
 }

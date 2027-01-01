@@ -498,6 +498,11 @@ impl AgentThread {
     /// new agent: its turn starts are the ones this thread recorded, not
     /// what a scan of the entries would guess.
     pub(crate) fn shown_tail(&self) -> TranscriptTail {
+        // `turn_prompt_entries` index the replay entries, while
+        // `shown_entries` is the stored tail while it shows — a different
+        // index space. Only use them when no stored tail shows; with one,
+        // the stored seam (empty or not) is the only one in that space,
+        // and an empty one falls back to the scan in `of_stopped`'s callers.
         let mut prompts = if self.stored_tail.is_some() {
             self.stored_turn_prompts.clone()
         } else {

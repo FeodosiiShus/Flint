@@ -394,6 +394,7 @@ impl Transcript {
         tail: &[ThreadEntry],
         turn_prompts: &[usize],
         stopped_at: Option<usize>,
+        starts: &mut Vec<usize>,
     ) {
         // Stable, so answers come back in the order they were shown and
         // always before the notice that stopped their turn.
@@ -429,8 +430,20 @@ impl Transcript {
                     && matches!(self.entries.get(index), Some(ThreadEntry::Assistant { .. }))
                 {
                     self.remove(index);
+                    for start in starts.iter_mut() {
+                        if *start > index {
+                            *start -= 1;
+                        } else if *start == index {
+                            *start = usize::MAX;
+                        }
+                    }
                 }
                 self.insert(index, entry);
+                for start in starts.iter_mut() {
+                    if *start >= index && *start != usize::MAX {
+                        *start += 1;
+                    }
+                }
             }
         }
     }
@@ -581,6 +594,14 @@ impl Transcript {
     }
 }
 
+/// Keeps only the starts that still point at a `User` entry after the
+/// insertions and removals of [`Transcript::keep_marks`], in order.
+fn valid_starts(entries: &[ThreadEntry], starts: &mut Vec<usize>) {
+    starts.retain(|at| matches!(entries.get(*at), Some(ThreadEntry::User { .. })));
+    starts.sort_unstable();
+    starts.dedup();
+}
+
 fn with_room<Value>(
     beside: std::collections::HashMap<usize, Value>,
     added: usize,
@@ -707,18 +728,35 @@ impl AgentThread {
             self.apply_kept_refusals();
             let prompts = self.stored_turn_prompts.clone();
             let stopped = self.stored_stopped_at;
-            self.entries.keep_marks(&tail, &prompts, stopped);
+            self.entries
+                .keep_marks(&tail, &prompts, stopped, &mut self.turn_prompt_entries);
             // `keep_marks` inserted and removed entries at replay-time
             // places, so the starts recorded while loading no longer point
-            // at their prompts.
-            self.turn_prompt_entries = rebuilt_starts(&self.entries, &tail, &prompts);
+            // at their prompts; remapping them through every change (in
+            // `keep_marks`) and keeping only those still at a `User` leaves
+            // the replay-recorded starts usable when the stored seam is
+            // empty or cleared, where rebuilt_starts finds nothing.
+            let rebuilt = rebuilt_starts(&self.entries, &tail, &prompts);
+            valid_starts(&self.entries, &mut self.turn_prompt_entries);
+            if !rebuilt.is_empty() {
+                self.turn_prompt_entries = rebuilt;
+            }
         } else {
             let replayed = self.entries.take();
+            let offset = tail.len();
             self.entries.extend(tail.iter().cloned().chain(replayed));
             self.tool_diffs_may_wait = true;
-            // The kept end is now the entries: its turn starts are this
-            // thread's, at the same places.
-            self.turn_prompt_entries = self.stored_turn_prompts.clone();
+            // The kept end is now the entries at its places; a replayed
+            // prompt after it stands `offset` later. When the stored seam
+            // is empty or cleared, the replay-recorded starts are the
+            // only ones left, so keep them instead of discarding them.
+            if self.stored_turn_prompts.is_empty() {
+                for start in &mut self.turn_prompt_entries {
+                    *start += offset;
+                }
+            } else {
+                self.turn_prompt_entries = self.stored_turn_prompts.clone();
+            }
         }
         self.entries.tell_again();
     }
@@ -748,8 +786,13 @@ impl AgentThread {
         if tail.is_empty() {
             return;
         }
-        self.entries.keep_marks(&tail, &prompts, stopped);
-        self.turn_prompt_entries = rebuilt_starts(&self.entries, &tail, &prompts);
+        self.entries
+            .keep_marks(&tail, &prompts, stopped, &mut self.turn_prompt_entries);
+        let rebuilt = rebuilt_starts(&self.entries, &tail, &prompts);
+        valid_starts(&self.entries, &mut self.turn_prompt_entries);
+        if !rebuilt.is_empty() {
+            self.turn_prompt_entries = rebuilt;
+        }
     }
 
     fn keep_refusals_of(&mut self, tail: &[ThreadEntry]) {

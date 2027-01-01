@@ -3763,7 +3763,8 @@ impl AgentThread {
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         self.end_retry(&update);
         // Work shown while the agent replays a session opens a turn in the
-        // replay, so a user message after it joined that turn.
+        // replay, so a user message after it joined that turn; a turn-end
+        // the agent sends in the replay closes it again.
         if matches!(
             update,
             SessionUpdate::AgentMessageChunk(_)
@@ -3774,6 +3775,8 @@ impl AgentThread {
                 | SessionUpdate::SessionMessage(_)
         ) {
             self.note_replay_work();
+        } else {
+            self.note_replay_boundary(&update);
         }
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
