@@ -521,7 +521,7 @@ impl SmartOperationDialog {
         }
     }
 
-    pub(super) fn choose(&mut self, choice: SmartChoice, cx: &mut Context<Self>) {
+    pub(crate) fn choose(&mut self, choice: SmartChoice, cx: &mut Context<Self>) {
         if let Some(sender) = self.sender.take() {
             sender.send(choice).ok();
         }
@@ -566,10 +566,16 @@ impl Render for SmartOperationDialog {
             .color(Color::Muted)
         });
         let force_button = force_label.map(|label| {
-            Button::new("smart-operation-force", label)
-                .size(ButtonSize::Medium)
-                .style(ButtonStyle::Danger)
-                .on_click(cx.listener(|this, _, _, cx| this.choose(SmartChoice::Force, cx)))
+            div()
+                .debug_selector(|| "smart-operation-force".into())
+                .child(
+                    Button::new("smart-operation-force", label)
+                        .size(ButtonSize::Medium)
+                        .style(ButtonStyle::Danger)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.choose(SmartChoice::Force, cx)),
+                        ),
+                )
         });
 
         v_flex()
@@ -664,20 +670,31 @@ impl Render for SmartOperationDialog {
                         ModalFooter::new()
                             .when_some(force_button, |this, button| this.start_slot(button))
                             .end_button(
-                                Button::new("smart-operation-decline", operation.decline_label())
-                                    .size(ButtonSize::Medium)
-                                    .style(ButtonStyle::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.choose(SmartChoice::Cancel, cx)
-                                    })),
+                                div()
+                                    .debug_selector(|| "smart-operation-decline".into())
+                                    .child(
+                                        Button::new(
+                                            "smart-operation-decline",
+                                            operation.decline_label(),
+                                        )
+                                        .size(ButtonSize::Medium)
+                                        .style(ButtonStyle::Secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.choose(SmartChoice::Cancel, cx)
+                                        })),
+                                    ),
                             )
                             .end_button(
-                                Button::new("smart-operation-smart", operation.smart_label())
-                                    .size(ButtonSize::Medium)
-                                    .style(ButtonStyle::Primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.choose(SmartChoice::Smart, cx)
-                                    })),
+                                div()
+                                    .debug_selector(|| "smart-operation-smart".into())
+                                    .child(
+                                        Button::new("smart-operation-smart", operation.smart_label())
+                                            .size(ButtonSize::Medium)
+                                            .style(ButtonStyle::Primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.choose(SmartChoice::Smart, cx)
+                                            })),
+                                    ),
                             ),
                     ),
             )

@@ -1913,7 +1913,7 @@ async fn a_rebase_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppConte
 const REAL_GIT_TICK: Duration = Duration::from_millis(20);
 const REAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub(super) async fn git(directory: &Path, arguments: &[&str]) -> String {
+pub(crate) async fn git(directory: &Path, arguments: &[&str]) -> String {
     let output = util::command::new_command("git")
         .args(arguments)
         .current_dir(directory)
@@ -1928,7 +1928,7 @@ pub(super) async fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-pub(super) async fn configure_identity(directory: &Path) {
+pub(crate) async fn configure_identity(directory: &Path) {
     for (key, value) in [
         ("user.name", "Test"),
         ("user.email", "test@example.com"),
@@ -1954,32 +1954,32 @@ pub(super) async fn configure_identity(directory: &Path) {
     }
 }
 
-pub(super) async fn initialize_repository(directory: &Path) {
+pub(crate) async fn initialize_repository(directory: &Path) {
     std::fs::create_dir_all(directory).expect("the directory is created");
     git(directory, &["init", "-q", "-b", "main"]).await;
     configure_identity(directory).await;
 }
 
-pub(super) async fn commit_file(directory: &Path, name: &str, content: &str) {
+pub(crate) async fn commit_file(directory: &Path, name: &str, content: &str) {
     std::fs::write(directory.join(name), content).expect("the file is written");
     git(directory, &["add", name]).await;
     git(directory, &["commit", "-q", "-m", content]).await;
 }
 
-pub(super) fn real_git_directory(cx: &mut TestAppContext, tree: serde_json::Value) -> TempTree {
+pub(crate) fn real_git_directory(cx: &mut TestAppContext, tree: serde_json::Value) -> TempTree {
     cx.executor().allow_parking();
     TempTree::new(tree)
 }
 
-pub(super) fn read_file(path: PathBuf) -> String {
+pub(crate) fn read_file(path: PathBuf) -> String {
     std::fs::read_to_string(path).expect("the file is readable")
 }
 
-pub(super) struct GitFixture {
+pub(crate) struct GitFixture {
     _directory: TempTree,
-    pub(super) workspace: Entity<Workspace>,
-    pub(super) context: BranchContext,
-    pub(super) cx: VisualTestContext,
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) context: BranchContext,
+    pub(crate) cx: VisualTestContext,
 }
 
 pub(crate) fn trust_all_worktrees(project: &Entity<Project>, cx: &mut TestAppContext) {
@@ -2000,7 +2000,7 @@ pub(crate) fn trust_all_worktrees(project: &Entity<Project>, cx: &mut TestAppCon
 }
 
 impl GitFixture {
-    pub(super) async fn open(cx: &mut TestAppContext, directory: TempTree) -> Self {
+    pub(crate) async fn open(cx: &mut TestAppContext, directory: TempTree) -> Self {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
@@ -2055,12 +2055,12 @@ impl GitFixture {
         }
     }
 
-    pub(super) fn start(&mut self, operation: impl FnOnce(BranchContext, &mut Window, &mut App)) {
+    pub(crate) fn start(&mut self, operation: impl FnOnce(BranchContext, &mut Window, &mut App)) {
         let context = self.context.clone();
         self.cx.update(|window, cx| operation(context, window, cx));
     }
 
-    pub(super) fn reported(&mut self, text: &str) -> bool {
+    pub(crate) fn reported(&mut self, text: &str) -> bool {
         self.workspace.read_with(&self.cx, |workspace, cx| {
             workspace
                 .notification_views()
@@ -2100,7 +2100,7 @@ impl GitFixture {
         self.cx.run_until_parked();
     }
 
-    pub(super) async fn wait_for(
+    pub(crate) async fn wait_for(
         &mut self,
         description: &str,
         mut reached: impl FnMut(&mut Self) -> bool,
