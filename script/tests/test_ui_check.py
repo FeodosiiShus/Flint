@@ -7,11 +7,14 @@ from unittest import mock
 
 from script_loader import SCRIPT_DIRECTORY, load_script
 
-# Answers as rustup does: RUSTUP_TOOLCHAIN picks the toolchain, and without it rust-toolchain.toml
-# of the repository does.
+# Answers as rustup does: RUSTUP_TOOLCHAIN or --toolchain picks the toolchain, and without them
+# rust-toolchain.toml of the repository does.
 FAKE_RUSTUP = """#!/usr/bin/env bash
 pinned="$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)"
-echo "/toolchains/${RUSTUP_TOOLCHAIN:-$pinned}/bin/rustc"
+case "$1 $2" in
+  "which rustc") echo "/toolchains/${RUSTUP_TOOLCHAIN:-$pinned}/bin/rustc" ;;
+  "which --toolchain") echo "/toolchains/$3/bin/rustc" ;;
+esac
 """
 
 FAKE_CARGO = """#!/usr/bin/env bash
