@@ -198,57 +198,41 @@ impl AgentThread {
             };
             let rows = match opening {
                 Some(start) => match start.snapshot().await {
-                    Ok(end_checkpoint) => {
-                        // The snapshot is taken: the next turn may start,
-                        // and its own opening checkpoint waits for nothing
-                        // of this turn's diff.
-                        this.update(cx, |this, cx| {
-                            this.turn_files_snapshot_pending = false;
-                            this.release_deferred_switch(cx);
-                        })
-                        .log_err();
-                        match start.diff(end_checkpoint).await {
-                            Ok(rows) => rows,
-                            Err(error) => {
-                                log::warn!("the closing checkpoint of a turn failed: {error:#}");
-                                combine(reported)
-                            }
+                    Ok(end_checkpoint) => match start.diff(end_checkpoint).await {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            log::warn!("the closing checkpoint of a turn failed: {error:#}");
+                            combine(reported)
                         }
-                    }
+                    },
                     Err(error) => {
                         log::warn!("the closing checkpoint of a turn failed: {error:#}");
-                        this.update(cx, |this, cx| {
-                            this.turn_files_snapshot_pending = false;
-                            this.release_deferred_switch(cx);
-                        })
-                        .log_err();
                         combine(reported)
                     }
                 },
-                None => {
-                    this.update(cx, |this, cx| {
-                        this.turn_files_snapshot_pending = false;
-                        this.release_deferred_switch(cx);
-                    })
-                    .log_err();
-                    combine(reported)
-                }
+                None => combine(reported),
             };
             this.update(cx, |this, cx| {
                 this.store_turn_files(generation, end, stamp, prompt, rows, cx);
+                // Only now, with the rows stored in the transcript they
+                // belong to, may the next turn start or a switch go on:
+                // starting either earlier would let its edits enter this
+                // turn's diff, or empty the transcript and cancel this task.
+                this.turn_files_snapshot_pending = false;
+                this.release_deferred_switch(cx);
             })
             .log_err();
         });
         self.turn_files_tasks.push(task);
     }
 
-    /// The closing checkpoint has landed: a session switch that waited for
-    /// it goes on now (its stored follow-up with it), and otherwise the
-    /// waiting work runs, as it did when the turn ended above.
+    /// The turn's files are stored: a session switch that waited for the
+    /// closing checkpoint goes on now (its follow-up with it), and otherwise
+    /// the waiting work runs, as it did when the turn ended above. A switch
+    /// that could not start runs no waiting work of its own: it runs it here,
+    /// so work queued behind it is not stranded in the session that stayed.
     fn release_deferred_switch(&mut self, cx: &mut Context<Self>) {
-        if self.turn_files_deferred_switch.is_some() {
-            self.run_deferred_switch(cx);
-        } else {
+        if !self.run_deferred_switch(cx) {
             self.run_waiting_work(cx);
         }
         cx.notify();

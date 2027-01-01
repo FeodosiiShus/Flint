@@ -57,6 +57,7 @@ impl AgentThread {
         self.opening_prompt = None;
         self.turn_files_deferred_turn = None;
         self.turn_files_deferred_switch = None;
+        self.switch_follow_up = None;
         self.queue.pause_for_agent();
         self.pending_images.clear();
         self.end_compacting_notices();

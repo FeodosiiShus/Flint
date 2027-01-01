@@ -2905,7 +2905,6 @@ fn kiro_state_defaults_optional_values() {
     assert!(state.sandbox.is_none());
     assert!(state.requested_tab.is_none());
     assert!(state.cli.is_none());
-    assert!(state.follow_up.is_none());
     assert!(state.merge.is_none());
     assert!(state.checkpoints.is_none());
     assert!(state.previous_checkpoints.is_none());

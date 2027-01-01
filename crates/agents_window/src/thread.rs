@@ -65,7 +65,9 @@ mod streaming_text;
 mod text_search;
 mod tool_text;
 mod transcript;
+pub(crate) mod transcript_state;
 pub(crate) mod transcript_tail;
+pub(crate) use transcript_state::TranscriptState;
 mod turn_files;
 pub(crate) mod working_folder;
 use changed_files::FileChanges;
@@ -1547,44 +1549,6 @@ const SET_MODEL_METHOD: &str = "session/set_model";
 /// The most agent events applied between two redraws.
 const EVENT_BATCH_SIZE: usize = 256;
 
-pub(in crate::thread) struct TranscriptState {
-    entries: Vec<ThreadEntry>,
-    user_images: HashMap<usize, Vec<NamedImage>>,
-    user_image_numbers: HashMap<usize, Vec<usize>>,
-    attachments: transcript::AnswerAttachments,
-    turn_files: HashMap<usize, Vec<ComputedDiff>>,
-    plan: Vec<PlanItem>,
-    permissions: Vec<PendingPermission>,
-    elicitations: Vec<elicitation::Elicitation>,
-    children: ChildSessions,
-    context: Option<ContextUsage>,
-    context_percent: Option<f64>,
-    last_turn: Option<TurnStats>,
-    last_turn_failed: bool,
-    thoughts_may_be_open: bool,
-    streaming_text: Option<StreamingText>,
-    assistant_message_id: Option<String>,
-    reported_message: Option<(usize, Option<String>)>,
-    turn_credits: Option<f64>,
-    kiro: Option<kiro::KiroSessionSnapshot>,
-    /// What the kept end of this session knows, kept until it arrived: it
-    /// belongs to this session alone, and goes back with it when a switch
-    /// fails.
-    kept_refusals: Vec<(SharedString, ToolFailure)>,
-    kept_marks: Vec<ThreadEntry>,
-    kept_turn_prompts: Vec<usize>,
-    kept_stopped_at: Option<usize>,
-    stored_tail: Option<Rc<[ThreadEntry]>>,
-    /// The kept end as it was decoded, to be kept again unchanged while it
-    /// is still showing: rebuilding it would truncate a stopped turn that
-    /// was kept whole past the usual window.
-    stored_tail_as_kept: Option<transcript_tail::TranscriptTail>,
-    stored_turn_prompts: Vec<usize>,
-    stored_stopped_at: Option<usize>,
-    turn_prompt_entries: Vec<usize>,
-    replay_turn_open: bool,
-}
-
 /// A message on its way into the running turn, which shows already.
 struct JoiningMessage {
     id: usize,
@@ -1660,9 +1624,13 @@ pub struct AgentThread {
     /// taken, and starts when it lands the snapshot.
     turn_files_deferred_turn: Option<UserMessage>,
     /// A session switch asked for while such a checkpoint was still being
-    /// taken, and goes on when it lands the snapshot, with the follow-up its
-    /// asking stored. Taken out before the switch starts, never after.
+    /// taken, and goes on once its files are stored. Taken out before the
+    /// switch starts, never after.
     turn_files_deferred_switch: Option<sessions::DeferredSwitch>,
+    /// What the session switch under way does once the new session shows:
+    /// its follow-up, taken when the switch starts, so a switch that is
+    /// refused or dropped takes its follow-up with it.
+    pub(crate) switch_follow_up: Option<kiro::commands::FollowUp>,
     /// The stamp of the last entry whose files were last worked out, so a
     /// turn that ends twice over (an agent gone, then the thread closing
     /// over the same turn) is not worked out twice. A stamp names its entry
@@ -1969,6 +1937,7 @@ impl AgentThread {
             turn_files_snapshot_pending: false,
             turn_files_deferred_turn: None,
             turn_files_deferred_switch: None,
+            switch_follow_up: None,
             turn_files_finished_for: None,
             turn_files_generation: 0,
             turn: None,

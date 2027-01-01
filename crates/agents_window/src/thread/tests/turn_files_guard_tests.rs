@@ -3,7 +3,10 @@ use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-fn kiro_agent(pending_turn: Arc<Mutex<Option<Value>>>) -> Arc<FakeLauncher> {
+fn kiro_agent(
+    pending_turn: Arc<Mutex<Option<Value>>>,
+    fail_load: Arc<Mutex<bool>>,
+) -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -18,7 +21,11 @@ fn kiro_agent(pending_turn: Arc<Mutex<Option<Value>>>) -> Arc<FakeLauncher> {
                 agent.respond(id, json!({"sessionId": "session-1"}));
             }
             Some("session/load") => {
-                agent.respond(id, json!({"sessionId": "root-1"}));
+                if *fail_load.lock() {
+                    agent.fail(id, "the stored session is gone");
+                } else {
+                    agent.respond(id, json!({"sessionId": "root-1"}));
+                }
             }
             Some("session/prompt") => {
                 let mut pending = pending_turn.lock();
@@ -268,7 +275,8 @@ async fn a_kiro_merge_waits_for_the_closing_checkpoint_then_switches(cx: &mut Te
         .insert_tree("/code/app", json!({".git": {}, "a.rs": "one\n"}))
         .await;
     let pending_turn = Arc::new(Mutex::new(None::<Value>));
-    let launcher = kiro_agent(pending_turn.clone());
+    let fail_load = Arc::new(Mutex::new(true));
+    let launcher = kiro_agent(pending_turn.clone(), fail_load.clone());
     let thread = start_harness(Harness::KiroCli, &launcher, None, None, cx);
     cx.run_until_parked();
 
@@ -293,6 +301,28 @@ async fn a_kiro_merge_waits_for_the_closing_checkpoint_then_switches(cx: &mut Te
             .timer(std::time::Duration::from_millis(10))
             .await;
     }
+
+    // The turn edited a file, so its rows must survive the switch: the
+    // switch goes on only after the rows of the turn that ended are stored
+    // in the transcript it leaves (which becomes the previous session, and
+    // comes back if the switch fails).
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit-merge",
+            "title": "Edit", "kind": "edit", "status": "completed",
+            "content": [{"type": "diff", "path": "/code/app/merge.ts",
+                "oldText": "one\n", "newText": "one\ntwo\n"}]}),
+    );
+    cx.run_until_parked();
+    app_state
+        .fs
+        .as_fake()
+        .insert_file(
+            std::path::Path::new("/code/app/merge.ts"),
+            b"one\ntwo\n".to_vec(),
+        )
+        .await;
+    cx.run_until_parked();
 
     // The summary turn ends: its closing checkpoint is still being taken, so
     // the merge switch is asked for while it is pending. The merge is left
@@ -322,6 +352,58 @@ async fn a_kiro_merge_waits_for_the_closing_checkpoint_then_switches(cx: &mut Te
     );
     cx.run_until_parked();
 
+    // The merge load fails: the session switched away from comes back with
+    // its turn's files intact, and the merge prompt was not sent into it.
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.session_id(),
+            Some("session-1"),
+            "a failed merge switch returns to the session it left"
+        );
+        let files: Vec<String> = (0..thread.entries.len())
+            .flat_map(|index| thread.turn_files(index).iter())
+            .map(|row| row.path().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            files,
+            ["/code/app/merge.ts"],
+            "the turn that ended keeps its files when the switch away from it fails"
+        );
+        assert!(
+            !thread.entries.iter().any(|entry| matches!(
+                entry,
+                ThreadEntry::User { text, .. }
+                    if text.contains("Merged findings from")
+            )),
+            "the merge prompt was not sent into the session the switch failed from"
+        );
+    });
+
+    // It succeeds on the next try: the destination shows the merge prompt.
+    *fail_load.lock() = false;
+    thread.update(cx, |thread, cx| {
+        if let Some(kiro) = thread.kiro.as_mut() {
+            kiro.merge = Some(crate::thread::kiro::commands::Merge {
+                request_entry: 0,
+                destination: crate::thread::kiro::commands::KiroSession {
+                    id: "root-1".into(),
+                    title: "root".into(),
+                    parent: None,
+                    created_at: None,
+                    updated_at: None,
+                },
+                source_label: "tangent \"ddb\"".into(),
+                branch: None,
+            });
+        }
+        thread.finish_kiro_turn(
+            crate::thread::kiro::commands::TurnOutcome::Finished,
+            Some(0),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
     thread.read_with(cx, |thread, _| {
         assert_eq!(
             thread.session_id(),
@@ -329,11 +411,12 @@ async fn a_kiro_merge_waits_for_the_closing_checkpoint_then_switches(cx: &mut Te
             "the merge switch happens once the closing checkpoint lands"
         );
         assert!(
-            thread
-                .kiro
-                .as_ref()
-                .is_some_and(|kiro| kiro.follow_up.is_none()),
-            "the merge follow-up was delivered, not left behind"
+            thread.entries.iter().any(|entry| matches!(
+                entry,
+                ThreadEntry::User { text, .. }
+                    if text.contains("Merging findings from")
+            )),
+            "the merge prompt is delivered in the destination session"
         );
     });
 }

@@ -14,7 +14,13 @@ impl AgentThread {
         // A prompt deferred for a closing snapshot belongs to this
         // transcript; it must not be sent into the next session.
         self.turn_files_deferred_turn = None;
-        self.turn_files_deferred_switch = None;
+        // A deferred switch dropped with this transcript loses its
+        // follow-up with it. A switch that starts here (through
+        // `leave_session`) has no deferred switch left to drop, and keeps
+        // its follow-up for `finish_kiro_switch`.
+        if self.turn_files_deferred_switch.take().is_some() {
+            self.switch_follow_up = None;
+        }
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
