@@ -613,14 +613,106 @@ pub(super) async fn a_note_stays_under_its_line_when_lines_are_added_above(
     assert!(place < gamma_text && gamma_text < note, "{sent}");
 }
 
-#[gpui::test]
+pub(super) fn hover_gutter_and_click_plus(
+    window: &mut TestWindow,
+    position: gpui::Point<gpui::Pixels>,
+) {
+    draw(&mut window.cx);
+    window
+        .cx
+        .simulate_mouse_move(position, None, gpui::Modifiers::none());
+    window.cx.run_until_parked();
+    window
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    draw(&mut window.cx);
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    // ICON-Plus is also used by other buttons in the window; the gutter
+    // button is the one painted nearest the hovered line.
+    let plus_bounds = window
+        .cx
+        .debug_bounds_with_prefix("ICON-Plus")
+        .into_iter()
+        .filter(|(name, _)| name.as_str() == "ICON-Plus")
+        .map(|(_, bounds)| bounds)
+        .reduce(|best, bounds| {
+            let distance = |bounds: &gpui::Bounds<gpui::Pixels>| {
+                (bounds.center().x - position.x).abs() + (bounds.center().y - position.y).abs()
+            };
+            if distance(&bounds) < distance(&best) {
+                bounds
+            } else {
+                best
+            }
+        })
+        .expect("the gutter + is shown");
+    window
+        .cx
+        .simulate_click(plus_bounds.center(), gpui::Modifiers::none());
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+}
 
-pub(super) async fn the_left_column_in_split_offers_no_note(cx: &mut gpui::TestAppContext) {
+#[gpui::test]
+pub(super) async fn the_gutter_plus_in_unified_writes_a_note(cx: &mut gpui::TestAppContext) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+    let position = gutter_position_of(&inspector, &main, 1, &mut window.cx);
+    hover_gutter_and_click_plus(&mut window, position);
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+    window.cx.simulate_input("from the gutter");
+    window.cx.simulate_keystrokes("cmd-enter");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+    assert_bounds(&mut window.cx, "inspector-diff-note");
+    click_at(&mut window.cx, "inspector-send-notes");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    let prompts = sent_prompt_texts(&window);
+    let sent = prompts.last().expect("the note was sent");
+    assert!(sent.contains("src/main.rs:2"), "{sent}");
+    assert!(sent.contains("BETA"), "{sent}");
+    assert!(sent.contains("from the gutter"), "{sent}");
+}
+
+#[gpui::test]
+pub(super) async fn the_gutter_plus_with_a_selection_writes_a_note_for_the_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+    drag_lines(&inspector, &main, 1, &main, 3, &mut window.cx);
+    let position = gutter_position_of(&inspector, &main, 2, &mut window.cx);
+    hover_gutter_and_click_plus(&mut window, position);
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+    window.cx.simulate_input("three lines");
+    window.cx.simulate_keystrokes("cmd-enter");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    click_at(&mut window.cx, "inspector-send-notes");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    let prompts = sent_prompt_texts(&window);
+    let sent = prompts.last().expect("the note was sent");
+    // The drag from buffer row 1 to row 3 at column 0 selects rows 1-2
+    // ("BETA", "gamma"): the line numbers are 2-3, as Add Note writes them.
+    assert!(sent.contains("src/main.rs:2-3"), "{sent}");
+    assert!(sent.contains("gamma"), "{sent}");
+}
+
+#[gpui::test]
+pub(super) async fn the_left_column_in_split_offers_a_note(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
 
-    // The old version's cursor offers no note either: ⌘⌥N opens nothing there.
     let lhs = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
             .changes_view
@@ -634,13 +726,27 @@ pub(super) async fn the_left_column_in_split_offers_no_note(cx: &mut gpui::TestA
     lhs.update_in(&mut window.cx, |editor, window, cx| {
         window.focus(&editor.focus_handle(cx), cx);
     });
+    // Place the cursor on "beta" by clicking it, as a user would: the
+    // left column's cursor anchor starts at Anchor::Max, so a bare
+    // keystroke never lands it on a line.
+    let beta = lhs_position_of_line(&inspector, "beta", &mut window.cx);
+    window
+        .cx
+        .simulate_mouse_down(beta, gpui::MouseButton::Left, gpui::Modifiers::none());
+    window
+        .cx
+        .simulate_mouse_up(beta, gpui::MouseButton::Left, gpui::Modifiers::none());
+    window.cx.run_until_parked();
     window.cx.simulate_keystrokes("cmd-alt-n");
     window.cx.run_until_parked();
     draw(&mut window.cx);
-    assert!(
-        !has_bounds(&mut window.cx, "inspector-diff-note-input"),
-        "⌘⌥N opens no note field in the left column"
-    );
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+    window.cx.simulate_input("old line");
+    window.cx.simulate_keystrokes("cmd-enter");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+    assert_bounds(&mut window.cx, "inspector-diff-note");
 
     let position = lhs_position_of_line(&inspector, "beta", &mut window.cx);
     draw(&mut window.cx);
@@ -652,10 +758,62 @@ pub(super) async fn the_left_column_in_split_offers_no_note(cx: &mut gpui::TestA
         .simulate_mouse_up(position, gpui::MouseButton::Right, gpui::Modifiers::none());
     draw(&mut window.cx);
     assert_bounds(&mut window.cx, "MENU_ITEM-Add to Message");
-    assert!(
-        !has_bounds(&mut window.cx, "MENU_ITEM-Add Note"),
-        "the left column has no Add Note"
-    );
+    assert_bounds(&mut window.cx, "MENU_ITEM-Add Note");
+
+    let splittable = inspector.read_with(&mut window.cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    splittable.update_in(&mut window.cx, |editor, window, cx| {
+        editor.toggle_split(&editor::ToggleSplitDiff, window, cx);
+    });
+    window.cx.run_until_parked();
+    settle(&mut window);
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+    assert_bounds(&mut window.cx, "inspector-diff-note");
+
+    splittable.update_in(&mut window.cx, |editor, window, cx| {
+        editor.toggle_split(&editor::ToggleSplitDiff, window, cx);
+    });
+    window.cx.run_until_parked();
+    settle(&mut window);
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+    assert_bounds(&mut window.cx, "inspector-diff-note");
+
+    click_at(&mut window.cx, "inspector-send-notes");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    let prompts = sent_prompt_texts(&window);
+    let sent = prompts.last().expect("the note was sent");
+    assert!(sent.contains("(old version)"), "{sent}");
+    // The note was written after one "down" from the top of the left
+    // column, which lands on "beta"; that is the line it must carry.
+    assert!(sent.contains("beta"), "{sent}");
+    assert!(sent.contains("old line"), "{sent}");
+}
+
+#[gpui::test]
+pub(super) async fn the_gutter_plus_in_the_left_column_writes_a_note(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
+    let position = lhs_gutter_position_of_line(&inspector, "beta", &mut window.cx);
+    hover_gutter_and_click_plus(&mut window, position);
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+    window.cx.simulate_input("left gutter");
+    window.cx.simulate_keystrokes("cmd-enter");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+    click_at(&mut window.cx, "inspector-send-notes");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    let prompts = sent_prompt_texts(&window);
+    let sent = prompts.last().expect("the note was sent");
+    assert!(sent.contains("(old version)"), "{sent}");
+    assert!(sent.contains("beta"), "{sent}");
+    assert!(sent.contains("left gutter"), "{sent}");
 }
 
 #[gpui::test]

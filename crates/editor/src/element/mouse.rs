@@ -21,13 +21,13 @@ use util::{RangeExt, debug_panic};
 use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
 use crate::{
     CURSORS_VISIBLE_FOR, ColumnarMode, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor,
-    EditorSettings, EditorSnapshot, GutterHoverButton, HoveredCursor, JumpData, SelectPhase,
-    Selection, SelectionDragState, display_map::ToDisplayPoint,
-    editor_settings::DoubleClickInMultibuffer, hover_popover::hover_at, mouse_context_menu,
-    scroll::ScrollPixelOffset,
+    EditorSettings, EditorSnapshot, HoveredCursor, JumpData, SelectPhase, Selection,
+    SelectionDragState, display_map::ToDisplayPoint, editor_settings::DoubleClickInMultibuffer,
+    hover_popover::hover_at, mouse_context_menu, scroll::ScrollPixelOffset,
 };
 
 mod gutter_hover;
+mod gutter_hover_button_update;
 
 impl EditorElement {
     pub(crate) fn mouse_moved(
@@ -110,58 +110,15 @@ impl EditorElement {
             }
         }
 
-        let gutter_hover_button = if gutter_hovered && split_side != Some(SplitSide::Left) {
-            // Breakpoints and bookmarks are keyed by absolute file path, so the
-            // gutter button would be a no-op for buffers without a worktree file
-            // (e.g. untitled buffers). Hide it there.
-            if gutter_hover::is_gutter_hover_target(
-                position_map,
-                valid_point,
-                point_for_position.exact_unclipped.row(),
-            ) {
-                let is_visible = editor
-                    .gutter_hover_button
-                    .0
-                    .is_some_and(|indicator| indicator.is_active);
-
-                if !is_visible {
-                    editor.gutter_hover_button.1.get_or_insert_with(|| {
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(200))
-                                .await;
-
-                            this.update(cx, |this, cx| {
-                                if let Some(indicator) = this.gutter_hover_button.0.as_mut() {
-                                    indicator.is_active = true;
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                        })
-                    });
-                }
-
-                Some(GutterHoverButton {
-                    display_row: valid_point.row(),
-                    is_active: is_visible,
-                })
-            } else {
-                editor.gutter_hover_button.1 = None;
-                None
-            }
-        } else if editor.has_mouse_context_menu() {
-            editor.gutter_hover_button.1 = None;
-            editor.gutter_hover_button.0
-        } else {
-            editor.gutter_hover_button.1 = None;
-            None
-        };
-
-        if &gutter_hover_button != &editor.gutter_hover_button.0 {
-            editor.gutter_hover_button.0 = gutter_hover_button;
-            cx.notify();
-        }
+        Self::update_gutter_hover_button(
+            editor,
+            gutter_hovered,
+            valid_point,
+            point_for_position.exact_unclipped.row(),
+            position_map,
+            split_side,
+            cx,
+        );
 
         // Don't trigger hover popover if mouse is hovering over context menu
         if text_hovered {
@@ -284,6 +241,20 @@ impl EditorElement {
                 if phase == DispatchPhase::Bubble {
                     match event.button {
                         MouseButton::Left => editor.update(cx, |editor, cx| {
+                            // A host's custom gutter button handles clicks on
+                            // itself; starting a selection here would swallow
+                            // them. The ordinary editor keeps its handling.
+                            let on_custom_button = editor.custom_gutter_hover_button.is_some()
+                                && editor
+                                    .gutter_hover_button
+                                    .0
+                                    .is_some_and(|button| button.is_active)
+                                && position_map
+                                    .gutter_hover_button_bounds
+                                    .is_some_and(|bounds| bounds.contains(&event.position));
+                            if on_custom_button {
+                                return;
+                            }
                             let pending_mouse_down = editor
                                 .pending_mouse_down
                                 .get_or_insert_with(Default::default)
@@ -318,8 +289,9 @@ impl EditorElement {
 
             move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
+                    let editor_entity = editor.clone();
                     editor.update(cx, |editor, cx| {
-                        Self::mouse_up(editor, event, &position_map, window, cx)
+                        Self::mouse_up(editor, &editor_entity, event, &position_map, window, cx)
                     });
                 }
             }
@@ -752,11 +724,25 @@ impl EditorElement {
 
     fn mouse_up(
         editor: &mut Editor,
+        editor_entity: &gpui::Entity<Editor>,
         event: &MouseUpEvent,
         position_map: &PositionMap,
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        // The prepainted custom gutter button never gets click listeners;
+        // run its action here, only for a press and release on the button.
+        if super::gutter::custom_gutter_button_clicked(
+            editor,
+            editor_entity,
+            event,
+            position_map,
+            window,
+            cx,
+        ) {
+            cx.stop_propagation();
+            return;
+        }
         let text_hitbox = &position_map.text_hitbox;
         let end_selection = editor.has_pending_selection();
         let pending_nonempty_selections = editor.has_pending_nonempty_selection();
@@ -1118,92 +1104,4 @@ fn scale_horizontal_mouse_autoscroll_delta(delta: Pixels) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        SelectionEffects, editor_tests::init_test, scroll::Autoscroll,
-        test::editor_test_context::EditorTestContext,
-    };
-    use gpui::{Modifiers, TestAppContext};
-
-    #[gpui::test]
-    async fn test_mouse_drag_preserves_pending_sticky_header_autoscroll(cx: &mut TestAppContext) {
-        init_test(cx, |_| {});
-        let mut cx = EditorTestContext::new(cx).await;
-
-        let line_height = cx.update_editor(|editor, window, cx| {
-            editor
-                .style(cx)
-                .text
-                .line_height_in_pixels(window.rem_size())
-        });
-
-        let buffer = indoc::indoc! {"
-                ˇfn foo() {
-                    let abc = 123;
-                }
-                struct Bar;
-                impl Bar {
-                    fn new() -> Self {
-                        Self
-                    }
-                }
-                fn baz() {
-                }
-            "};
-        cx.set_state(&buffer);
-
-        let text_origin_x = cx.update_editor(|editor, _, _| {
-            editor
-                .last_position_map
-                .as_ref()
-                .unwrap()
-                .text_hitbox
-                .bounds
-                .origin
-                .x
-        });
-
-        cx.update_editor(|editor, window, cx| {
-            editor.scroll(gpui::Point { x: 0., y: 5.5 }, window, cx);
-        });
-        cx.run_until_parked();
-
-        let mouse_drag_position = gpui::Point {
-            x: text_origin_x,
-            y: 2.25 * line_height,
-        };
-        cx.update_editor(|editor, window, cx| {
-            let position_map = editor.last_position_map.as_ref().unwrap().clone();
-            let anchor = editor
-                .snapshot(window, cx)
-                .display_snapshot
-                .display_point_to_anchor(DisplayPoint::new(DisplayRow(5), 0), Bias::Left);
-
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::top_relative(1.0)),
-                window,
-                cx,
-                |selections| {
-                    selections.clear_disjoint();
-                    selections
-                        .set_pending_anchor_range(anchor..anchor, crate::SelectMode::Character);
-                },
-            );
-            assert!(editor.has_autoscroll_request());
-
-            EditorElement::mouse_dragged(
-                editor,
-                &MouseMoveEvent {
-                    position: mouse_drag_position,
-                    modifiers: Modifiers::none(),
-                    pressed_button: Some(MouseButton::Left),
-                },
-                &position_map,
-                window,
-                cx,
-            );
-            assert!(editor.has_autoscroll_request());
-        });
-    }
-}
+mod tests;

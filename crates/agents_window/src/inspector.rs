@@ -40,6 +40,7 @@ mod changes;
 mod changes_view;
 mod diff_comment;
 mod diff_note_blocks;
+mod diff_note_origin;
 mod diff_notes;
 mod disk_sync;
 mod disk_watch;
