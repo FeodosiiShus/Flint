@@ -609,9 +609,9 @@ impl Render for Inspector {
                     width: file_tree::size::TreeWidth::at(width, cx),
                 },
                 editing: file_tree::TreeEditing {
-                    name_edit: self.file_actions.name_edit.clone(),
-                    name_editor: self.file_actions.name_editor.clone(),
-                    validation: self.file_actions.validation.clone(),
+                    name_edit: self.file_actions.edit().cloned(),
+                    name_editor: self.file_actions.name_editor().clone(),
+                    validation: self.file_actions.validation().clone(),
                 },
             };
             self.file_tree.render(&paint, window, cx)
