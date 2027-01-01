@@ -914,6 +914,8 @@ pub struct ComputedDiff {
     line: Option<u32>,
     /// The path the file had before it was renamed to the diff's.
     pub(crate) renamed_from: Option<PathBuf>,
+    /// Deleted when built (new side absent); an emptied or note row is not.
+    pub(crate) deleted: bool,
 }
 
 impl ComputedDiff {
@@ -937,6 +939,7 @@ impl ComputedDiff {
             state: DiffState::Ready,
             line: None,
             renamed_from: None,
+            deleted: false,
         }
     }
 
@@ -969,6 +972,7 @@ impl ComputedDiff {
             place: None,
             line: None,
             renamed_from: None,
+            deleted: false,
         }
     }
 
@@ -988,6 +992,10 @@ impl ComputedDiff {
         &self.file.path
     }
 
+    pub(crate) fn reported_line(&self) -> Option<u32> {
+        self.line
+    }
+
     fn changes_with(&self, other: &Self) -> bool {
         !Arc::ptr_eq(&self.file, &other.file)
             || !Arc::ptr_eq(&self.lines, &other.lines)
@@ -997,6 +1005,7 @@ impl ComputedDiff {
             || self.place != other.place
             || self.line != other.line
             || self.renamed_from != other.renamed_from
+            || self.deleted != other.deleted
     }
 
     fn has_texts(&self, old_text: Option<&str>, new_text: &str) -> bool {

@@ -153,6 +153,8 @@ ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 
+[package.metadata.flint]
+layer = 5
 
 [package.metadata.bundle-dev]
 icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]

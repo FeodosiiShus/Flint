@@ -51,6 +51,7 @@ mod file_view;
 mod media;
 mod messages;
 mod moved_files;
+mod note_count;
 mod outdated_notes;
 mod tab_strip;
 #[cfg(test)]
@@ -472,6 +473,22 @@ impl Inspector {
         self.active_file = None;
         self.shown_before = None;
         cx.notify();
+    }
+
+    /// Shows the changes tab and takes the diff to the first note of `path`.
+    pub(crate) fn show_first_note(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_file.is_some() {
+            self.keep_focus_of_shown(window, cx);
+        }
+        self.show_changes(cx);
+        self.changes_view.update(cx, |view, cx| {
+            view.reveal_first_note_for_path(path, window, cx)
+        });
     }
 
     /// Shows the changes with those of `path` open and at the top.

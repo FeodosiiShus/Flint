@@ -18,6 +18,7 @@ use std::{
     sync::Arc,
 };
 
+use agent_client_protocol_schema::v1::ToolKind;
 use fs::Fs;
 use git::repository::{CheckpointFile, GitRepository, GitRepositoryCheckpoint};
 use gpui::{AppContext as _, Context, Task};
@@ -129,12 +130,20 @@ impl AgentThread {
             .is_some_and(|task| task.is_ready())
     }
 
-    /// The files the turn that ended at `end` changed, once worked out. Only
-    /// read for now; a later task shows them.
-    #[cfg(test)]
-    pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
+    /// The stamp of the entry at `end` on screen, for naming the card that
+    /// hangs on it without trusting its index.
+    pub(crate) fn shown_turn_stamp(&self, end: usize) -> Option<u64> {
         if self.stored_tail.is_some() {
-            return &[];
+            return None;
+        }
+        self.entries.turn_stamp(end)
+    }
+
+    /// The files the turn that ended at `end` changed, once worked out,
+    /// and the folder they were worked out in.
+    pub(crate) fn turn_files(&self, end: usize) -> (Option<PathBuf>, &[ComputedDiff]) {
+        if self.stored_tail.is_some() {
+            return (None, &[]);
         }
         self.entries.turn_files(end)
     }
@@ -147,7 +156,13 @@ impl AgentThread {
             let ThreadEntry::Tool(tool) = entry else {
                 continue;
             };
-            reported.extend(tool.diffs.iter().cloned());
+            let deleting = tool.kind == ToolKind::Delete;
+            reported.extend(tool.diffs.iter().cloned().map(|mut diff| {
+                if deleting {
+                    diff.deleted = true;
+                }
+                diff
+            }));
         }
         reported
     }
@@ -188,6 +203,7 @@ impl AgentThread {
         }
         self.turn_files_finished_for = stamp;
         let generation = self.turn_files_generation;
+        let reported_folder = self.working_directory().to_path_buf();
         let reported = self.captured_reported(prompt);
         let pending = self.turn_files_pending_task.take();
         // Without a repository there is nothing to snapshot and nothing to
@@ -197,7 +213,15 @@ impl AgentThread {
             let task = cx.spawn(async move |this, cx| {
                 let rows = combine(reported);
                 this.update(cx, |this, cx| {
-                    this.store_turn_files(generation, end, stamp, prompt, rows, cx);
+                    this.store_turn_files(
+                        generation,
+                        end,
+                        stamp,
+                        prompt,
+                        reported_folder,
+                        rows,
+                        cx,
+                    );
                 })
                 .log_err();
             });
@@ -210,28 +234,28 @@ impl AgentThread {
                 Some(task) => task.await,
                 None => None,
             };
-            let rows = match opening {
+            let (folder, rows) = match opening {
                 Some(start) => match start.snapshot().await {
                     Ok(end_checkpoint) => match start.diff(end_checkpoint).await {
-                        Ok(rows) => rows,
+                        Ok(rows) => (start.work_directory.clone(), rows),
                         Err(error) => {
                             log::warn!("the closing checkpoint of a turn failed: {error:#}");
-                            combine(reported)
+                            (reported_folder, combine(reported))
                         }
                     },
                     Err(error) => {
                         log::warn!("the closing checkpoint of a turn failed: {error:#}");
-                        combine(reported)
+                        (reported_folder, combine(reported))
                     }
                 },
-                None => combine(reported),
+                None => (reported_folder.clone(), combine(reported)),
             };
             this.update(cx, |this, cx| {
                 #[cfg(test)]
                 {
                     this.turn_files_snapshots_finished += 1;
                 }
-                this.store_turn_files(generation, end, stamp, prompt, rows, cx);
+                this.store_turn_files(generation, end, stamp, prompt, folder, rows, cx);
                 // Only now, with the rows stored, may the next turn
                 // start: starting it earlier would let its edits enter
                 // this turn's diff. A session switch does not wait: it
@@ -254,6 +278,7 @@ impl AgentThread {
         end: usize,
         stamp: Option<u64>,
         prompt: usize,
+        folder: PathBuf,
         rows: Vec<ComputedDiff>,
         cx: &mut Context<Self>,
     ) {
@@ -261,7 +286,7 @@ impl AgentThread {
             && self.entries.turn_stamp(end) == stamp
             && end >= prompt
         {
-            self.entries.set_turn_files(end, rows);
+            self.entries.set_turn_files(end, folder, rows);
             cx.notify();
         } else {
             log::warn!(
@@ -288,6 +313,7 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
             path,
             renamed_from,
             is_new,
+            file.new_content.is_none(),
             git_diff::too_large_note(size),
         ));
     }
@@ -296,6 +322,7 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
             path,
             renamed_from,
             is_new,
+            file.new_content.is_none(),
             "Not a text file".to_string(),
         ));
     }
@@ -331,6 +358,7 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
                 path,
                 renamed_from,
                 is_new,
+                file.new_content.is_none(),
                 "Not a text file".to_string(),
             ));
         }
@@ -360,6 +388,7 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
             place: None,
             line: None,
             renamed_from,
+            deleted: file.new_content.is_none(),
         });
     }
     let old_text = old_text.and_then(Result::ok);
@@ -374,12 +403,15 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
     }
     let size = old_text.as_ref().map_or(0, String::len) + new_text.len();
     if size > super::MAX_DIFF_BYTES {
-        return Some(ComputedDiff::with_note(
+        let mut row = ComputedDiff::with_note(
             path,
             old_text.is_none(),
             Default::default(),
             git_diff::too_large_note(size),
-        ));
+        );
+        row.renamed_from = renamed_from;
+        row.deleted = file.new_content.is_none();
+        return Some(row);
     }
     let mut row = ComputedDiff::with_texts(
         FileDiff {
@@ -390,6 +422,7 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
         None,
     );
     row.renamed_from = renamed_from;
+    row.deleted = file.new_content.is_none();
     Some(row)
 }
 
@@ -397,10 +430,12 @@ fn with_note(
     path: PathBuf,
     renamed_from: Option<PathBuf>,
     is_new: bool,
+    deleted: bool,
     note: String,
 ) -> ComputedDiff {
     let mut row = ComputedDiff::with_note(path, is_new, Default::default(), note);
     row.renamed_from = renamed_from;
+    row.deleted = deleted;
     row
 }
 
@@ -426,18 +461,35 @@ fn combined_row(path: &Path, reported: &[ComputedDiff]) -> Option<ComputedDiff> 
     }
     let size = old_text.as_ref().map_or(0, String::len) + new_text.len();
     if size > super::MAX_DIFF_BYTES {
-        return Some(ComputedDiff::with_note(
+        let mut row = ComputedDiff::with_note(
             path.to_path_buf(),
             old_text.is_none(),
             Default::default(),
             git_diff::too_large_note(size),
-        ));
+        );
+        row.deleted = reported
+            .iter()
+            .rev()
+            .find(|diff| diff.file.path == path)
+            .is_some_and(|diff| diff.deleted);
+        return Some(row);
     }
-    Some(ComputedDiff::new(FileDiff {
+    let mut row = ComputedDiff::new(FileDiff {
         path: path.to_path_buf(),
         old_text,
         new_text,
-    }))
+    });
+    row.deleted = reported
+        .iter()
+        .rev()
+        .find(|diff| diff.file.path == path)
+        .is_some_and(|diff| diff.deleted);
+    row.line = reported
+        .iter()
+        .rev()
+        .find(|diff| diff.file.path == path)
+        .and_then(|diff| diff.line);
+    Some(row)
 }
 
 /// Several reported edits of one file, one row, in the order the files were

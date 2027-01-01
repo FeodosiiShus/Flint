@@ -56,5 +56,8 @@ serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 
+[package.metadata.flint]
+layer = 4
+
 [package.metadata.cargo-shear]
 ignored = ["component"]

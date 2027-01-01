@@ -17,6 +17,7 @@ mod external_git_tests;
 mod git_helpers;
 use git_helpers::{commit, configure, local_branch_exists, rev, upstream_of, write_executable};
 mod new_worktree_start_page_tests;
+mod turn_files_card_tests;
 mod turn_files_tests;
 use external_git_tests::session_with_changes_shown;
 

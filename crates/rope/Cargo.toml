@@ -34,5 +34,8 @@ zlog.workspace = true
 name = "rope_benchmark"
 harness = false
 
+[package.metadata.flint]
+layer = 1
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

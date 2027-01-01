@@ -121,5 +121,8 @@ unindent.workspace = true
 util = { workspace = true, features = ["test-support"] }
 worktree = { workspace = true, features = ["test-support"] }
 
+[package.metadata.flint]
+layer = 2
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

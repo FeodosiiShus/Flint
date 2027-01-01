@@ -73,6 +73,7 @@ mod status_icon;
 mod step_line;
 mod subagent_progress;
 mod thoughts;
+mod turn_files;
 pub(super) use status_icon::state_icon;
 pub(super) use subagent_progress::render_progress;
 
@@ -113,6 +114,12 @@ pub(crate) enum EntryKey {
     },
     /// A subagent that runs as a session of its own.
     ChildSession(SharedString),
+    /// One file in the card below a finished answer: the stamp of the entry
+    /// the card hangs on, which is never reused, and the file's path.
+    TurnFile {
+        stamp: u64,
+        path: std::path::PathBuf,
+    },
     User {
         text: SharedString,
         /// The same text can be sent more than once.
@@ -223,6 +230,13 @@ pub(crate) struct Timeline {
     /// Whether the user left an entry open or closed, for those that were clicked. The others are
     /// open only while they matter.
     disclosed: HashMap<EntryKey, bool>,
+    /// Prepared diffs of the unfolded rows of a changed-files card, keyed by
+    /// the row and holding its lines identity, so a replaced card never
+    /// serves the old diff.
+    pub(super) turn_file_diffs: turn_files::TurnFileDiffs,
+    /// The focus handles of the card rows while they are drawn.
+    pub(super) turn_file_focus:
+        std::cell::RefCell<HashMap<EntryKey, (gpui::FocusHandle, gpui::FocusHandle)>>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
     pub(super) card_texts: HashMap<CardKey, Entity<Markdown>>,
@@ -357,6 +371,8 @@ impl Timeline {
             messages_sent: HashMap::default(),
             notices_sent: HashMap::default(),
             disclosed: HashMap::default(),
+            turn_file_diffs: turn_files::TurnFileDiffs::default(),
+            turn_file_focus: std::cell::RefCell::default(),
             thoughts: HashMap::default(),
             card_texts: HashMap::default(),
             tool_texts: ToolTextsById::default(),
@@ -600,7 +616,7 @@ impl Timeline {
                     }
                 }
                 self.rebuild_runs_from_row(rows.start, cx);
-                self.forget_missing_entries();
+                self.forget_missing_entries(cx);
             }
             ThreadEvent::EntriesReset => {
                 self.hovered_prompt = None;
@@ -612,7 +628,7 @@ impl Timeline {
                 let thoughts = tail.map_or_else(Vec::new, |tail| self.disclosed_thoughts(&tail));
                 self.reset_rows(cx);
                 self.disclose_thoughts(thoughts, cx);
-                self.forget_missing_entries();
+                self.forget_missing_entries(cx);
                 if let Some(place) = place {
                     self.list.scroll_to(place);
                 }
@@ -783,13 +799,21 @@ impl Timeline {
         self.report_texts.push(None);
     }
 
-    fn forget_missing_entries(&mut self) {
+    fn forget_missing_entries(&mut self, cx: &App) {
         let keys = self.keys.iter().flatten().collect::<HashSet<_>>();
         let run_keys = self
             .runs
             .iter()
             .filter_map(|run| self.run_key(run))
             .collect::<HashSet<_>>();
+        // Stamps of the entries still shown: a card row survives entries
+        // moving around it, but not its entry going away.
+        let turn_stamps = {
+            let thread = self.thread.read(cx);
+            (0..thread.shown_entries().len())
+                .filter_map(|index| thread.shown_turn_stamp(index))
+                .collect::<HashSet<_>>()
+        };
         let is_present = |key: &EntryKey| match key {
             EntryKey::Subagent { tool, .. } => keys.contains(&EntryKey::Tool(tool.clone())),
             EntryKey::Steps(_) => run_keys.contains(key),
@@ -798,8 +822,10 @@ impl Timeline {
             | EntryKey::ChildSession(_)
             | EntryKey::User { .. }
             | EntryKey::Notice { .. } => keys.contains(key),
+            EntryKey::TurnFile { stamp, .. } => turn_stamps.contains(stamp),
         };
         self.disclosed.retain(|key, _| is_present(key));
+        self.forget_turn_files(&is_present);
         self.thoughts.retain(|key, _| is_present(key));
         self.card_texts.retain(|(card, _), _| is_present(card));
         self.tool_texts
@@ -1229,6 +1255,11 @@ impl Timeline {
             cx.notify();
             return;
         }
+        if let EntryKey::TurnFile { stamp, .. } = key {
+            self.toggle_turn_file(*stamp, is_open, cx);
+            cx.notify();
+            return;
+        }
         let row = self.keys.iter().position(|row| row.as_ref() == Some(key));
         if let Some(row) = row {
             if matches!(key, EntryKey::User { .. }) {
@@ -1333,6 +1364,7 @@ impl Timeline {
         if let Some((run, key)) = self.folded_run_at(index)
             && run.rows.start != index
             && !self.is_expanded(&key, false)
+            && self.thread.read(cx).turn_files(index).1.is_empty()
         {
             return div().into_any_element();
         }
@@ -1344,7 +1376,20 @@ impl Timeline {
         let thread = thread.read(cx);
         let entries = thread.shown_entries();
         let row = match entries.get(index) {
-            Some(entry) => self.render_entry(index, entry, window, cx),
+            Some(entry) => {
+                let body = self.render_entry(index, entry, window, cx);
+                // The card of a finished turn hangs on its last entry, below
+                // what else that entry shows.
+                match self.render_turn_files_card(index, window, cx) {
+                    Some(card) => v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(body)
+                        .child(card)
+                        .into_any_element(),
+                    None => body,
+                }
+            }
             None => v_flex()
                 .pb(px(24.))
                 .children(self.render_start_state(cx))
