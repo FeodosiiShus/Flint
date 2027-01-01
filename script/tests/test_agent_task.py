@@ -537,6 +537,26 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
+    def test_a_change_that_a_person_merges_needs_no_proof_by_a_rust_test(self):
+        tool = "echo 'меню 🙂' > script/menu-check\n"
+        cases = [
+            ("only a script", tool, "PASS\n"),
+            ("a script and its documentation", tool + "mkdir docs; echo a > docs/menu.md\n", "PASS\n"),
+            ("a script and Rust", tool + f"code 'close();' '{ASSERTION}'\n", "UNPROVEN\n"),
+            ("a script and what the app loads", tool + "mkdir assets; echo a > assets/keymap.json\n", "UNPROVEN\n"),
+            # Such a change is merged without anybody reading it.
+            ("only documentation", "mkdir docs; echo a > docs/menu.md\n", "UNPROVEN\n"),
+        ]
+        for name, written, verdict in cases:
+            for proof in ("no bug", "missing - only Rust tests are recorded"):
+                with self.subTest(name, proof=proof):
+                    result, stages, _ = self.run_task(FAKE_WRITES=STEPS + written, FAKE_REMINDED="true", FAKE_PROOF=proof)
+                    self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
+                    self.assertEqual(self.left["verdict"], verdict, self.left["history.md"])
+                    needed = verdict != "PASS\n"
+                    self.assertEqual("doesn't show that" in self.received, needed, "the writer isn't asked for the impossible")
+                    self.assertEqual("No test was seen to fail" in self.left["history.md"], not needed, "who merges it knows")
+
     def test_a_writer_that_fixed_first_has_its_proof_without_taking_the_fix_out(self):
         first = f"code 'close();' '{ASSERTION}'; run $'{GREEN}'\n"
         # The runner answers for the code that it finds: the bug is there while the fix isn't.
