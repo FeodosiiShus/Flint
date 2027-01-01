@@ -12,7 +12,7 @@ The workflow "Agent task" takes an issue from its text to the merge without you:
 1. One session writes the tests and the code.
 2. Two others, which only read, look for what must not be merged: one compares it with the task, one goes through it as a user. Taste and small things don't stop a change. The linters, Clippy, the tests of the changed crates and the whole CI run at the same time.
 3. The first one fixes what they found, and another one judges only the fix. A fix that breaks tests which passed before it is taken back, and a fresh session tries again. This happens three times at most. If something is still open then, a second round goes on once more on a new machine.
-4. When the review and CI find nothing in the same commit, the run opens the pull request, merges it and closes the issue.
+4. When the review and CI find nothing in the same commit, the run opens the pull request, merges it and closes the issue. A bug fix also needs a test that failed before the fix and passes with it, or the run ends red and says what is missing.
 
 Your part is to choose what is next, to make the text of the task clear, and to improve the workflow when it makes a mistake. You don't write code, don't fix it and don't review it.
 
@@ -49,6 +49,7 @@ To find out why runs are slow or wrong, `script/agent-watch <run id>` prints wha
 Nothing was merged. The summary of the run lists what each review said and what came of it, and the branch `agent/<label>-<run id>` has the change. Read the last review once and find out which of these it is:
 
 - **The task was unclear or too large**, or the run ended after a few minutes with "The task has to change first": write the decision into the issue, or split it, and hand it out again with `ref`.
+- **"No proof of the bug fix"**: the change passed review and checks, but no test is shown to have reproduced the bug. The summary says why. Reproduce it yourself, or merge the branch only if the user accepts that.
 - **The change is nearly right**: hand it out once more with `issue` and `ref`.
 - **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
 - **The machine or the service failed**: hand it out again.

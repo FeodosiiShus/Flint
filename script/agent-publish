@@ -167,7 +167,8 @@ fi
 if [ -z "$pushed" ]; then exit; fi
 
 conclusion="failure"
-if [ "$verdict" = "PASS" ]; then
+# UNPROVEN, a bug fix without proof, gets the checks as well, but is never merged.
+if [ "$verdict" = "PASS" ] || [ "$verdict" = "UNPROVEN" ]; then
     if [ "$checked" != "$pushed" ]; then start_checks; fi
     conclusion=""
     while [ -z "$conclusion" ]; do
@@ -177,6 +178,8 @@ if [ "$verdict" = "PASS" ]; then
     # Another change may have been merged meanwhile. Then the next round resolves the conflict.
     git fetch --quiet origin main
     if [ "$conclusion" != "success" ] || ! git merge-tree --write-tree "$pushed" origin/main > /dev/null; then conclusion="failure"; fi
+    # Not "failure": another round would not find a proof that this one didn't.
+    if [ "$conclusion" = "success" ] && [ "$verdict" = "UNPROVEN" ]; then conclusion="unproven"; fi
 fi
 {
     echo "branch=${branch}"

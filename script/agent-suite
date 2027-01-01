@@ -80,3 +80,4 @@ if [ -s "$failed" ]; then
         lines > 0 { print; lines -= 1 }' "$log" | head -c 12000
 fi
 awk -v code="$code" '/^ +(TRY 2 )?PASS / { print $NF, code }' "$log" >> "$passed"
+AGENT_TASK_WORK="$folder" "$(dirname "$0")/agent-proof" record "$log" "$code" || echo "The run wasn't recorded as proof." >&2
