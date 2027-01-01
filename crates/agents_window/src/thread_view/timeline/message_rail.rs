@@ -3,9 +3,70 @@
 
 use std::collections::BTreeSet;
 
+use super::super::attachments::without_all_markers;
 use super::*;
 use crate::design;
 use theme::ActiveTheme as _;
+use util::ResultExt as _;
+
+/// The beginning of `text`: at most `max_chars` characters, cut on a whole character so a
+/// Cyrillic letter or an emoji is never split, with an ellipsis when the rest is left out.
+fn preview_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let end = text
+        .char_indices()
+        .nth(max_chars)
+        .map_or(text.len(), |(end, _)| end);
+    let mut cut = text.get(..end).unwrap_or(text).to_string();
+    cut.push('…');
+    cut
+}
+
+/// What a mark's popover shows: the message, and the first answer after it. A message made
+/// only of pictures says "Image"; without an answer the popover shows only the message.
+fn preview_texts(
+    entries: &[ThreadEntry],
+    prompt_row: usize,
+    image_count: usize,
+    pictures_known: bool,
+) -> Vec<String> {
+    let Some(ThreadEntry::User { text }) = entries.get(prompt_row) else {
+        return Vec::new();
+    };
+    // While a stored tail is on screen its pictures are not kept, and the caller passes 0
+    // with `pictures_known` false, so its markers are stripped wholesale; otherwise only
+    // its own pictures' markers go.
+    let shown = if image_count == 0 && !pictures_known {
+        without_all_markers(text.as_ref()).trim().to_string()
+    } else {
+        shown_text(text.as_ref(), image_count).to_string()
+    };
+    let mut texts = vec![if shown.trim().is_empty() {
+        "Image".to_string()
+    } else {
+        preview_text(shown.trim(), design::MESSAGE_PREVIEW_CHARS)
+    }];
+    for entry in entries.iter().skip(prompt_row + 1) {
+        match entry {
+            ThreadEntry::User { .. } => break,
+            ThreadEntry::Assistant { text, .. } => {
+                // An answer can begin with a picture or a file and only then have text.
+                if !text.trim().is_empty() {
+                    texts.push(preview_text(text.trim(), design::MESSAGE_PREVIEW_CHARS));
+                    break;
+                }
+            }
+            ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => {}
+        }
+    }
+    texts
+}
 
 /// Which message indices get a mark: every one, or an even selection that always keeps the
 /// first, the last and the one in sight. `slot` is the height one mark may take.
@@ -114,6 +175,60 @@ impl Timeline {
                 .is_some_and(|bounds| bounds.bottom() > visible_bottom + px(1.))
     }
 
+    /// The popover beside the mark of `prompt_row` when it is pointed at: the beginning of
+    /// the message and of its answer, on a raised surface left of the rail. It is a child of
+    /// the mark's hit box, so it starts at the hit box's top, at the mark.
+    fn render_message_preview(&self, prompt_row: usize, cx: &App) -> AnyElement {
+        let thread = self.thread.read(cx);
+        let (image_count, pictures_known) = match thread.shown_images(prompt_row) {
+            Some(images) => (images.len(), true),
+            None => (0, false),
+        };
+        let texts = preview_texts(
+            thread.shown_entries(),
+            prompt_row,
+            image_count,
+            pictures_known,
+        );
+        let mut card = div()
+            .debug_selector(move || format!("message-preview-{prompt_row}"))
+            .absolute()
+            .right_full()
+            .mr(design::MESSAGE_PREVIEW_GAP)
+            .top(px(0.))
+            .w(design::MESSAGE_PREVIEW_WIDTH)
+            .p(design::MESSAGE_PREVIEW_PADDING)
+            .rounded(ui::GLASS_RADIUS_LARGE)
+            .popup_surface(cx)
+            .flex()
+            .flex_col()
+            .gap(design::MESSAGE_PREVIEW_TEXT_GAP)
+            .occlude();
+        for (index, text) in texts.iter().enumerate() {
+            card = card.child(
+                div()
+                    .debug_selector(move || format!("message-preview-{prompt_row}-text-{index}"))
+                    .child(
+                        Label::new(text.clone())
+                            .size(LabelSize::Small)
+                            .line_clamp(3)
+                            .color(if index == 0 {
+                                Color::Default
+                            } else {
+                                Color::Muted
+                            }),
+                    ),
+            );
+        }
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(0.))
+            .child(card)
+            .into_any_element()
+    }
+
     /// The marks for `prompts`, the one at `active` lit, over a rail `height` high.
     pub(in crate::thread_view) fn render_message_rail(
         &self,
@@ -156,13 +271,14 @@ impl Timeline {
             } else {
                 design::MESSAGE_MARK_WIDTH
             };
-            let timeline = self.this.clone();
             let pitch = height / shown_count as f32;
             let (hit_top, hit_height) = hit_box(
                 slot_centre(position, shown_count, height),
                 mark_height,
                 pitch,
             );
+            let hovered = self.hovered_prompt == Some(index);
+            let hit_timeline = self.this.clone();
             let hit = div()
                 .id(SharedString::from(format!("message-mark-hit-{index}")))
                 .debug_selector(move || format!("message-mark-hit-{index}"))
@@ -175,10 +291,31 @@ impl Timeline {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .on_hover({
+                    let hover_timeline = self.this.clone();
+                    move |&is_hovered, _, cx| {
+                        hover_timeline
+                            .update(cx, |this, cx| {
+                                if is_hovered {
+                                    this.hovered_prompt = Some(index);
+                                } else if this.hovered_prompt == Some(index) {
+                                    this.hovered_prompt = None;
+                                }
+                                cx.notify();
+                            })
+                            .log_err();
+                    }
+                })
+                .when(hovered, |hit| {
+                    hit.child(self.render_message_preview(row, cx))
+                })
                 .on_click(move |_, _, cx| {
-                    timeline
-                        .update(cx, |this, cx| this.scroll_to_row(row, cx))
-                        .ok();
+                    hit_timeline
+                        .update(cx, |this, cx| {
+                            this.hovered_prompt = None;
+                            this.scroll_to_row(row, cx);
+                        })
+                        .log_err();
                 })
                 .child(
                     div()
@@ -197,13 +334,17 @@ impl Timeline {
     /// The rail left of the scrollbar, when it stands: a column that holds the marks in their
     /// even slots over the height the list has above the composer.
     pub(super) fn render_message_rail_row(
-        &self,
+        &mut self,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bounds = self.list.viewport_bounds();
         let height = bounds.size.height - self.bottom_inset.get();
         let visible = self.message_rail_visible(bounds.size.width, height, cx);
+        if !visible && self.hovered_prompt.is_some() {
+            self.hovered_prompt = None;
+            cx.notify();
+        }
         let rail = if visible {
             self.render_message_rail(height, cx)
         } else {
@@ -267,6 +408,47 @@ mod tests {
         assert_eq!(lit_top + lit_height, px(4.));
         // A mark with room around it keeps the room.
         assert_eq!(hit_box(px(50.), px(2.), px(100.)), (px(45.), px(10.)));
+    }
+
+    #[test]
+    fn a_preview_cut_never_splits_a_letter_or_an_emoji() {
+        assert_eq!(preview_text("hello", 10), "hello");
+        assert_eq!(preview_text("hello world", 5), "hello…");
+        assert_eq!(preview_text("привет мир", 6), "привет…");
+        assert_eq!(preview_text("a🎉b🎉c", 3), "a🎉b…");
+        assert!(preview_text("привет 🎉abc", 8).ends_with('…'));
+    }
+
+    #[gpui::test]
+    async fn a_preview_skips_empty_answers_and_strips_markers_without_pictures(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // No pictures are kept for these entries (as on a stored tail), so the marker goes.
+        let entries = vec![
+            ThreadEntry::User {
+                text: "[Image #1]".into(),
+            },
+            ThreadEntry::Assistant {
+                text: String::new(),
+                markdown: cx.new(|cx| Markdown::new("".into(), None, None, cx)),
+            },
+            ThreadEntry::Assistant {
+                text: "the answer".to_string(),
+                markdown: cx.new(|cx| Markdown::new("the answer".into(), None, None, cx)),
+            },
+            ThreadEntry::User {
+                text: "next".into(),
+            },
+        ];
+        assert_eq!(
+            preview_texts(&entries, 0, 0, false),
+            vec!["Image".to_string(), "the answer".to_string()]
+        );
+        assert_eq!(
+            preview_texts(&entries, 0, 0, true),
+            vec!["[Image #1]".to_string(), "the answer".to_string()],
+            "a known message without pictures keeps its text as typed"
+        );
     }
 
     #[test]

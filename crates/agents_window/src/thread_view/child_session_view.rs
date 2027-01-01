@@ -520,6 +520,7 @@ impl Timeline {
         if is_running {
             list.set_follow_mode(FollowMode::Tail);
         }
+        self.hovered_prompt = None;
         let read = match file {
             Some(file) => self.read_transcript(file, cx),
             None => Task::ready(()),

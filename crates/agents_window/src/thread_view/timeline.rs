@@ -231,6 +231,8 @@ pub(crate) struct Timeline {
     pub(super) pulses: Pulses,
     keyword_shimmer: KeywordShimmer,
     pub(super) opened: Option<OpenedSubagent>,
+    /// The message whose mark of the rail is pointed at, among your messages.
+    pub(super) hovered_prompt: Option<usize>,
     pub(super) link_menu: Option<LinkMenu>,
     this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
@@ -346,6 +348,7 @@ impl Timeline {
             pulses,
             keyword_shimmer: KeywordShimmer::default(),
             opened: None,
+            hovered_prompt: None,
             link_menu: None,
             this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
@@ -539,6 +542,7 @@ impl Timeline {
                 self.sync_row(*row, cx);
             }
             ThreadEvent::EntriesRemoved(rows) => {
+                self.hovered_prompt = None;
                 self.list.splice(rows.clone(), 0);
                 self.keys.drain(rows.clone());
                 self.messages.drain(rows.clone());
@@ -554,6 +558,7 @@ impl Timeline {
                 self.forget_missing_entries();
             }
             ThreadEvent::EntriesReset => {
+                self.hovered_prompt = None;
                 let tail = self.stored_tail.take();
                 let place = tail
                     .as_ref()
