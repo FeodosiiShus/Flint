@@ -1,0 +1,112 @@
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:24:9
+   |
+LL | /         entity.update(cx, |nested, _cx| {
+LL | |             nested.value += 1;
+LL | |         });
+   | |__________^
+   |
+   = note: requested on the command line with `--force-warn update-inside-own-update`
+
+warning: `read` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:32:22
+   |
+LL |         let _value = entity.read(cx).value;
+   |                      ^^^^^^^^^^^^^^^
+
+warning: `read_with` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:38:9
+   |
+LL | /         entity.read_with(&App, |nested, _app| {
+LL | |             let _value = nested.value;
+LL | |         });
+   | |__________^
+
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:46:9
+   |
+LL | /         weak.update(cx, |nested, _cx| {
+LL | |             nested.value += 1;
+LL | |         });
+   | |__________^
+
+warning: `update_in` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:54:9
+   |
+LL | /         entity.update_in(cx, |nested, _window, _cx| {
+LL | |             nested.value += 1;
+LL | |         });
+   | |__________^
+
+warning: `read_with` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:62:9
+   |
+LL | /         weak.read_with(cx, |nested, _app| {
+LL | |             let _value = nested.value;
+LL | |         });
+   | |__________^
+
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:70:9
+   |
+LL | /         holder.counter.update(cx, |nested, _cx| {
+LL | |             nested.value += 1;
+LL | |         });
+   | |__________^
+
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:78:9
+   |
+LL | /         self_.panel.update(cx, |nested, _cx| {
+LL | |             nested.value += 1;
+LL | |         });
+   | |__________^
+
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:87:13
+   |
+LL | /             entity.update(cx, |nested, _cx| {
+LL | |                 nested.value += 1;
+LL | |             });
+   | |______________^
+
+warning: `read_with` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:97:13
+   |
+LL | /             entity.read_with(cx, |nested, _app| {
+LL | |                 let _value = nested.value;
+LL | |             });
+   | |______________^
+
+warning: `update_in` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:107:13
+   |
+LL | /             entity.update_in(cx, |nested, _window, _cx| {
+LL | |                 nested.value += 1;
+LL | |             });
+   | |______________^
+
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:117:13
+   |
+LL | /             entity.update(cx, |nested, _cx| {
+LL | |                 nested.value += 1;
+LL | |             });
+   | |______________^
+
+warning: `read` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:127:26
+   |
+LL |             let _value = entity.read(&App).value;
+   |                          ^^^^^^^^^^^^^^^^^
+
+warning: `update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead
+  --> $DIR/update_inside_own_update.rs:135:13
+   |
+LL | /             other.update(cx, |nested, _cx| {
+LL | |                 nested.value += 1;
+LL | |             });
+   | |______________^
+
+warning: 14 warnings emitted
+

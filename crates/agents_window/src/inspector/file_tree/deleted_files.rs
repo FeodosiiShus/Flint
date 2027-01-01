@@ -1,7 +1,13 @@
 use std::collections::BTreeSet;
 
 use collections::HashSet;
-use gpui::Task;
+use gpui::{Task, Window};
+use std::sync::Arc;
+
+use fs::Fs;
+use gpui::Entity;
+
+use super::super::changes_view::ChangesView;
 
 use super::*;
 
@@ -119,5 +125,62 @@ impl DeletedFiles {
             }
         }
         (files.into_iter().collect(), dirs.into_iter().collect())
+    }
+    /// Checks which of the changed files that lost their text are gone from disk.
+    /// Returns `(had_deleted, tree_changed)` when there was nothing to check;
+    /// otherwise the answer is applied when it arrives.
+    pub(in crate::inspector) fn check_deleted(
+        &mut self,
+        changes: &[ChangedFile],
+        fs: Arc<dyn Fs>,
+        changes_view: Entity<ChangesView>,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) -> (bool, bool) {
+        let without_text = changes
+            .iter()
+            .filter(|change| change.diff.old_text.is_some() && change.diff.new_text.is_empty())
+            .map(|change| change.diff.path.clone())
+            .collect::<Vec<_>>();
+        if without_text.is_empty() {
+            return self.clear_after_empty_check();
+        }
+        let unchecked = self.unchecked_excluding_checked(&without_text);
+        let tree_changed = self.set_unchecked(unchecked);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let deleted_files = Self::gone(&fs, &without_text).await;
+            this.update_in(cx, |this, window, cx| {
+                let checked: HashSet<PathBuf> = without_text.iter().cloned().collect();
+                if this
+                    .file_tree
+                    .deleted
+                    .apply_check_result(deleted_files, checked)
+                {
+                    this.file_tree.display.invalidate_rows();
+                    let changes = this.changes.clone();
+                    let deleted_files = this.file_tree.deleted.snapshot();
+                    changes_view.update(cx, |view, cx| {
+                        view.set_changes(&changes, &deleted_files, window, cx);
+                    });
+                    cx.notify();
+                }
+            })
+            .log_err();
+        });
+        self.store_check_task(task);
+        (false, tree_changed)
+    }
+
+    pub(in crate::inspector) async fn gone(
+        fs: &Arc<dyn Fs>,
+        paths: &[PathBuf],
+    ) -> HashSet<PathBuf> {
+        let mut deleted = HashSet::default();
+        for path in paths {
+            if matches!(fs.metadata(path).await, Ok(None)) {
+                deleted.insert(path.clone());
+            }
+        }
+        deleted
     }
 }

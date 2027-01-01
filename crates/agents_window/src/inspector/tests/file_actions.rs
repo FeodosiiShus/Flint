@@ -1060,7 +1060,7 @@ async fn a_trashed_file_leaves_an_open_search(cx: &mut TestAppContext) {
         inspector
             .file_tree
             .filter
-            .results()
+            .results
             .iter()
             .any(|result| result.path == path("b.txt"))
     }));
@@ -1110,7 +1110,13 @@ async fn a_deleted_folders_menu_leaves_out_what_cannot_work(cx: &mut TestAppCont
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.check_deleted_files(window, cx);
+        inspector.file_tree.check_deleted_files(
+            &inspector.changes.clone(),
+            inspector.fs.clone(),
+            inspector.changes_view.clone(),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     draw(cx);

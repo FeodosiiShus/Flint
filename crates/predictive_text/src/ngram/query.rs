@@ -33,7 +33,7 @@ use super::query_helpers::{
 use super::{
     model::{CaseInput, Model, NONE, plain_suffix},
     structures::Followers,
-    text::{Context, Slot, case_tail_into, context_before, lowercase_into},
+    text::{Context, ContextWords, Slot, case_tail_into, context_before, lowercase_into},
     web::{LineLanguage, NO_SLOT},
 };
 use crate::prose::is_letter;
@@ -270,8 +270,14 @@ impl QueryState {
         self.memo.before.clear();
         self.memo.before.push_str(before);
         self.memo.version = model.version;
-        self.memo.context =
-            context_before(before, before.len(), &mut self.memo.u, &mut self.memo.v);
+        self.memo.context = context_before(
+            before,
+            before.len(),
+            ContextWords {
+                u: &mut self.memo.u,
+                v: &mut self.memo.v,
+            },
+        );
         let at = before.ceil_char_boundary(before.len().saturating_sub(model.params.cache_window));
         self.memo.window_at = at;
         if model.params.cache_weight > 0.0 {
@@ -391,7 +397,14 @@ impl QueryState {
             web_s: if web_slot == NO_SLOT {
                 0.0
             } else {
-                f64::from(model.web.covered[web_slot as usize]) * model.params.web_bigram
+                f64::from(
+                    model
+                        .web
+                        .covered
+                        .get(web_slot as usize)
+                        .copied()
+                        .unwrap_or(0.0),
+                ) * model.params.web_bigram
             },
         }
     }
@@ -557,7 +570,9 @@ impl QueryState {
         };
         subtract_blocked_mass(model, &self.scratch.cands, &mut work);
         let (sum_c1, disc2, disc3, sum_pw) = (work.sum_c1, work.disc2, work.disc3, work.sum_pw);
-        let sum_p0 = (model.web.p0_cum[whi] - model.web.p0_cum[wlo] - blocked_p0).max(0.0);
+        let hi_mass = model.web.p0_cum.get(whi).copied().unwrap_or(0.0);
+        let lo_mass = model.web.p0_cum.get(wlo).copied().unwrap_or(0.0);
+        let sum_p0 = (hi_mass - lo_mass - blocked_p0).max(0.0);
         let mass = interp(
             model,
             &ctx,

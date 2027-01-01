@@ -1,5 +1,4 @@
 use super::*;
-use crate::text_style::{AgentText, text_field};
 use editor::{EditorEvent, MultiBufferOffset};
 use fs::copy_recursive;
 use gpui::ScrollStrategy;
@@ -19,7 +18,7 @@ pub(crate) use menus::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ValidationState {
+pub(super) enum ValidationState {
     None,
     Error(String),
     Warning(String),
@@ -49,9 +48,9 @@ impl Render for DraggedFiles {
 }
 
 pub(super) struct FileActions {
-    name_edit: Option<NameEdit>,
-    name_editor: Entity<Editor>,
-    validation: ValidationState,
+    pub(super) name_edit: Option<NameEdit>,
+    pub(super) name_editor: Entity<Editor>,
+    pub(super) validation: ValidationState,
     _name_subscription: Subscription,
 }
 
@@ -82,76 +81,6 @@ impl FileActions {
 impl Inspector {
     pub(super) fn name_edit(&self) -> Option<&NameEdit> {
         self.file_actions.name_edit.as_ref()
-    }
-
-    pub(super) fn render_name_edit(&self, depth: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(edit) = self.file_actions.name_edit.as_ref() else {
-            return gpui::Empty.into_any_element();
-        };
-        let filename = self.file_actions.name_editor.read(cx).text(cx);
-        let icon = if edit.is_directory {
-            Icon::new(IconName::Folder)
-        } else if filename.is_empty() {
-            Icon::new(IconName::File)
-        } else {
-            file_icon(Path::new(&filename), cx)
-        };
-        let validation = match &self.file_actions.validation {
-            ValidationState::None => None,
-            ValidationState::Error(message) => Some((
-                message,
-                Color::Custom(ui::danger_color(cx)),
-                ui::danger_color(cx),
-            )),
-            ValidationState::Warning(message) => {
-                Some((message, ui::waiting_color(cx), ui::amber()))
-            }
-        };
-        let field = h_flex()
-            .debug_selector(|| "inspector-name-editor".into())
-            .w_full()
-            .min_w_0()
-            .h(ui::DENSE_ROW_HEIGHT)
-            .items_center()
-            .pl(messages::tree_indent(depth))
-            .pr(px(8.))
-            .gap(px(8.))
-            .child(icon.size(IconSize::Medium))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .rounded(ui::GLASS_RADIUS_SMALL)
-                    .bg(ui::raised_fill(cx))
-                    .px(px(4.))
-                    .child(text_field(
-                        &self.file_actions.name_editor,
-                        AgentText::Body,
-                        cx,
-                    )),
-            );
-        let mut row = div().relative().w_full().min_w_0().flex_none().child(field);
-        if let Some((message, color, border)) = validation {
-            row = row.child(gpui::deferred(
-                div()
-                    .debug_selector(|| "inspector-name-error".into())
-                    .occlude()
-                    .absolute()
-                    .top_full()
-                    .mt(px(4.))
-                    .left(messages::tree_indent(depth))
-                    .right(px(8.))
-                    .p(ui::POPOVER_CONTENT_PADDING)
-                    .popup_surface(cx)
-                    .border_color(border)
-                    .child(
-                        Label::new(message.clone())
-                            .size(LabelSize::Small)
-                            .color(color),
-                    ),
-            ));
-        }
-        row.into_any_element()
     }
 
     pub(super) fn new_file_at(
@@ -234,8 +163,10 @@ impl Inspector {
     ) {
         let (vanished, paths) = partition_existing_paths(self.fs.as_ref(), paths);
         if !vanished.is_empty() {
-            self.file_tree.forget_selection_under(&vanished);
-            self.file_tree.remove_paths_from_filter(&vanished);
+            self.file_tree.selection.forget_under(&vanished);
+            if self.file_tree.filter.remove_paths(&vanished) {
+                self.file_tree.display.invalidate_rows();
+            }
             cx.notify();
         }
         if paths.is_empty() {
@@ -283,8 +214,10 @@ impl Inspector {
                     }
                 }
                 if let Some((_, last)) = created.last() {
-                    let rows = this.tree_rows();
-                    this.file_tree.select_path(last, &rows);
+                    let __edit = this.name_edit().cloned();
+                    let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
+                    this.file_tree.selection.select_only(last);
+                    this.file_tree.display.scroll_to_path(&rows, last);
                 }
                 if !failures.is_empty() {
                     let detail = failures
@@ -343,18 +276,23 @@ impl Inspector {
         let selection_end = name_edit_selection_end(replaces.is_none(), is_directory, &name);
         let selection = selection.unwrap_or(0..selection_end);
         let searching = self.file_tree.filter.has_query()
-            || !self.file_tree.filter.editor().read(cx).text(cx).is_empty();
+            || !self.file_tree.filter.editor.read(cx).text(cx).is_empty();
         if searching {
-            self.file_tree.filter.editor().update(cx, |editor, cx| {
+            self.file_tree.filter.editor.update(cx, |editor, cx| {
                 editor.set_text("", window, cx);
             });
-            self.set_filter(String::new(), cx);
+            self.file_tree.set_filter(
+                String::new(),
+                self.file_tree
+                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                cx,
+            );
         }
         for ancestor in
             super::file_tree::folder_listings::ancestors_to_expand(&self.directory, &directory)
         {
             self.file_tree.listings.expand(&ancestor);
-            self.load_directory(ancestor, cx);
+            self.file_tree.listings.load(self.fs.clone(), ancestor, cx);
         }
         let reloads = replaces.is_none();
         let edit_directory = directory.clone();
@@ -377,7 +315,8 @@ impl Inspector {
             super::file_tree::reload_directory(self, &edit_directory, cx);
         }
         let shows_name_edit = self
-            .tree_rows()
+            .file_tree
+            .tree_rows(&self.changes.clone(), self.name_edit().cloned().as_ref())
             .iter()
             .any(|row| matches!(row, TreeRow::NameEdit { .. }));
         if self
@@ -387,7 +326,8 @@ impl Inspector {
         {
             self.file_tree.display.invalidate_rows();
         }
-        let rows = self.tree_rows();
+        let __edit = self.name_edit().cloned();
+        let rows = self.file_tree.tree_rows(&self.changes, __edit.as_ref());
         if let Some(index) = rows
             .iter()
             .position(|row| matches!(row, TreeRow::NameEdit { .. }))
@@ -439,7 +379,7 @@ impl Inspector {
         ValidationState::None
     }
 
-    fn confirm_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.file_actions.name_edit.clone() else {
             return;
         };
@@ -517,7 +457,7 @@ impl Inspector {
         self.file_tree.listings.rename_paths(&moved);
     }
 
-    fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_actions.name_edit.is_none() {
             return;
         }

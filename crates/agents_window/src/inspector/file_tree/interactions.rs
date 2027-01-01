@@ -68,37 +68,49 @@ fn bind_copy_actions(
             }
         }))
         .on_action(cx.listener(|this, _: &TrashTreeEntries, window, cx| {
-            let paths = this.file_tree.selected_paths(this.fs.as_ref());
+            let paths = this.file_tree.selection.selected_present(&|path: &Path| {
+                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+            });
             if !paths.is_empty() {
                 this.trash_paths(paths, window, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &CopyTreeEntries, _, cx| {
-            let paths = this.file_tree.selected_paths(this.fs.as_ref());
+            let paths = this.file_tree.selection.selected_present(&|path: &Path| {
+                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+            });
             if !paths.is_empty() {
                 this.copy_paths(paths, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &CopyTreePath, _, cx| {
-            let paths = this.file_tree.selected_paths(this.fs.as_ref());
+            let paths = this.file_tree.selection.selected_present(&|path: &Path| {
+                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+            });
             if !paths.is_empty() {
                 this.copy_paths(paths, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &CopyTreeRelativePath, _, cx| {
-            let paths = this.file_tree.selected_paths(this.fs.as_ref());
+            let paths = this.file_tree.selection.selected_present(&|path: &Path| {
+                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+            });
             if !paths.is_empty() {
                 this.copy_relative_paths(paths, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &DuplicateTreeEntries, window, cx| {
-            let paths = this.file_tree.selected_paths(this.fs.as_ref());
+            let paths = this.file_tree.selection.selected_present(&|path: &Path| {
+                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+            });
             if !paths.is_empty() {
                 this.duplicate_paths(paths, window, cx);
             }
         }))
         .on_action(cx.listener(|this, cancel: &menu::Cancel, window, cx| {
-            this.cancel_search(cancel, window, cx);
+            this.file_tree
+                .filter
+                .cancel_search(&mut this.file_tree.selection, cancel, window, cx);
         }))
         .capture_action(
             cx.listener(|this, _: &MoveLeft, window, cx| capture_move(this, window, cx, true)),
@@ -285,7 +297,8 @@ pub(super) fn row_click_handler(
         if event.is_right_click() {
             return;
         }
-        let rows = this.tree_rows();
+        let __edit = this.name_edit().cloned();
+        let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
         click_tree_row(
             this,
             ClickRow {
@@ -304,7 +317,8 @@ pub(super) fn move_selection(
     cx: &mut Context<Inspector>,
     choose: impl FnOnce(Option<usize>, usize) -> usize,
 ) {
-    let rows = this.tree_rows();
+    let __edit = this.name_edit().cloned();
+    let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
     this.file_tree
         .display
         .move_focus(&mut this.file_tree.selection, &rows, choose);
@@ -319,8 +333,16 @@ pub(super) fn open_selection(
     if this.name_edit().is_some() {
         return;
     }
-    let rows = this.tree_rows();
-    match this.file_tree.open_selection(&rows) {
+    let __edit = this.name_edit().cloned();
+    let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
+    match super::selection::open_kind(
+        &super::selection::SelectionParts {
+            selection: &mut this.file_tree.selection,
+            listings: &mut this.file_tree.listings,
+            display: &mut this.file_tree.display,
+        },
+        &rows,
+    ) {
         EntryActivation::ToggleDirectory => {
             if let Some(path) = this.file_tree.selection.focused().map(Path::to_path_buf) {
                 toggle_directory(this, path, cx);
@@ -336,9 +358,16 @@ pub(super) fn open_selection(
 }
 
 pub(super) fn toggle_directory(this: &mut Inspector, path: PathBuf, cx: &mut Context<Inspector>) {
-    if let Some(to_load) = this.file_tree.toggle_directory(&path) {
+    if let Some(to_load) = super::selection::toggle_directory(
+        &mut super::selection::SelectionParts {
+            selection: &mut this.file_tree.selection,
+            listings: &mut this.file_tree.listings,
+            display: &mut this.file_tree.display,
+        },
+        &path,
+    ) {
         for directory in to_load {
-            this.load_directory(directory, cx);
+            this.file_tree.listings.load(this.fs.clone(), directory, cx);
         }
         this.sync_disk_watch(cx);
         cx.notify();
@@ -356,8 +385,16 @@ pub(super) fn collapse_selected(
     if this.name_edit().is_some() {
         return;
     }
-    let rows = this.tree_rows();
-    match this.file_tree.collapse_selection(&rows) {
+    let __edit = this.name_edit().cloned();
+    let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
+    match super::selection::collapse(
+        &mut super::selection::SelectionParts {
+            selection: &mut this.file_tree.selection,
+            listings: &mut this.file_tree.listings,
+            display: &mut this.file_tree.display,
+        },
+        &rows,
+    ) {
         CollapseOutcome::Collapse => {
             this.sync_disk_watch(cx);
             cx.notify();
@@ -375,11 +412,19 @@ pub(super) fn expand_selected(
     if this.name_edit().is_some() {
         return;
     }
-    let rows = this.tree_rows();
-    match this.file_tree.expand_selection(&rows) {
+    let __edit = this.name_edit().cloned();
+    let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
+    match super::selection::expand(
+        &mut super::selection::SelectionParts {
+            selection: &mut this.file_tree.selection,
+            listings: &mut this.file_tree.listings,
+            display: &mut this.file_tree.display,
+        },
+        &rows,
+    ) {
         ExpandOutcome::Expand => {
             if let Some(path) = this.file_tree.selection.focused().map(Path::to_path_buf) {
-                this.load_directory(path, cx);
+                this.file_tree.listings.load(this.fs.clone(), path, cx);
                 this.sync_disk_watch(cx);
             }
             cx.notify();
@@ -432,7 +477,14 @@ pub(super) fn click_tree_row(
         return;
     }
     let path = click.path.clone();
-    match this.file_tree.click_row(click) {
+    match super::selection::click(
+        &mut super::selection::SelectionParts {
+            selection: &mut this.file_tree.selection,
+            listings: &mut this.file_tree.listings,
+            display: &mut this.file_tree.display,
+        },
+        click,
+    ) {
         ClickOutcome::Marked => {
             window.focus(&this.file_tree.focus_handle, cx);
             cx.notify();

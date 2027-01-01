@@ -38,7 +38,9 @@ fn request_tree(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) {
 }
 
 fn tree_width(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) -> gpui::Pixels {
-    inspector.read_with(cx, |inspector, cx| inspector.tree_width(px(1400.), cx))
+    inspector.read_with(cx, |_inspector, cx| {
+        crate::inspector::file_tree::size::TreeWidth::at(px(1400.), cx)
+    })
 }
 
 fn double_click_at(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
@@ -95,7 +97,13 @@ async fn a_deleted_file_in_a_missing_folder_is_struck_out_and_opens_its_text(
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.check_deleted_files(window, cx);
+        inspector.file_tree.check_deleted_files(
+            &inspector.changes.clone(),
+            inspector.fs.clone(),
+            inspector.changes_view.clone(),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     draw(cx);
@@ -180,8 +188,8 @@ async fn ignored_files_are_dimmed_and_still_open(cx: &mut TestAppContext) {
     inspector.update(cx, |inspector, _| {
         inspector
             .file_tree
-            .listings
-            .set_ignored(HashSet::from_iter([path("ignored.log")]));
+            .ignored
+            .set_paths(HashSet::from_iter([path("ignored.log")]));
         inspector.file_tree.display.invalidate_rows();
     });
     request_tree(&inspector, cx);
@@ -329,7 +337,7 @@ async fn left_and_right_keys_fold_open_and_move_to_children_or_text(cx: &mut Tes
         inspector.read_with(cx, |inspector, cx| inspector
             .file_tree
             .filter
-            .editor()
+            .editor
             .read(cx)
             .text(cx)),
         "sXr"
@@ -373,7 +381,7 @@ async fn fuzzy_search_puts_the_best_match_first_and_marks_letters(cx: &mut TestA
         inspector
             .file_tree
             .filter
-            .results()
+            .results
             .iter()
             .map(|result| result.path.clone())
             .collect::<Vec<_>>()
@@ -381,7 +389,7 @@ async fn fuzzy_search_puts_the_best_match_first_and_marks_letters(cx: &mut TestA
     assert_eq!(found.first(), Some(&path("src/deep/widget.rs")));
     assert_bounds(cx, "inspector-tree-widget.rs");
     let marks = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.results().iter().any(|result| {
+        inspector.file_tree.filter.results.iter().any(|result| {
             !result.name_highlights.is_empty() || !result.parent_highlights.is_empty()
         })
     });
@@ -461,7 +469,13 @@ async fn a_deleted_file_in_a_folder_with_one_subfolder_keeps_its_row(cx: &mut Te
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.check_deleted_files(window, cx);
+        inspector.file_tree.check_deleted_files(
+            &inspector.changes.clone(),
+            inspector.fs.clone(),
+            inspector.changes_view.clone(),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     draw(cx);
@@ -481,7 +495,7 @@ async fn a_search_with_several_words_finds_the_file_and_marks_every_word(cx: &mu
     cx.run_until_parked();
     draw(cx);
     let first = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.results().first().cloned()
+        inspector.file_tree.filter.results.first().cloned()
     });
     let first = first.expect("the file is found");
     assert_eq!(first.path, path("src/deep/widget.rs"));
@@ -573,7 +587,8 @@ async fn select_opened_file_clears_a_search_that_hides_it(cx: &mut TestAppContex
         inspector.read_with(cx, |inspector, _| inspector
             .file_tree
             .filter
-            .query()
+            .query
+            .as_str()
             .to_string()),
         ""
     );
@@ -605,14 +620,21 @@ async fn created_modified_and_deleted_files_show_a_m_d(cx: &mut TestAppContext) 
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.check_deleted_files(window, cx);
+        inspector.file_tree.check_deleted_files(
+            &inspector.changes.clone(),
+            inspector.fs.clone(),
+            inspector.changes_view.clone(),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     draw(cx);
     let letters = inspector.read_with(cx, |inspector, _| {
         ["added.rs", "modified.rs", "deleted.rs"].map(|name| {
             inspector
-                .change_status(&path(name))
+                .file_tree
+                .status_of(&path(name))
                 .map(crate::inspector::messages::status_letter)
         })
     });

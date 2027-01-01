@@ -6,7 +6,7 @@
 use super::{
     model::{Model, NONE},
     query::{Candidate, CandidateQuery, Ctx, QueryState},
-    text::{Slot, context_before},
+    text::{ContextWords, Slot, context_before},
 };
 use crate::prose::is_letter;
 
@@ -108,8 +108,10 @@ fn hit_weight(state: &mut QueryState, model: &Model, hit: &CacheHit<'_>) -> f64 
         let seen = context_before(
             hit.window,
             idx,
-            &mut state.scratch.cu,
-            &mut state.scratch.cv,
+            ContextWords {
+                u: &mut state.scratch.cu,
+                v: &mut state.scratch.cv,
+            },
         );
         let same = seen.v == state.memo.context.v
             && (seen.v != Slot::Word || state.scratch.cv == state.memo.v);

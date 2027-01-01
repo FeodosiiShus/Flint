@@ -21,6 +21,7 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | `too_many_methods`               | A type with more than 20 methods, or a trait with more than 10                                                         |
 | `too_many_optional_fields`       | A struct, tuple struct or enum variant with more than 3 `Option` fields, aliases included                            |
 | `too_many_parameters`            | A function, method, trait method or named closure with more than 3 parameters, GPUI contexts excluded               |
+| `update_inside_own_update`       | An entity updated or read inside its own `update` closure on the same entity, which GPUI panics on                 |
 
 ## Install
 

@@ -10,7 +10,7 @@ use super::{
     model::{HYGIENE_MIN_CHARS, LearnScratch, Model, NONE, PairEvent},
     ranges::RangeAdd,
     structures::Followers,
-    text::{Slot, case_tail_into, context_before, lowercase_into},
+    text::{ContextWords, Slot, case_tail_into, context_before, lowercase_into},
 };
 use crate::{profanity, prose};
 
@@ -315,7 +315,14 @@ fn finish_prompt(model: &mut Model, learnable: bool, session: Vec<u32>) {
 fn learn_word(model: &mut Model, step: &mut LearnStep<'_>) {
     let mut u = std::mem::take(&mut model.learn_state.scratch.u);
     let mut v = std::mem::take(&mut model.learn_state.scratch.v);
-    let context = context_before(step.safe, step.start, &mut u, &mut v);
+    let context = context_before(
+        step.safe,
+        step.start,
+        ContextWords {
+            u: &mut u,
+            v: &mut v,
+        },
+    );
     let uid = event_context(model, context.u, &u);
     let vid = event_context(model, context.v, &v);
     model.learn_state.scratch.u = u;

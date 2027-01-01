@@ -94,53 +94,20 @@ impl Inspector {
                     .into_any_element()
             });
 
-        let file_tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let is_active = self.active_file.as_ref() == Some(&tab.path);
-            let color = ui::pill_tab_label_color(is_active, cx);
-            let name = SharedString::from(
-                tab.path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| tab.path.to_string_lossy().into_owned()),
-            );
-            let is_deleted = tab.is_deleted;
-            let change_color = self.change_status(&tab.path);
-            let open_path = tab.path.clone();
-            let close_path = tab.path.clone();
-            let close_slot = if is_active {
-                TabCloseSlot::new(icon_scale)
-            } else {
-                TabCloseSlot::over_name(icon_scale)
-            };
-            PillTab::new(("inspector-file-tab", index))
-                .debug_selector(move || format!("inspector-file-tab-{index}"))
-                .toggle_state(is_active)
-                .close_slot(
-                    close_slot.content(Some(named(
-                        format!("inspector-close-tab-{index}"),
-                        CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
-                            .scale(icon_scale)
-                            .aria_label("Close tab")
-                            .tooltip(Tooltip::text("Close Tab"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_file(&close_path, window, cx);
-                            })),
-                    ))),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_file(open_path.clone(), window, cx)
-                }))
-                .child(file_icon(&tab.path, cx))
-                .name(move |_, _| {
-                    Label::new(name.clone())
-                        .size(LabelSize::Default)
-                        .color(change_color.unwrap_or(color))
-                        .truncate()
-                        .when(is_deleted, |this| this.strikethrough())
-                        .into_any_element()
-                })
-        });
+        let change_colors: Vec<Option<Color>> = self
+            .tabs
+            .iter()
+            .map(|tab| self.file_tree.status_of(&tab.path))
+            .collect();
+        let file_tabs = file_tabs(
+            FileTabsArgs {
+                tabs: &self.tabs,
+                active_file: self.active_file.as_deref(),
+                icon_scale,
+                change_colors: &change_colors,
+            },
+            cx,
+        );
 
         h_flex()
             .flex_none()
@@ -181,7 +148,11 @@ impl Inspector {
                             .tooltip(Tooltip::text("Find a File"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.file_tree.display.request(cx);
-                                this.file_tree.filter.focus_editor(window, cx);
+                                this.file_tree
+                                    .filter
+                                    .editor
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
                             })),
                         cx,
                     )),
@@ -199,4 +170,70 @@ impl Inspector {
             .when_some(self.expand_button(cx), |this, button| this.child(button))
             .into_any_element()
     }
+}
+
+struct FileTabsArgs<'a> {
+    tabs: &'a [FileTab],
+    active_file: Option<&'a Path>,
+    icon_scale: f32,
+    change_colors: &'a [Option<Color>],
+}
+
+fn file_tabs(args: FileTabsArgs<'_>, cx: &mut Context<Inspector>) -> Vec<PillTab> {
+    let FileTabsArgs {
+        tabs,
+        active_file,
+        icon_scale,
+        change_colors,
+    } = args;
+    tabs.iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let is_active = active_file == Some(&tab.path);
+            let color = ui::pill_tab_label_color(is_active, cx);
+            let name = SharedString::from(
+                tab.path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tab.path.to_string_lossy().into_owned()),
+            );
+            let is_deleted = tab.is_deleted;
+            let change_color = change_colors.get(index).copied().flatten();
+            let open_path = tab.path.clone();
+            let close_path = tab.path.clone();
+            let close_slot = if is_active {
+                TabCloseSlot::new(icon_scale)
+            } else {
+                TabCloseSlot::over_name(icon_scale)
+            };
+            PillTab::new(("inspector-file-tab", index))
+                .debug_selector(move || format!("inspector-file-tab-{index}"))
+                .toggle_state(is_active)
+                .close_slot(
+                    close_slot.content(Some(named(
+                        format!("inspector-close-tab-{index}"),
+                        CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
+                            .scale(icon_scale)
+                            .aria_label("Close tab")
+                            .tooltip(Tooltip::text("Close Tab"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_file(&close_path, window, cx);
+                            })),
+                    ))),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_file(open_path.clone(), window, cx)
+                }))
+                .child(file_icon(&tab.path, cx))
+                .name(move |_, _| {
+                    Label::new(name.clone())
+                        .size(LabelSize::Default)
+                        .color(change_color.unwrap_or(color))
+                        .truncate()
+                        .when(is_deleted, |this| this.strikethrough())
+                        .into_any_element()
+                })
+        })
+        .collect()
 }

@@ -1,5 +1,4 @@
 use super::*;
-use menu::{Cancel, Confirm};
 
 pub(crate) type PathMenuAction = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 
@@ -99,37 +98,6 @@ pub(crate) fn reveal_in_file_manager(
 }
 
 impl Inspector {
-    pub(crate) fn with_file_actions(&self, tree: Div, cx: &mut Context<Self>) -> Div {
-        let inspector = cx.weak_entity();
-        let background = right_click_menu("inspector-tree-background")
-            .full_height()
-            .trigger(|_, _, _| div().size_full())
-            .maybe_menu(move |window, cx| {
-                inspector
-                    .update(cx, |this, cx| this.tree_background_menu(window, cx))
-                    .ok()
-            });
-        div()
-            .relative()
-            .flex_none()
-            .h_full()
-            .min_h_0()
-            .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
-                if this.file_actions.name_edit.is_some() {
-                    this.confirm_name_edit(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &Cancel, window, cx| {
-                if this.file_actions.name_edit.is_some() {
-                    this.cancel_name_edit(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(div().absolute().inset_0().child(background))
-            .child(tree)
-    }
-
     pub(crate) fn tree_background_menu(
         &self,
         window: &mut Window,
@@ -280,7 +248,9 @@ impl Inspector {
     }
 
     fn paths_for_target(&self, target: &Path) -> Vec<PathBuf> {
-        let selected = self.file_tree.selected_paths(self.fs.as_ref());
+        let selected = self.file_tree.selection.selected_present(&|path: &Path| {
+            self.file_tree.deleted.still_present(self.fs.as_ref(), path)
+        });
         if selected.iter().any(|path| path == target) {
             selected
         } else {

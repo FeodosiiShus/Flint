@@ -235,7 +235,7 @@ impl Inspector {
             fs,
             language_registry,
         } = registration;
-        let file_tree = FileTree::new(window, cx);
+        let file_tree = FileTree::new(directory.clone(), window, cx);
         let file_actions = FileActions::new(window, cx);
         let inspector = cx.weak_entity();
         let changes_view = cx.new(|cx| {
@@ -308,9 +308,17 @@ impl Inspector {
         changes_view.update(cx, |view, cx| {
             view.set_changes(&changes, &deleted_files, window, cx);
         });
-        this.refresh_ignored(cx);
-        this.check_deleted_files(window, cx);
-        this.load_directory(directory, cx);
+        this.file_tree
+            .ignored
+            .refresh(this.fs.clone(), this.directory.clone(), cx);
+        this.file_tree.check_deleted_files(
+            &this.changes.clone(),
+            this.fs.clone(),
+            this.changes_view.clone(),
+            window,
+            cx,
+        );
+        this.file_tree.listings.load(this.fs.clone(), directory, cx);
         this
     }
 
@@ -553,7 +561,7 @@ impl Inspector {
             .iter()
             .any(|tab| matches!(tab.content, FileContent::Loading))
             || self.file_tree.listings.any_loading()
-            || self.file_tree.filter.is_searching()
+            || self.file_tree.filter.searching
     }
 }
 
@@ -588,8 +596,26 @@ impl Render for Inspector {
         };
         let tab_strip = self.render_tab_strip(window, cx);
         let search_row = self.render_search_row(cx);
-        let tree_width = self.tree_width(width, cx);
-        let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
+        let tree = show_tree.then(|| {
+            let paint = file_tree::TreePaint {
+                changes: Rc::from(self.changes.clone()),
+                directory: self.directory.clone(),
+                fs: self.fs.clone(),
+                active_file: self.active_file.clone(),
+                open_menu: self.open_tree_menu.clone(),
+                changes_view: self.changes_view.clone(),
+                placeholder_visible: self.loading.placeholder_visible(),
+                sizing: file_tree::TreeSizing {
+                    width: file_tree::size::TreeWidth::at(width, cx),
+                },
+                editing: file_tree::TreeEditing {
+                    name_edit: self.file_actions.name_edit.clone(),
+                    name_editor: self.file_actions.name_editor.clone(),
+                    validation: self.file_actions.validation.clone(),
+                },
+            };
+            self.file_tree.render(&paint, window, cx)
+        });
         let panel = v_flex()
             .size_full()
             .min_w_0()

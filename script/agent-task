@@ -581,12 +581,20 @@ red_beyond_linters() {
     return 1
 }
 
-# check <tree before the fix> <what was wrong before>, both empty when the whole change is new to the reviewers.
+# In history.md, which goes on to the next round: both reviewers of a whole change have answered, for this task
+# and this state of main. Only that makes a review of the next fix alone enough. Notes of another kind, a proof or
+# a run of CI say nothing about a part of the task that is missing.
+whole_review="Reviewed whole: $({ cat "$task"; echo "$AGENT_TASK_SINCE"; } | sha256sum | cut -c 1-16)"
+reviewed_whole() { grep -qsxF "$whole_review" "$history"; }
+
+# check <tree before the fix> <what was wrong before>, both empty when there was no fix.
 # Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
 # reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
 check() {
-    local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes
+    local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes whole=""
+    if [ -z "$1" ] || ! reviewed_whole; then whole=1; fi
     found="$(quick_checks)"
+    rm -f "$corrected"
     # Also shows the reviewers and the build the files that are new.
     add_all
     found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
@@ -597,17 +605,8 @@ check() {
     "${pipeline}/agent-suite" "$AGENT_TASK_WORK" > "${AGENT_TASK_WORK}/failed-tests" &
     testing="$!"
     git diff --cached --unified=12 "$AGENT_TASK_SINCE" -- . ':!Cargo.lock' > "$change"
-    if [ -z "$1" ]; then
-        # The reviewers need all of it, so they don't have to ask.
-        changes="The change, \`git diff --cached ${AGENT_TASK_SINCE}\`, whole in ${change} if it is cut here:
-
-$(head -c 300000 "$change")"
-        if ! git diff --quiet "$AGENT_TASK_SINCE" "$base"; then
-            changes="A part of the change was on the branch before, and the task may be only about what came now, \`git diff --cached ${base}\`. Review all of it.
-
-${changes}"
-        fi
-    else
+    changes=""
+    if [ -n "$1" ]; then
         changes="What was wrong before:
 $2
 
@@ -617,8 +616,26 @@ $(cat "$answers" 2> /dev/null || echo "nothing")
 What the fix changed, \`git diff --cached $1\`:
 
 $(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | head -c 200000)
-
+"
+    fi
+    if [ -z "$whole" ]; then
+        changes+="
 The whole change, \`git diff --cached ${AGENT_TASK_SINCE}\`, is in ${change}."
+    else
+        if [ -n "$changes" ]; then
+            changes="Nobody has reviewed the whole change for this task and this state of main yet. It was on the branch before, and a session has only fixed what stood in its way. Review all of it, and look also whether each of these findings is solved at its cause.
+
+${changes}
+"
+        elif ! git diff --quiet "$AGENT_TASK_SINCE" "$base"; then
+            changes="A part of the change was on the branch before, and the task may be only about what came now, \`git diff --cached ${base}\`. Review all of it.
+
+"
+        fi
+        # The reviewers need all of it, so they don't have to ask.
+        changes+="The change, \`git diff --cached ${AGENT_TASK_SINCE}\`, whole in ${change} if it is cut here:
+
+$(head -c 300000 "$change")"
     fi
     changes+="
 
@@ -628,10 +645,11 @@ $(suspicious)"
     if [ -s "$summary" ]; then
         changes+=$'\n\nWhat the writer says about the change. It proves nothing. Look only for a part of the task that it calls missing, switched off or not ready:\n'"$(head -c 20000 "$summary")"
     fi
-    if [ -z "$1" ]; then
+    if [ -n "$whole" ]; then
         if [ -s "$cause" ]; then changes+=$'\n\nWhat the writer says about the cause:\n'"$(cat "$cause")"; fi
         changes+=$'\n\nNew tests that never failed while the change was written:\n'"$(never_red)"
         review_change "$changes" task use
+        printf '\n%s\n' "$whole_review" >> "$history"
     else
         review_change "$changes" fixes
     fi
@@ -644,17 +662,26 @@ $(suspicious)"
     if ! grep -q '^ *Starting ' "${AGENT_TASK_WORK}/suite.log" 2> /dev/null; then kill "$testing" 2> /dev/null || true; fi
     wait "$testing" || true
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
-    if [ -z "$found" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then ci="$(ci_says "${CI_LIMIT:-1500}")"; else ci="$(ci_says 0)"; fi
+    # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
+    # CI says about the lints of the old one is out of date.
+    if [ -s "$corrected" ]; then rm -f "${AGENT_TASK_WORK}/ci/${offered}/Checks - Clippy"*; fi
+    if [ -z "$found" ] && [ ! -s "$corrected" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then
+        ci="$(ci_says "${CI_LIMIT:-1500}")"
+    else
+        ci="$(ci_says 0)"
+    fi
     if [ -n "$ci" ]; then found+=$'\n\n'"$ci"; fi
     only_linters=""
     if [ "$(head -n 1 "$review")" = "PASS" ] && [ ! -s "${AGENT_TASK_WORK}/failed-tests" ] && ! red_beyond_linters; then only_linters=1; fi
-    if [ -n "$found" ]; then
+    if [ -n "$found" ] || [ -s "$corrected" ]; then
         { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
     fi
     printf '\n### Review: %s\n\nProof: %s\n' "$(cat "$review")" "$judged" >> "$history"
 }
 
+# Written by script/agent-clippy.
+corrected="${AGENT_TASK_WORK}/clippy.patch"
 judged=""
 wrong=""
 unknown=""
@@ -715,6 +742,26 @@ no_more_fixes() {
     [ "$fixes" -ge "$((${MOST_FIXES:-3} + not_counted))" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
 }
 
+# Whether the writer has changed nothing in the project.
+untouched() {
+    git diff --quiet "$base" && [ -z "$(git ls-files --others --exclude-standard)" ]
+}
+
+# A writer that gives the task back without an edit has to say once more that it has one of the two reasons
+# that count. One did so after 46 seconds with a task of the usual size, because it was "beyond a single change".
+give_up_twice() {
+    local reason left="$((${WRITE_LIMIT:-1500} - SECONDS + writing_since))"
+    if [ ! -s "$stopped" ] || [ -s "$red" ] || [ "$left" -lt 60 ] || ! untouched; then return; fi
+    reason="$(cat "$stopped")"
+    rm "$stopped"
+    echo "=== The writer gives up without an edit and is asked once more"
+    ask write "$left" "You gave the task back without changing anything and wrote this:
+$reason
+
+Only two reasons count. Either the task leaves open something that users would notice and that neither its text nor the code answers: then name the question. Or it needs more than about 800 changed lines: then count them file by file and name the parts. Many places, difficult code or strict limits are no reason, and a list of places is done one after the other. If you have one of the two, write it into ${stopped} again and end. If not, do the task now: write the change with its tests, and ${summary}. For a bug also ${cause}."
+    if [ ! -s "$stopped" ] && untouched; then echo "$reason" > "$stopped"; fi
+}
+
 conflicts=""
 if [ -s "${AGENT_TASK_WORK}/conflicts" ]; then
     conflicts="The branch conflicts with main, and the marks of git are in the code. Keep what both sides want, \`git diff ${AGENT_TASK_SINCE}\` shows yours. The files:
@@ -725,10 +772,12 @@ fi
 before=""
 if [ "${GO_ON:-false}" != "true" ]; then
     rm -f "$stopped" "$cause"
+    writing_since="$SECONDS"
     ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests, and ${summary}. For a bug also ${cause}.
 If the task can't be done as it is, write only ${stopped}.
 
 ${conflicts}"
+    give_up_twice
     # One ran out of time with one of three tests red and called that a task that can't be done. 32 minutes of
     # work were thrown away, which the next stages could have finished.
     if [ -s "$stopped" ] && [ -s "$red" ]; then
@@ -748,13 +797,25 @@ ${conflicts}"
 fi
 fixes=0
 not_counted=0
+corrections=0
 only_linters=""
 taken_back=""
 while true; do
-    if [ -n "$wrong" ]; then
-        fixes=$((fixes + 1))
+    if [ -s "$corrected" ]; then
         add_all
         before="$(git write-tree)"
+        git apply --index "$corrected"
+        printf '\n### Corrected by Clippy itself\n\n```diff\n%s\n```\n' "$(head -c 20000 "$corrected")" >> "$history"
+    fi
+    if [ -z "$wrong" ] && [ -s "$corrected" ]; then
+        # Nothing is left for a session.
+        echo "=== Clippy has corrected the rest by itself"
+        corrections=$((corrections + 1))
+        echo "Nobody wrote this fix. It is what Clippy itself suggests and can apply." > "$answers"
+    elif [ -n "$wrong" ]; then
+        fixes=$((fixes + 1))
+        add_all
+        if [ ! -s "$corrected" ]; then before="$(git write-tree)"; fi
         began="$(mktemp)"
         feature=""
         if taken_for_a_feature; then feature=1; fi
@@ -780,13 +841,18 @@ ${wrong}${taken_back}"
         fi
         taken_back=""
     fi
-    check "$before" "$wrong"
+    check "$before" "${wrong:-${before:+Clippy rejected the lines that this replaces.}}"
     if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
     # The change is right and a lint is left over. Five second rounds ended there after 8 to 21 minutes, and the
     # next run began with the whole change again. Three times at most, for a lint that the model can't solve.
     if [ "$fixes" -gt 0 ] && [ -n "$only_linters" ] && [ "$not_counted" -lt 3 ]; then not_counted=$((not_counted + 1)); fi
+    wrong="$(tail -n +2 "$review" | sed '/./,$!d')"
+    # A correction without a session costs no fix, but it can't go on without end.
+    if [ -z "$wrong" ]; then
+        if [ "$corrections" -ge 3 ]; then still_not_right; fi
+        continue
+    fi
     if no_more_fixes; then still_not_right; fi
-    wrong="$(tail -n +2 "$review")"
     # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
     if [ "$fixes" = 2 ]; then writer=""; fi
 done

@@ -13,23 +13,37 @@ impl Inspector {
             view.set_directory(directory.clone(), &changes, &deleted_files, window, cx);
         });
         self.reset_file_tree(directory, window, cx);
-        self.check_deleted_files(window, cx);
+        self.file_tree.check_deleted_files(
+            &self.changes.clone(),
+            self.fs.clone(),
+            self.changes_view.clone(),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
     fn reset_file_tree(&mut self, directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_tree.listings.reset();
+        self.file_tree.listings.reset(directory.clone());
+        self.file_tree.ignored.clear();
         self.file_tree.display.invalidate_rows();
         self.file_tree.selection.clear();
         self.file_tree.deleted.reset();
         self.file_tree.filter.invalidate_index();
         self.file_tree.display.clear_pending_reveal();
-        self.file_tree.filter.editor().update(cx, |editor, cx| {
+        self.file_tree.filter.editor.update(cx, |editor, cx| {
             editor.set_text("", window, cx);
         });
-        self.set_filter(String::new(), cx);
-        self.load_directory(directory, cx);
-        self.refresh_ignored(cx);
+        self.file_tree.set_filter(
+            String::new(),
+            self.file_tree
+                .search_context_for(self.fs.clone(), self.directory.clone()),
+            cx,
+        );
+        self.file_tree.listings.load(self.fs.clone(), directory, cx);
+        self.file_tree
+            .ignored
+            .refresh(self.fs.clone(), self.directory.clone(), cx);
         if self.disk_sync.is_watching() {
             self.set_on_screen(false, cx);
             self.set_on_screen(true, cx);
