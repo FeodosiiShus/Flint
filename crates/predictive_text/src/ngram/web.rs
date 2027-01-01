@@ -84,11 +84,27 @@ impl SortedWords {
         self.ends.shrink_to_fit();
     }
 
-    /// Word `i`.
+    /// Word `i`; an empty string when it is not stored (a corrupt list).
     #[inline]
     pub fn get(&self, i: usize) -> &str {
-        let start = if i == 0 { 0 } else { self.ends[i - 1] as usize };
-        &self.text[start..self.ends[i] as usize]
+        let Some(end) = self.ends.get(i).copied() else {
+            return "";
+        };
+        let start = if i == 0 {
+            0
+        } else {
+            match self.ends.get(i - 1) {
+                Some(&previous) => previous as usize,
+                None => return "",
+            }
+        };
+        match self.text.get(start..end as usize) {
+            Some(word) => word,
+            None => {
+                log::debug!("web prior: word {i} does not fit its word list");
+                ""
+            }
+        }
     }
 
     /// Index range of the words starting with `prefix`.
@@ -182,7 +198,9 @@ impl<'a> Reader<'a> {
         let Some(end) = end else {
             bail!("web prior: truncated")
         };
-        let out = &self.bytes[self.at..end];
+        let Some(out) = self.bytes.get(self.at..end) else {
+            bail!("web prior: truncated");
+        };
         self.at = end;
         Ok(out)
     }
@@ -220,7 +238,9 @@ impl<'a> Reader<'a> {
     }
 
     fn blob(&mut self, count: usize) -> anyhow::Result<&'a [u8]> {
-        let rest = &self.bytes[self.at..];
+        let Some(rest) = self.bytes.get(self.at..) else {
+            bail!("web prior: truncated");
+        };
         let mut seen = 0;
         let mut len = 0;
         for (i, &b) in rest.iter().enumerate() {
@@ -374,29 +394,7 @@ impl WebPrior {
             self.p0_cum.push(cumulative);
             self.language.push(flags);
         }
-        let mut ukrainian_blocked = vec![0.0];
-        let mut russian_blocked = vec![0.0];
-        let (mut ukrainian_total, mut russian_total) = (0.0, 0.0);
-        for id in english..self.len() {
-            let flags = self.language[id];
-            let share = f64::from(self.p0[id]);
-            if flags & IN_UKRAINIAN_LIST != 0
-                && flags & IN_RUSSIAN_LIST == 0
-                && flags & IN_BOTH_ORIGINAL_LISTS == 0
-            {
-                ukrainian_total += share;
-            }
-            if flags & IN_RUSSIAN_LIST != 0
-                && flags & IN_UKRAINIAN_LIST == 0
-                && flags & IN_BOTH_ORIGINAL_LISTS == 0
-            {
-                russian_total += share;
-            }
-            ukrainian_blocked.push(ukrainian_total);
-            russian_blocked.push(russian_total);
-        }
-        self.ukrainian_only_p0_cum = ukrainian_blocked;
-        self.russian_only_p0_cum = russian_blocked;
+        self.block_language_shares(english);
         self.in_dict.resize(self.len().div_ceil(64), 0);
         // The sentence-start slot stays at index `len()`.
         let sentence_start = self.slot.get(english).copied().unwrap_or(NO_SLOT);
@@ -414,6 +412,34 @@ impl WebPrior {
         Ok(())
     }
 
+    /// Cumulative blocked shares per appended word, relative to `english`.
+    fn block_language_shares(&mut self, english: usize) {
+        let mut ukrainian_blocked = vec![0.0];
+        let mut russian_blocked = vec![0.0];
+        let (mut ukrainian_total, mut russian_total) = (0.0, 0.0);
+        let language = self.language.iter().skip(english).copied();
+        let shares = self.p0.iter().skip(english).copied();
+        for (flags, share) in language.zip(shares) {
+            let share = f64::from(share);
+            if flags & IN_UKRAINIAN_LIST != 0
+                && flags & IN_RUSSIAN_LIST == 0
+                && flags & IN_BOTH_ORIGINAL_LISTS == 0
+            {
+                ukrainian_total += share;
+            }
+            if flags & IN_RUSSIAN_LIST != 0
+                && flags & IN_UKRAINIAN_LIST == 0
+                && flags & IN_BOTH_ORIGINAL_LISTS == 0
+            {
+                russian_total += share;
+            }
+            ukrainian_blocked.push(ukrainian_total);
+            russian_blocked.push(russian_total);
+        }
+        self.ukrainian_only_p0_cum = ukrainian_blocked;
+        self.russian_only_p0_cum = russian_blocked;
+    }
+
     /// Number of vocabulary words.
     pub const fn len(&self) -> usize {
         self.words.len()
@@ -422,14 +448,24 @@ impl WebPrior {
     /// Whether web word `id` is a dictionary word.
     #[inline]
     pub fn in_dict(&self, id: usize) -> bool {
-        self.in_dict[id / 64] >> (id % 64) & 1 == 1
+        match self.in_dict.get(id / 64) {
+            Some(&bits) => bits >> (id % 64) & 1 == 1,
+            None => false,
+        }
     }
 
     /// Whether `word` (lowercase) is a real spelling: in the dictionary, or
     /// at least [`TRUSTED_WEB_COUNT`] on the web. `web_id` is its web id.
     pub fn trusted(&self, word: &str, web_id: Option<usize>) -> bool {
         match web_id {
-            Some(id) => self.in_dict(id) || self.count[id] >= TRUSTED_WEB_COUNT,
+            Some(id) => {
+                self.in_dict(id)
+                    || self
+                        .count
+                        .get(id)
+                        .copied()
+                        .is_some_and(|count| count >= TRUSTED_WEB_COUNT)
+            }
             None => self.dict_only.find(word).is_some(),
         }
     }
@@ -445,18 +481,20 @@ impl WebPrior {
 
     #[inline]
     pub fn is_ukrainian_only(&self, id: usize) -> bool {
-        let flags = self.language[id];
-        flags & IN_UKRAINIAN_LIST != 0
-            && flags & IN_RUSSIAN_LIST == 0
-            && flags & IN_BOTH_ORIGINAL_LISTS == 0
+        self.language.get(id).is_some_and(|&flags| {
+            flags & IN_UKRAINIAN_LIST != 0
+                && flags & IN_RUSSIAN_LIST == 0
+                && flags & IN_BOTH_ORIGINAL_LISTS == 0
+        })
     }
 
     #[inline]
     pub fn is_russian_only(&self, id: usize) -> bool {
-        let flags = self.language[id];
-        flags & IN_RUSSIAN_LIST != 0
-            && flags & IN_UKRAINIAN_LIST == 0
-            && flags & IN_BOTH_ORIGINAL_LISTS == 0
+        self.language.get(id).is_some_and(|&flags| {
+            flags & IN_RUSSIAN_LIST != 0
+                && flags & IN_UKRAINIAN_LIST == 0
+                && flags & IN_BOTH_ORIGINAL_LISTS == 0
+        })
     }
 
     pub fn blocked_p0(&self, lo: usize, hi: usize, language: LineLanguage) -> f64 {
@@ -469,8 +507,17 @@ impl WebPrior {
             LineLanguage::Russian => &self.ukrainian_only_p0_cum,
             LineLanguage::Ukrainian => &self.russian_only_p0_cum,
         };
-        let blocked = cumulative[hi - self.english] - cumulative[lo - self.english];
-        let preferred = (self.p0_cum[hi] - self.p0_cum[lo]) - blocked;
+        let Some(blocked) = cumulative_sub(cumulative, lo - self.english, hi - self.english) else {
+            return 0.0;
+        };
+        let Some(preferred) = self
+            .p0_cum
+            .get(hi)
+            .zip(self.p0_cum.get(lo))
+            .map(|(&hi_cum, &lo_cum)| (hi_cum - lo_cum) - blocked)
+        else {
+            return 0.0;
+        };
         if blocked <= 0.0 || preferred <= 0.0 {
             0.0
         } else {
@@ -481,34 +528,43 @@ impl WebPrior {
     /// Bigram slot of context web id `id` (`len()` = sentence start).
     #[inline]
     pub fn slot(&self, id: usize) -> u32 {
-        self.slot[id]
+        match self.slot.get(id) {
+            Some(&slot) => slot,
+            None => NO_SLOT,
+        }
     }
 
-    /// Row range of `slot`.
+    /// Row range of `slot` (`NO_SLOT` has none).
     #[inline]
     pub fn rows(&self, slot: u32) -> (usize, usize) {
-        (
-            self.start[slot as usize] as usize,
-            self.start[slot as usize + 1] as usize,
-        )
+        if slot == NO_SLOT {
+            let end = self.follower.len();
+            return (end, end);
+        }
+        row_range(&self.start, slot as usize)
     }
 
     /// First row of `slot` whose follower id is `>= id`.
     #[inline]
     pub fn lower_row(&self, slot: u32, id: u32) -> usize {
         let (lo, hi) = self.rows(slot);
-        lo + self.follower[lo..hi].partition_point(|&x| x < id)
+        match self.follower.get(lo..hi) {
+            Some(followers) => lo + followers.partition_point(|&x| x < id),
+            None => lo,
+        }
     }
 
     /// `P_web(id | slot)`, 0 when absent.
     #[inline]
     pub fn prob_of(&self, slot: u32, id: u32) -> f32 {
         let at = self.lower_row(slot, id);
-        if at < self.rows(slot).1 && self.follower[at] == id {
-            self.prob[at]
-        } else {
-            0.0
+        if at >= self.rows(slot).1 {
+            return 0.0;
         }
+        let (Some(&follower), Some(&prob)) = (self.follower.get(at), self.prob.get(at)) else {
+            return 0.0;
+        };
+        if follower == id { prob } else { 0.0 }
     }
 
     /// Heap bytes held by the prior.
@@ -563,27 +619,20 @@ impl Bigrams {
         for (s, (&ctx, &len)) in rows.contexts.iter().zip(rows.lengths).enumerate() {
             let ctx = ctx as usize;
             ensure!(ctx <= n, "web prior: context id out of range");
-            slot[ctx] = s as u32;
-            start.push(row as u32);
-            let denominator = if ctx == n {
-                rows.sentence_total / SENTENCE_COVERAGE
-            } else {
-                f64::from(rows.unigrams[ctx])
-            };
-            let mut id = 0u32;
-            let mut mass = 0.0f64;
-            for i in 0..len as usize {
-                let delta = *rows
-                    .deltas
-                    .get(row + i)
-                    .context("web prior: bigram rows truncated")?;
-                id = if i == 0 { delta } else { id + delta };
-                ensure!((id as usize) < n, "web prior: follower id out of range");
-                let p = f64::from(rows.counts[row + i]) / denominator;
-                follower.push(id);
-                prob.push(p as f32);
-                mass += p;
+            if let Some(cell) = slot.get_mut(ctx) {
+                *cell = s as u32;
             }
+            start.push(row as u32);
+            let denominator = denominator_of(rows, ctx, n)?;
+            let mut context = ContextRows {
+                rows,
+                row,
+                count: len as usize,
+                denominator,
+                follower: &mut follower,
+                prob: &mut prob,
+            };
+            let mass = context.mass()?;
             covered.push(mass.min(1.0) as f32);
             row += len as usize;
         }
@@ -596,6 +645,75 @@ impl Bigrams {
             prob,
             covered,
         })
+    }
+}
+
+/// Denominator of one context's rows: the sentence total at `n`, else its
+/// unigram count.
+fn denominator_of(rows: &BigramRows<'_>, ctx: usize, n: usize) -> anyhow::Result<f64> {
+    if ctx == n {
+        return Ok(rows.sentence_total / SENTENCE_COVERAGE);
+    }
+    match rows.unigrams.get(ctx) {
+        Some(&unigram) => Ok(f64::from(unigram)),
+        None => bail!("web prior: context id out of range"),
+    }
+}
+
+/// Follower rows of one context; returns their total probability mass.
+struct ContextRows<'a> {
+    rows: &'a BigramRows<'a>,
+    row: usize,
+    count: usize,
+    denominator: f64,
+    follower: &'a mut Vec<u32>,
+    prob: &'a mut Vec<f32>,
+}
+
+impl ContextRows<'_> {
+    fn mass(&mut self) -> anyhow::Result<f64> {
+        let n = self.rows.unigrams.len();
+        let mut id = 0u32;
+        let mut mass = 0.0f64;
+        for i in 0..self.count {
+            let at = self.row + i;
+            let delta = *self
+                .rows
+                .deltas
+                .get(at)
+                .context("web prior: bigram rows truncated")?;
+            id = if i == 0 { delta } else { id + delta };
+            ensure!((id as usize) < n, "web prior: follower id out of range");
+            let Some(&count) = self.rows.counts.get(at) else {
+                bail!("web prior: bigram rows truncated");
+            };
+            let p = f64::from(count) / self.denominator;
+            self.follower.push(id);
+            self.prob.push(p as f32);
+            mass += p;
+        }
+        Ok(mass)
+    }
+}
+
+/// `cumulative[hi] - cumulative[lo]`, or `None` when either is absent.
+fn cumulative_sub(cumulative: &[f64], lo: usize, hi: usize) -> Option<f64> {
+    let hi_value = cumulative.get(hi).copied()?;
+    let lo_value = cumulative.get(lo).copied()?;
+    Some(hi_value - lo_value)
+}
+
+/// Row range of `slot` in a `start` table; an absent slot has no rows.
+fn row_range(start: &[u32], slot: usize) -> (usize, usize) {
+    match (start.get(slot), start.get(slot + 1)) {
+        (Some(&lo), Some(&hi)) => {
+            let lo = lo as usize;
+            (lo, (hi as usize).max(lo))
+        }
+        _ => match start.last() {
+            Some(&end) => (end as usize, end as usize),
+            None => (0, 0),
+        },
     }
 }
 

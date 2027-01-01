@@ -553,6 +553,79 @@ fn measures_latency_and_heap() {
 }
 
 #[test]
+fn corrupt_tables_do_not_panic() {
+    let mut predictor = predictor();
+    predictor.learn("please check the function works 🚀");
+    predictor.learn("please check the function works 🚀");
+    let model = &mut predictor.model;
+    // Pair indexes past the totals, as a corrupt snapshot could carry.
+    model.trigrams.pair_total.clear();
+    model.trigrams.pair_types.clear();
+    model.prune_trigrams();
+    model.forget("привіт");
+    // Overflow words fold into the sorted base on compaction.
+    for i in 0..5000 {
+        predictor.learn(&format!("zqx{i} wobble please"));
+    }
+    predictor.learn("будь ласка перевірте модуль 🚀");
+    predictor.learn("будь ласка перевірте модуль 🚀");
+    let inserts = inserts(&mut predictor, "будь ласка переві");
+    assert_eq!(
+        inserts.first().map(String::as_str),
+        Some("рте"),
+        "{inserts:?}"
+    );
+}
+
+#[test]
+fn corrupt_web_indices_do_not_panic() {
+    let web = crate::ngram::web::web_prior().expect("the built-in data decodes");
+    for id in [usize::MAX, 1 << 40] {
+        assert!(!web.in_dict(id));
+        assert!(!web.trusted("anything", Some(id)));
+        assert!(!web.is_ukrainian_only(id));
+        assert!(!web.is_russian_only(id));
+        assert_eq!(web.slot(id), crate::ngram::web::NO_SLOT);
+        assert_eq!(web.rows(u32::MAX), web.rows(crate::ngram::web::NO_SLOT));
+        assert_eq!(web.prob_of(u32::MAX, 7), 0.0);
+        assert_eq!(web.words.get(id), "");
+    }
+    assert_eq!(
+        web.blocked_p0(
+            usize::MAX,
+            usize::MAX,
+            crate::ngram::web::LineLanguage::Russian
+        ),
+        0.0
+    );
+    assert_eq!(
+        web.blocked_p0(0, usize::MAX, crate::ngram::web::LineLanguage::Ukrainian),
+        web.blocked_p0(0, web.len(), crate::ngram::web::LineLanguage::Ukrainian)
+    );
+    // An id greater than every follower of a slot must not borrow the next
+    // slot's first row.
+    let next_slot = (0..web.len()).find_map(|ctx| {
+        let slot = web.slot(ctx);
+        if slot == crate::ngram::web::NO_SLOT {
+            return None;
+        }
+        let (_, hi) = web.rows(slot);
+        let next_hi = web.rows(slot + 1).1;
+        let last = web.follower.get(hi.wrapping_sub(1)).copied();
+        let first_next = web.follower.get(hi).copied();
+        match (last, first_next) {
+            (Some(last), Some(first)) if first > last && hi < next_hi => Some((slot, first)),
+            _ => None,
+        }
+    });
+    let Some((slot, first_next)) = next_slot else {
+        panic!("no slot with a following slot starting above its last follower");
+    };
+    assert_eq!(web.prob_of(slot, first_next), 0.0);
+    assert_ne!(web.prob_of(slot + 1, first_next), 0.0);
+}
+
+#[test]
 fn out_of_range_vocabulary_ids_do_not_panic() {
     // A vocabulary id outside the interning table (as a corrupt snapshot or a
     // stale session id can supply) must yield no word, not slice the text.

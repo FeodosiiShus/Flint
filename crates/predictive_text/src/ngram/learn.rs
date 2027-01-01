@@ -6,7 +6,7 @@
 use super::canon::{CanonQuery, CanonTables};
 use super::{
     flags::{PROFANE, SHADOWED, TRUSTED, WATCH},
-    hygiene::{for_each_neighbour, for_each_slip},
+    hygiene::{Edits, for_each_neighbour, for_each_slip},
     model::{HYGIENE_MIN_CHARS, LearnScratch, Model, NONE, PairEvent},
     ranges::RangeAdd,
     structures::Followers,
@@ -244,7 +244,7 @@ pub(super) fn canonical(model: &mut Model, id: u32) -> u32 {
     word.push_str(vocab.word(id));
     let mut best = id;
     let mut best_score = 0.0f64;
-    for_each_neighbour(word, chars, buf, |candidate| {
+    for_each_neighbour(Edits { word, chars, buf }, |candidate| {
         let Some(other) = vocab.find(candidate) else {
             return;
         };
@@ -492,7 +492,7 @@ impl<'a> SlipCollector<'a> {
         } = &mut **scratch;
         word.clear();
         word.push_str(vocab.word(id));
-        for_each_slip(word, chars, buf, |candidate| {
+        for_each_slip(Edits { word, chars, buf }, |candidate| {
             if let Some(other) = vocab.find(candidate)
                 && !out.contains(&other)
             {

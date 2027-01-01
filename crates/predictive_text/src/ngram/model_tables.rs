@@ -34,11 +34,11 @@ pub struct Counts {
 #[derive(Clone)]
 pub(crate) struct Trigrams {
     /// Trigram contexts: `u << 32 | v` → pair index.
-    pub(super) pairs: IdTable<u32>,
-    pub(super) pair_total: Vec<f32>,
-    pub(super) pair_types: Vec<u32>,
+    pub(crate) pairs: IdTable<u32>,
+    pub(crate) pair_total: Vec<f32>,
+    pub(crate) pair_types: Vec<u32>,
     /// Trigram counts keyed `pair << 32 | w`.
-    pub(super) tri: IdTable<f32>,
+    pub(crate) tri: IdTable<f32>,
 }
 
 impl Default for Trigrams {

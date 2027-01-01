@@ -132,9 +132,9 @@ def job(number, name, conclusion="success", failed=None, unfinished=None):
 class Round:
     """What GitHub shows after the jobs of a round, and what the job that pushes says."""
 
-    def __init__(self, result="success", work=("success", None), push=("success", None), notes=(), artifacts=(), head=None):
+    def __init__(self, result="success", work=("success", None), push=("success", None), notes=(), artifacts=(), head=None, push_notes=()):
         self.result, self.work, self.push = result, work, push
-        self.notes, self.artifacts, self.head = list(notes), list(artifacts), head
+        self.notes, self.artifacts, self.head, self.push_notes = list(notes), list(artifacts), head, list(push_notes)
 
 
 FETCH_FAILS = Round(result="", work=("failure", FETCH))
@@ -227,6 +227,7 @@ esac
             work |= {"conclusion": "skipped", "steps": []}
         self.state["jobs"] += [work, push]
         self.state["annotations"][str(work["id"])] = what.notes
+        self.state["annotations"][str(push["id"])] = what.push_notes
         self.state["artifacts"] += what.artifacts
         self.state["head"] = what.head or self.state["head"]
         judge = self.round["jobs"]["judge"]
@@ -401,6 +402,24 @@ esac
         again = self.started[1][1]
         self.assertEqual((again["publish_only"], again["ref"]), (True, "main"))
         self.assertEqual(self.merged, ["Merge"])
+
+    def test_lookups_that_github_never_answered_repeat_only_the_push(self):
+        step = "Push what the session writes and run the checks"
+        gone = ("GitHub or the remote didn't answer, also when asked again. Three requests in a row for how the checks ended: "
+                "gh: Bad Gateway (HTTP 502)")
+        self.run_task([Round(result="", push=("failure", step), push_notes=[gone]), Round()])
+        self.assertEqual([(name, sent["publish_only"]) for name, sent in self.started], [("Round 1", False), ("Round 1b", True)])
+        refused = "GitHub refuses to say how the checks ended: gh: Not Found (HTTP 404)"
+        for what in ({"push": ("failure", step), "push_notes": [refused]}, {"push": ("cancelled", step)}):
+            with self.subTest(what):
+                self.setUp()
+                self.run_task([Round(result="", **what)])
+                self.assertEqual((self.names(), self.stops()), (["Round 1"], 1))
+
+    def test_a_change_for_a_person_goes_to_no_other_writer(self):
+        policy = "Human review required: https://github.com/o/r/pull/5 touches files that check or build the code."
+        self.run_task([Round()], merge_jobs=[("failure", "Merge the change", [policy])])
+        self.assertEqual((self.names(), self.merged, self.stops()), (["Round 1"], ["Merge"], 0))
 
     def test_a_merge_that_lost_its_runner_is_made_once_more(self):
         self.run_task([Round()], merge_jobs=[("failure", None, [LOST])])

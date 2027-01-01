@@ -22,6 +22,8 @@ mod canon;
 mod case_tails;
 mod flags;
 mod hygiene;
+#[cfg(test)]
+mod hygiene_tests;
 mod learn;
 mod maintenance;
 pub mod model;

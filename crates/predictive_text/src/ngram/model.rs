@@ -144,7 +144,7 @@ pub struct Model {
     pub web: &'static WebPrior,
     pub vocab: Vocab,
     pub counts: Counts,
-    pub(super) trigrams: Trigrams,
+    pub(crate) trigrams: Trigrams,
     pub(super) learn_state: LearnState,
     pub session: Session,
     /// Id of the sentence-start pseudo-word.
