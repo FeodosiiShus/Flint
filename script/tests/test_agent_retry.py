@@ -293,6 +293,15 @@ class AgentRetryTest(unittest.TestCase):
         self.assertEqual(self.merged, ["Merge"], "which says that there is nothing to merge")
         self.assertEqual(self.stops(), 0)
 
+    def test_a_missing_proof_is_a_result_of_the_task_and_is_not_retried(self):
+        nothing_to_merge = ("failure", "Find the round that passed", [])
+        for rounds in ([Round(result="unproven")], [EXHAUSTED, Round(result="unproven")]):
+            with self.subTest(len(rounds)):
+                self.setUp()
+                self.run_task(rounds, merge_jobs=[nothing_to_merge])
+                self.assertEqual(self.names(), ["Round 1", "Round 2"][: len(rounds)])
+                self.assertEqual(self.merged, ["Merge"])
+
     def test_a_task_has_one_retry_and_not_one_per_round(self):
         self.run_task([FETCH_FAILS, EXHAUSTED, FETCH_FAILS])
         self.assertEqual(self.names(), ["Round 1", "Round 1b", "Round 2"])

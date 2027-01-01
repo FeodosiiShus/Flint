@@ -21,6 +21,9 @@
 # tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
 # The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is.
+# It is UNPROVEN if nothing is wrong with a bug fix, but no run shows that a test reproduced the bug, see
+# script/agent-proof. It is a bug fix if the writer names a cause or a reviewer says so, also one of a round
+# before: the file "bug" stays.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
 # For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
@@ -59,6 +62,8 @@ pipeline="$(cd "$(dirname "$0")" && pwd)"
 # script/agent-test runs it after the tests, so that a session hears of a file that is too long while
 # it still works on it, and not only after the review.
 export AGENT_TASK_CHECKS="${pipeline}/agent-checks"
+# script/agent-test gives it each run, because a bug fix isn't merged without proof that a test reproduced it.
+export AGENT_TASK_PROOF="${pipeline}/agent-proof"
 export AGENT_TASK_TOO_LONG="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
 # The session that writes, once there is one.
 writer=""
@@ -147,11 +152,22 @@ message() {
 
 # say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
 say() {
-    local file end="$((SECONDS + $4))" called=0 answers=0
+    local file end="$((SECONDS + $4))" called=0 answers=0 reminded=0
     message <<< "$1"
     while true; do
         if [ "$(wc -l < "$2")" -gt "$answers" ]; then
             answers=$((answers + 1))
+            # A writer that changed the code first can still show that its test reproduces the bug.
+            if [ "$3" = "write" ] && [ "$reminded" = 0 ] && [ -s "$cause" ] && [ ! -s "$red" ] && ((SECONDS < end - 120)) &&
+                [[ "$(tail -n 1 "$2")" == "{"* ]] && [ -z "$("$AGENT_TASK_PROOF" shown)" ]; then
+                reminded=1
+                message <<< "You aren't done: a bug fix isn't merged without a test that failed without it, and no run shows that:
+
+$("$AGENT_TASK_PROOF" facts)
+
+Take only the fix out, keep the test as it is, run it, put the fix back and run it again. If the bug can't be reproduced by a test here, or Flint does already what is asked, say so in ${cause} and end. Don't bend a test until it fails."
+                continue
+            fi
             # One ended with eight red tests, because an earlier stage had broken them. The last line of
             # a session that is over is only a number.
             if [ "$3" = "review" ] || [ ! -s "$red" ] || [ "$answers" -gt 2 ] ||
@@ -380,15 +396,30 @@ never_red() {
 
 # look_at <part of reviewer.md> <what to look at>: one reviewer, whose verdict is in review-<part>.md then
 look_at() {
-    local answer="${AGENT_TASK_WORK}/review-$1.md"
+    local answer="${AGENT_TASK_WORK}/review-$1.md" proof=""
     rm -f "$answer"
+    if [ "$1" != "use" ]; then
+        proof="
+
+What the runs of the new and changed tests prove:
+$("$AGENT_TASK_PROOF" facts)"
+    fi
     ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
 
-$2" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
+$2${proof}" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
 }
 
 verdict_of() {
     head -n 1 "${AGENT_TASK_WORK}/review-$1.md" 2> /dev/null | grep -oE 'PASS|FAIL' | head -n 1
+}
+
+# What the reviewer of the whole task or of a fix says about the proof, see reviewer.md.
+proof_of() {
+    sed -n 's/^Proof: *//p' "${AGENT_TASK_WORK}/review-$1.md" 2> /dev/null | tail -n 1
+}
+
+answered() {
+    [ -n "$(verdict_of "$1")" ] && { [ "$1" = "use" ] || [ -n "$(proof_of "$1")" ]; }
 }
 
 # review_change <what to look at> <part>...: all parts at once, each by a session of its own, because one
@@ -402,7 +433,7 @@ review_change() {
         rm -f "$service_failed"
         running=()
         for part in "$@"; do
-            if [ -n "$(verdict_of "$part")" ]; then continue; fi
+            if answered "$part"; then continue; fi
             look_at "$part" "$changes" &
             running+=("$!")
         done
@@ -417,7 +448,7 @@ review_change() {
             PASS) ;;
             FAIL)
                 verdict="FAIL"
-                tail -n +2 "${AGENT_TASK_WORK}/review-${part}.md" >> "${review}.new"
+                tail -n +2 "${AGENT_TASK_WORK}/review-${part}.md" | sed '/^Proof:/d' >> "${review}.new"
                 ;;
             *)
                 echo "The reviewer of the part \"${part}\" gave no verdict." >&2
@@ -426,6 +457,29 @@ review_change() {
         esac
     done
     { echo "$verdict"; cat "${review}.new"; } > "$review"
+    for part in "$@"; do
+        if [ "$part" = "use" ]; then continue; fi
+        # Without an answer it isn't clear, and then it counts as a bug.
+        judged="$(proof_of "$part")"
+        judged="${judged:-missing - the reviewer did not say whether this is a bug fix}"
+        judged="${judged//\`/}"
+        if [ -s "$cause" ] || [ "$judged" != "no bug" ]; then touch "${AGENT_TASK_WORK}/bug"; fi
+    done
+}
+
+# Why a bug fix has no proof. Nothing for one that has it, and for other work.
+no_proof() {
+    local shown
+    if [ ! -e "${AGENT_TASK_WORK}/bug" ]; then return; fi
+    while IFS= read -r shown; do
+        if [ -n "$shown" ] && [[ "$judged " == "shown ${shown} "* ]]; then return; fi
+    done < <("$AGENT_TASK_PROOF" shown)
+    if [ "$judged" = "no bug" ]; then
+        echo "The writer or an earlier reviewer takes this for a bug fix, and the last reviewer doesn't."
+    else
+        echo "The reviewer says: ${judged}"
+    fi
+    "$AGENT_TASK_PROOF" facts
 }
 
 # Gives the change in the index to CI.
@@ -519,9 +573,10 @@ $(suspicious)"
         { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
     fi
-    printf '\n### Review: %s\n' "$(cat "$review")" >> "$history"
+    printf '\n### Review: %s\n\nProof: %s\n' "$(cat "$review")" "$judged" >> "$history"
 }
 
+judged=""
 wrong=""
 if [ "${GO_ON:-false}" = "true" ]; then
     # It also says what CI said.
@@ -629,5 +684,12 @@ ${wrong}${taken_back}"
     # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
     if [ "$fixes" = 2 ]; then writer=""; fi
 done
+missing="$(no_proof)"
+if [ -n "$missing" ]; then
+    echo "=== Nothing is wrong, but nothing proves that the bug is fixed"
+    printf '\n### No proof of the bug fix\n\n%s\n' "$missing" | tee -a "$history"
+    echo UNPROVEN > "${AGENT_TASK_WORK}/verdict"
+    exit 0
+fi
 echo "=== Nothing is wrong any more"
 echo PASS > "${AGENT_TASK_WORK}/verdict"

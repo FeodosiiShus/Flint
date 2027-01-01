@@ -202,7 +202,7 @@ class RoundThatPassedTest(unittest.TestCase):
         return result, output.read_text().splitlines()
 
     def test_the_step_fails_when_no_round_passed(self):
-        for results in (("failure", "failure"), ("failure", None)):
+        for results in (("failure", "failure"), ("failure", None), ("unproven", None), ("failure", "unproven")):
             with self.subTest(results):
                 result, outputs = self.find(*results)
                 self.assertIn("Nothing to merge.", result.stderr)

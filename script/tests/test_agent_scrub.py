@@ -69,7 +69,7 @@ def model(seen):
                 results += [block for block in blocks if block["type"] == "tool_result"]
             review = re.search(r'You do only the part "(\w+)"\. Write (\S+)\.\n', "\n".join(texts))
             if review:
-                calls = [("Write", {"file_path": review[2], "content": "PASS\n"})]
+                calls = [("Write", {"file_path": review[2], "content": "PASS\nProof: no bug\n"})]
             else:
                 calls = [("Bash", {"command": PROBE}), ("Read", {"file_path": "/proc/1/environ"})]
                 seen["results"] = [result["content"] if isinstance(result["content"], str) else json.dumps(result["content"]) for result in results]

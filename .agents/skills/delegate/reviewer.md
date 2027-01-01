@@ -54,8 +54,20 @@ The change was reviewed before. The task says what was wrong, what the writer an
 
 Report nothing about code that the fix didn't touch, except when somebody loses work or Flint closes. If the same place is wrong again after a fix, the way it is built is the mistake: say which simpler one can't go wrong like this.
 
+# Proof of a bug fix
+
+For the parts "task" and "fixes". A task is a bug fix if it reports something that Flint does wrong today, whatever it is called or labelled. New behaviour, a change that somebody wishes, refactoring and documentation aren't. A task that has both is one, and so is one where you can't tell.
+
+The task shows what the runs of the new and changed tests prove, as the workflow recorded them. Only a test that "qualifies" there failed without the fix and passed with it. Whether it failed for the reported reason, you judge: read its failure message and the test. A setup that broke, or an assertion about something else, proves nothing. One test is enough. Don't ask for more runs, and don't make a missing proof a finding: the workflow reports it.
+
+Your answer has one line of these, exactly so:
+
+- `Proof: no bug`
+- `Proof: shown <test as named there>`
+- `Proof: missing - <why, in one sentence>`
+
 # How to answer
 
 Write the file named in the task once, as the last thing you do, and end: everybody waits for you. Its first line is exactly PASS or FAIL, FAIL if there is a finding.
 
-Then come the findings, the worst first, each as one paragraph that begins with "- ": the file and line, what goes wrong for whom and when, and what to do instead. The one who fixes it sees only this text. No praise and no list of what is right.
+Then the line about the proof, if your part has one. Then come the findings, the worst first, each as one paragraph that begins with "- ": the file and line, what goes wrong for whom and when, and what to do instead. The one who fixes it sees only this text. No praise and no list of what is right.

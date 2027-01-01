@@ -64,7 +64,7 @@ on:
         description: The id of the run of its checks, empty if the review found something
         value: ${{ jobs.publish.outputs.checks }}
       result:
-        description: success if review and checks passed, failure if a further round can help
+        description: success if review and checks passed, failure if a further round can help, unproven for a bug fix without proof
         value: ${{ jobs.publish.outputs.result }}
       state:
         description: fine, retry if a runner, a fetch or a service failed, or stop
@@ -197,7 +197,7 @@ jobs:
               sleep 10
               rm -rf "$before"
             done
-            for file in review.md summary.md cause.md history.md; do
+            for file in review.md summary.md cause.md history.md proof.jsonl bug; do
               if [ -f "${before}/${file}" ]; then cp "${before}/${file}" "${RUNNER_TEMP}/agent-task/"; fi
             done
           fi

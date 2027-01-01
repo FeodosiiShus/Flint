@@ -70,6 +70,9 @@ else
     echo "$status" > "${log}.status"
     awk -v code="$code" '/^ +PASS \[/ { print $NF, code }' "$log" >> "${AGENT_TASK_WORK}/suite-passed"
 fi
+# What proves a bug fix, see script/agent-proof. Also a repeated result, because a writer that shows its test
+# red goes back to code that it has tested.
+if [ -n "${AGENT_TASK_PROOF:-}" ]; then "$AGENT_TASK_PROOF" record "$log" "$code" || echo "The run wasn't recorded as proof." >&2; fi
 
 # Every error of the build, or every test that failed with its message.
 errors() {
