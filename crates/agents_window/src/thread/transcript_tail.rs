@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ComputedDiff, DiffLine, FileDiff, NoticeKind, ThreadEntry, ToolEntry, ToolFailure, ToolOutput,
-    ToolReadings, TurnStats,
+    AgentThread, ComputedDiff, DiffLine, FileDiff, NoticeKind, ThreadEntry, ToolEntry, ToolFailure,
+    ToolOutput, ToolReadings, TurnStats,
 };
 
 /// To be raised when a tail that is already stored no longer reads as what it was.
-pub(crate) const TAIL_FORMAT: i64 = 2;
+pub(crate) const TAIL_FORMAT: i64 = 3;
 
 const MAX_ENTRIES: usize = 60;
 const MAX_BYTES: usize = 128 * 1024;
@@ -30,7 +30,17 @@ const ENTRY_OVERHEAD_BYTES: usize = 64;
 const COMPRESSION_LEVEL: i32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct TranscriptTail(Vec<TailEntry>);
+pub(crate) struct TranscriptTail {
+    entries: Vec<TailEntry>,
+    /// The `User` entries that start a turn, by their place in `entries`.
+    /// A message that joined a running turn is not one, so a turn is known
+    /// by what was recorded when it was sent, not by how it ended.
+    turn_prompts: Vec<usize>,
+    /// Where the last turn stops, when the app went away while it ran, by
+    /// its place in `entries`: the synthetic "Stopped." notice appended
+    /// there. `None` when no turn stopped at the end of the entry list.
+    stopped_at: Option<usize>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum TailEntry {
@@ -134,31 +144,116 @@ impl From<StoredDiff> for TailDiff {
 
 impl TranscriptTail {
     pub(crate) fn of(entries: &[ThreadEntry]) -> Self {
+        Self::of_stopped(entries, None, &[])
+    }
+
+    /// The kept end of a conversation whose last turn stops here: the prompt
+    /// that started that turn (`prompt_at`, across any messages that joined
+    /// it) and everything it showed are kept whole, even past the usual
+    /// window, because the agent may replay none of it. `turn_prompts` are
+    /// the `User` entries that started a turn, recorded when each was sent:
+    /// a turn that ended without a `TurnEnd` (it failed, or the agent
+    /// reported no usage) still ends at the next of these, and a message
+    /// that joined a turn starts none.
+    pub(crate) fn of_stopped(
+        entries: &[ThreadEntry],
+        prompt_at: Option<usize>,
+        turn_prompts: &[usize],
+    ) -> Self {
         let mut tail = Vec::new();
+        let mut kept_at = Vec::new();
         let mut bytes_left = MAX_BYTES;
-        for entry in entries.iter().rev().filter_map(TailEntry::of) {
-            if tail.len() == MAX_ENTRIES {
-                break;
+        for (index, entry) in entries.iter().enumerate().rev() {
+            let Some(entry) = TailEntry::of(entry) else {
+                continue;
+            };
+            let forced = prompt_at.is_some_and(|prompt| index >= prompt);
+            if !forced {
+                if tail.len() == MAX_ENTRIES {
+                    break;
+                }
+                let size = entry.size();
+                if size > bytes_left {
+                    tail.extend(entry.cut(bytes_left));
+                    break;
+                }
+                bytes_left -= size;
             }
-            let size = entry.size();
-            if size > bytes_left {
-                tail.extend(entry.cut(bytes_left));
-                break;
-            }
-            bytes_left -= size;
+            kept_at.push(index);
             tail.push(entry);
         }
         tail.reverse();
-        Self(tail)
+        kept_at.reverse();
+        let mut prompts: Vec<usize> = turn_prompts
+            .iter()
+            .filter_map(|at| {
+                kept_at
+                    .iter()
+                    .position(|kept| kept == at)
+                    .filter(|kept| matches!(tail.get(*kept), Some(TailEntry::User { .. })))
+            })
+            .collect();
+        prompts.sort_unstable();
+        prompts.dedup();
+        let stopped_at = Self::mark_stopped(
+            &mut tail,
+            prompt_at.and_then(|prompt| kept_at.iter().position(|kept| kept == &prompt)),
+        );
+        Self {
+            entries: tail,
+            turn_prompts: prompts,
+            stopped_at,
+        }
+    }
+
+    /// What a decoded tail says about its turns: where each turn starts.
+    pub(crate) fn turn_prompts(&self) -> &[usize] {
+        &self.turn_prompts
+    }
+
+    /// Where the synthetic "Stopped." of a turn that ran when the app went
+    /// away stands, when there is one.
+    pub(crate) fn stopped_at(&self) -> Option<usize> {
+        self.stopped_at
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.entries.is_empty()
+    }
+
+    /// Marks the last turn as stopped: the app is going away while it ran, so
+    /// no agent will report its end, and the answer it already showed may be
+    /// one the agent leaves out when it replays the session. The scan stops
+    /// at the turn's own prompt (`prompt`), so a "Stopped." of an earlier
+    /// turn cannot stand in for this one's. Returns where the notice stands
+    /// when the turn had one already or one was appended.
+    fn mark_stopped(entries: &mut Vec<TailEntry>, prompt: Option<usize>) -> Option<usize> {
+        let prompt = prompt?;
+        let already =
+            entries
+                .iter()
+                .enumerate()
+                .skip(prompt)
+                .find_map(|(index, entry)| match entry {
+                    TailEntry::Notice { text, .. } if text.as_ref() == "Stopped." => Some(index),
+                    _ => None,
+                });
+        if let Some(at) = already {
+            return Some(at);
+        }
+        if entries.is_empty() {
+            return None;
+        }
+        entries.push(TailEntry::Notice {
+            text: "Stopped.".into(),
+            kind: NoticeKind::Info,
+        });
+        Some(entries.len() - 1)
     }
 
     /// What the user and the agent said, the earliest first.
     pub(crate) fn messages(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().filter_map(|entry| match entry {
+        self.entries.iter().filter_map(|entry| match entry {
             TailEntry::User { text } | TailEntry::Assistant { text } => Some(text.as_ref()),
             TailEntry::Thought { .. }
             | TailEntry::Tool(_)
@@ -169,7 +264,7 @@ impl TranscriptTail {
 
     /// What the user wrote, the earliest first.
     pub(crate) fn prompts(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().filter_map(|entry| match entry {
+        self.entries.iter().filter_map(|entry| match entry {
             TailEntry::User { text } => Some(text.as_ref()),
             TailEntry::Assistant { .. }
             | TailEntry::Thought { .. }
@@ -196,7 +291,7 @@ impl TranscriptTail {
         cx: &mut App,
     ) -> Vec<ThreadEntry> {
         let started = std::time::Instant::now();
-        self.0
+        self.entries
             .into_iter()
             .map(|entry| match entry {
                 TailEntry::User { text } => ThreadEntry::User { text },
@@ -402,6 +497,65 @@ fn end_of(text: &str, limit: usize) -> &str {
     }
 }
 
+impl AgentThread {
+    /// The end of the conversation to keep, unless it is not all there yet.
+    pub(crate) fn tail_to_store(&self) -> Option<TranscriptTail> {
+        let is_whole = self.loading.is_none() && self.stored_tail.is_none();
+        (is_whole && self.session_id.is_some() && self.has_conversation()).then(|| {
+            // A turn still running when the app goes away, and not one Flint
+            // runs for its own sake: no agent will report its end, so the
+            // kept end says it was stopped and keeps what it showed. The
+            // turn's own prompt is where its sent message landed, recorded
+            // in `sent_messages` when it was handed over: messages that
+            // joined it are later entries of the same list, whatever the
+            // agent has since taken out of `joining_messages`, so answers
+            // before them count too, and a steered message with the same
+            // words cannot be picked for the prompt. A turn that showed
+            // no answer yet has nothing to lose.
+            let running = self
+                .turn
+                .as_ref()
+                .filter(|turn| !turn.silent)
+                .and_then(|_| self.sent_messages.first()?.entry);
+            let prompt_at = running.filter(|prompt| {
+                self.entries.iter().skip(*prompt).any(|entry| {
+                    matches!(entry, ThreadEntry::Assistant { text, .. }
+                        if !text.trim().is_empty())
+                })
+            });
+            // Every turn in what is kept starts at the entry recorded
+            // when it was sent.
+            let mut turn_prompts = self.turn_prompt_entries.clone();
+            if let Some(first) = self.sent_messages.first().and_then(|sent| sent.entry)
+                && !turn_prompts.contains(&first)
+            {
+                turn_prompts.push(first);
+            }
+            // A restored or test-built transcript may not have recorded
+            // them: then a `User` at the start, or the first after a
+            // `TurnEnd`, starts a turn. A joining message never does,
+            // because it follows its turn's prompt without a `TurnEnd`.
+            let mut at_turn_start = true;
+            for (index, entry) in self.entries.iter().enumerate() {
+                match entry {
+                    ThreadEntry::User { .. } if at_turn_start => {
+                        if !turn_prompts.contains(&index) {
+                            turn_prompts.push(index);
+                        }
+                        at_turn_start = false;
+                    }
+                    ThreadEntry::User { .. } => {}
+                    ThreadEntry::TurnEnd(_) => at_turn_start = true,
+                    _ => {}
+                }
+            }
+            turn_prompts.sort_unstable();
+            turn_prompts.dedup();
+            TranscriptTail::of_stopped(&self.entries, prompt_at, &turn_prompts)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
@@ -529,7 +683,7 @@ mod tests {
         let entries = (0..500)
             .map(|index| user(format!("message {index}")))
             .collect::<Vec<_>>();
-        let TranscriptTail(tail) = TranscriptTail::of(&entries);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&entries);
         assert_eq!(tail.len(), MAX_ENTRIES);
         assert_eq!(
             tail.last(),
@@ -543,7 +697,7 @@ mod tests {
     fn long_texts_keep_their_end() {
         let long = "żółw\n".repeat(MAX_BYTES);
         let entries = [user("first"), user(long), user("last")];
-        let TranscriptTail(tail) = TranscriptTail::of(&entries);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&entries);
         assert_eq!(tail.len(), 2, "nothing fits before the long one");
         assert!(tail.iter().map(TailEntry::size).sum::<usize>() <= MAX_BYTES);
         assert!(
@@ -567,7 +721,7 @@ mod tests {
             diffs: vec![diff(&large), diff("small")],
             ..tool("read")
         });
-        let TranscriptTail(tail) = TranscriptTail::of(&[entry]);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&[entry]);
         let [TailEntry::Tool(tool)] = tail.as_slice() else {
             panic!("the tool is kept: {tail:?}");
         };

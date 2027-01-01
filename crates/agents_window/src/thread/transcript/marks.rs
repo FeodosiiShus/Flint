@@ -24,6 +24,10 @@ enum Kept {
         kind: NoticeKind,
     },
     TurnEnd(TurnStats),
+    /// An answer of a turn that stopped before the agent kept it: what it
+    /// showed is lost unless Flint keeps it. Every answer of such a turn is
+    /// carried, restored in the order it was shown.
+    PartialAnswer(ThreadEntry),
 }
 
 struct Mark {
@@ -36,14 +40,69 @@ struct Mark {
     /// order them differently, so the mark goes after both counts in the replayed turn.
     answers_before: usize,
     tools_before: usize,
+    /// The `User` entries inside this turn that a message joined it at, by
+    /// their place in the kept end. A partial answer before one belongs to
+    /// the part of the turn before it, a later one after.
+    joins: Vec<usize>,
+    /// How many of `joins` are before the mark in its kept turn.
+    joins_before: usize,
     kept: Kept,
     at_turn_start: bool,
+    /// Where the mark stands in the kept end.
+    position: usize,
 }
 
-fn shares(tail: &[ThreadEntry], start: usize, index: usize) -> (usize, usize) {
+fn turn_starts(tail: &[ThreadEntry], turn_prompts: &[usize]) -> Vec<usize> {
+    let mut starts: Vec<usize> = turn_prompts
+        .iter()
+        .copied()
+        .filter(|at| matches!(tail.get(*at), Some(ThreadEntry::User { .. })))
+        .collect();
+    if starts.is_empty() {
+        let mut at_start = true;
+        for (index, entry) in tail.iter().enumerate() {
+            match entry {
+                ThreadEntry::User { .. } if at_start => {
+                    starts.push(index);
+                    at_start = false;
+                }
+                ThreadEntry::User { .. } => {}
+                ThreadEntry::TurnEnd(_) => at_start = true,
+                _ => {}
+            }
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
+fn segment_end(tail: &[ThreadEntry], starts: &[usize], start: usize) -> usize {
+    starts
+        .iter()
+        .copied()
+        .filter(|at| *at > start)
+        .min()
+        .unwrap_or(tail.len())
+}
+
+fn joins_of(tail: &[ThreadEntry], starts: &[usize], start: usize, end: usize) -> Vec<usize> {
+    let is_start: std::collections::HashSet<usize> = starts.iter().copied().collect();
+    tail.iter()
+        .enumerate()
+        .skip(start + 1)
+        .take(end.saturating_sub(start + 1))
+        .filter(|(index, entry)| {
+            matches!(entry, ThreadEntry::User { .. }) && !is_start.contains(index)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn shares(tail: &[ThreadEntry], seg_start: usize, index: usize) -> (usize, usize) {
     let mut answers = 0;
     let mut tools = 0;
-    for entry in tail.iter().take(index).skip(start + 1) {
+    for entry in tail.iter().take(index).skip(seg_start + 1) {
         match entry {
             ThreadEntry::Assistant { .. } => answers += 1,
             ThreadEntry::Tool(_) => tools += 1,
@@ -57,21 +116,61 @@ fn shares(tail: &[ThreadEntry], start: usize, index: usize) -> (usize, usize) {
     (answers, tools)
 }
 
-fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
+fn marks(tail: &[ThreadEntry], turn_prompts: &[usize], stopped_at: Option<usize>) -> Vec<Mark> {
+    let starts = turn_starts(tail, turn_prompts);
     let mut marks = Vec::new();
-    let mut turn = None;
+    notice_marks(tail, &starts, stopped_at, &mut marks);
+    partial_marks(tail, &starts, stopped_at, &mut marks);
+    marks
+}
+
+fn prompt_at<'a>(tail: &'a [ThreadEntry], at: usize) -> &'a SharedString {
+    match tail.get(at) {
+        Some(ThreadEntry::User { text }) => text,
+        _ => unreachable!("a turn start is a user message"),
+    }
+}
+
+fn turn_of(starts: &[usize], index: usize) -> Option<usize> {
+    starts.iter().copied().filter(|at| *at <= index).max()
+}
+
+fn seg_start_of(tail: &[ThreadEntry], starts: &[usize], turn_start: usize, index: usize) -> usize {
+    joins_of(
+        tail,
+        starts,
+        turn_start,
+        segment_end(tail, starts, turn_start),
+    )
+    .iter()
+    .copied()
+    .filter(|join| *join < index)
+    .max()
+    .unwrap_or(turn_start)
+}
+
+fn notice_marks(
+    tail: &[ThreadEntry],
+    starts: &[usize],
+    _stopped_at: Option<usize>,
+    marks: &mut Vec<Mark>,
+) {
     for (index, entry) in tail.iter().enumerate() {
         match entry {
-            ThreadEntry::User { text } => turn = Some((index, text)),
             ThreadEntry::TurnEnd(stats) => {
-                if let Some((start, prompt)) = turn {
+                if let Some(start) = turn_of(starts, index) {
+                    let prompt = prompt_at(tail, start);
+                    let joins = joins_of(tail, starts, start, segment_end(tail, starts, start));
                     marks.push(Mark {
                         prompt: prompt.clone(),
                         later_alike: later_alike(tail, start, prompt),
                         answers_before: 0,
                         tools_before: 0,
+                        joins_before: joins.len(),
+                        joins,
                         kept: Kept::TurnEnd(stats.clone()),
                         at_turn_start: false,
+                        position: index,
                     });
                 }
             }
@@ -79,41 +178,153 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
                 if *kind != NoticeKind::Compacting && text.as_ref() != COMPACTING_NOTICE =>
             {
                 let known_mark = text == STOPPED || text.starts_with(QUESTION_PREFIX);
-                if let Some((start, prompt)) = turn {
-                    let (answers_before, tools_before) = shares(tail, start, index);
-                    marks.push(Mark {
-                        prompt: prompt.clone(),
-                        later_alike: later_alike(tail, start, prompt),
-                        answers_before,
-                        tools_before,
-                        kept: Kept::Notice {
-                            text: text.clone(),
-                            kind: *kind,
-                        },
-                        at_turn_start: false,
-                    });
+                if let Some(start) = turn_of(starts, index) {
+                    let prompt = prompt_at(tail, start);
+                    let joins = joins_of(tail, starts, start, segment_end(tail, starts, start));
+                    if text.as_ref() == STOPPED {
+                        marks.push(Mark {
+                            prompt: prompt.clone(),
+                            later_alike: later_alike(tail, start, prompt),
+                            answers_before: 0,
+                            tools_before: 0,
+                            joins_before: joins.len(),
+                            joins,
+                            kept: Kept::Notice {
+                                text: text.clone(),
+                                kind: *kind,
+                            },
+                            at_turn_start: false,
+                            position: index,
+                        });
+                    } else {
+                        let seg = seg_start_of(tail, starts, start, index);
+                        let (answers_before, tools_before) = shares(tail, seg, index);
+                        let joins_before = joins.iter().filter(|join| **join < index).count();
+                        marks.push(Mark {
+                            prompt: prompt.clone(),
+                            later_alike: later_alike(tail, start, prompt),
+                            answers_before,
+                            tools_before,
+                            joins_before,
+                            joins,
+                            kept: Kept::Notice {
+                                text: text.clone(),
+                                kind: *kind,
+                            },
+                            at_turn_start: false,
+                            position: index,
+                        });
+                    }
                 } else if !known_mark && let Some((start, prompt)) = next_user(tail, index + 1) {
+                    let joins = joins_of(tail, starts, start, segment_end(tail, starts, start));
                     marks.push(Mark {
                         prompt: prompt.clone(),
                         later_alike: later_alike(tail, start, prompt),
                         answers_before: 0,
                         tools_before: 0,
+                        joins_before: 0,
+                        joins,
                         kept: Kept::Notice {
                             text: text.clone(),
                             kind: *kind,
                         },
                         at_turn_start: true,
+                        position: index,
                     });
                 }
             }
-            ThreadEntry::Notice { .. }
-            | ThreadEntry::Assistant { .. }
-            | ThreadEntry::Thought { .. }
-            | ThreadEntry::Tool(_)
-            | ThreadEntry::Subagent(_) => {}
+            _ => {}
         }
     }
-    marks
+}
+
+fn stopped_turn_starts(
+    tail: &[ThreadEntry],
+    starts: &[usize],
+    stopped_at: Option<usize>,
+) -> Vec<usize> {
+    if stopped_at.is_some() {
+        // Every turn whose notice is the synthetic stop, plus — for a tail
+        // kept mid-run after an earlier user stop — the turn that stop
+        // belongs to is already covered by the legacy scan below when the
+        // synthetic one is the only recorded seam; take all stopped turns.
+        let mut found = Vec::new();
+        for (index, entry) in tail.iter().enumerate() {
+            if matches!(entry, ThreadEntry::Notice { text, .. } if text.as_ref() == STOPPED)
+                && let Some(start) = turn_of(starts, index)
+            {
+                found.push(start);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        return found;
+    }
+    // A tail kept before seams were recorded: a stopped turn is one whose
+    // notice comes with no TurnEnd after it before the next prompt.
+    let mut found = Vec::new();
+    for (index, entry) in tail.iter().enumerate() {
+        if matches!(entry, ThreadEntry::Notice { text, .. } if text.as_ref() == STOPPED)
+            && let Some(start) = turn_of(starts, index)
+        {
+            let end = segment_end(tail, starts, start);
+            let has_turn_end = tail
+                .iter()
+                .skip(index + 1)
+                .take(end.saturating_sub(index + 1))
+                .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)));
+            if !has_turn_end {
+                found.push(start);
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Answers of a stopped turn: each belongs to the segment it streamed in —
+/// before a joining message, or after it.
+fn partial_marks(
+    tail: &[ThreadEntry],
+    starts: &[usize],
+    stopped_at: Option<usize>,
+    marks: &mut Vec<Mark>,
+) {
+    for start in stopped_turn_starts(tail, starts, stopped_at) {
+        let prompt = prompt_at(tail, start).clone();
+        let end = segment_end(tail, starts, start);
+        let joins = joins_of(tail, starts, start, end);
+        for (answer_at, answer) in tail
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .take(end.saturating_sub(start + 1))
+        {
+            let ThreadEntry::Assistant { .. } = answer else {
+                continue;
+            };
+            let seg = joins
+                .iter()
+                .copied()
+                .filter(|join| *join < answer_at)
+                .max()
+                .unwrap_or(start);
+            let (answers_before, tools_before) = shares(tail, seg, answer_at);
+            let joins_before = joins.iter().filter(|join| **join < answer_at).count();
+            marks.push(Mark {
+                prompt: prompt.clone(),
+                later_alike: later_alike(tail, start, &prompt),
+                answers_before,
+                tools_before,
+                joins_before,
+                joins: joins.clone(),
+                kept: Kept::PartialAnswer(answer.clone()),
+                at_turn_start: false,
+                position: answer_at,
+            });
+        }
+    }
 }
 
 fn later_alike(tail: &[ThreadEntry], start: usize, prompt: &SharedString) -> usize {
@@ -171,9 +382,20 @@ fn next_user(tail: &[ThreadEntry], from: usize) -> Option<(usize, &SharedString)
 }
 
 impl Transcript {
-    /// Puts the marks of `tail` into the turns they belong to.
-    fn keep_marks(&mut self, tail: &[ThreadEntry]) {
-        for mark in &marks(tail) {
+    /// Puts the marks of `tail` into the turns they belong to. A partial
+    /// answer goes in before the notice that stopped its turn, so it comes
+    /// first even though the notice's mark is the later one.
+    fn keep_marks(
+        &mut self,
+        tail: &[ThreadEntry],
+        turn_prompts: &[usize],
+        stopped_at: Option<usize>,
+    ) {
+        // Stable, so answers come back in the order they were shown and
+        // always before the notice that stopped their turn.
+        let mut all = marks(tail, turn_prompts, stopped_at);
+        all.sort_by_key(|mark| mark.position);
+        for mark in &all {
             let already_there = match &mark.kept {
                 Kept::Notice { text, kind } => {
                     let is_known = text == STOPPED || text.starts_with(QUESTION_PREFIX);
@@ -183,7 +405,7 @@ impl Transcript {
                                 if kept == text && kept_kind == kind)
                         })
                 }
-                Kept::TurnEnd(_) => false,
+                Kept::TurnEnd(_) | Kept::PartialAnswer(_) => false,
             };
             if already_there {
                 continue;
@@ -195,7 +417,15 @@ impl Transcript {
                         kind: *kind,
                     },
                     Kept::TurnEnd(stats) => ThreadEntry::TurnEnd(stats.clone()),
+                    Kept::PartialAnswer(entry) => entry.clone(),
                 };
+                // A kept answer that extends a replayed chunk takes its
+                // place; the chunk is not shown as well.
+                if matches!(entry, ThreadEntry::Assistant { .. })
+                    && matches!(self.entries.get(index), Some(ThreadEntry::Assistant { .. }))
+                {
+                    self.remove(index);
+                }
                 self.insert(index, entry);
             }
         }
@@ -214,30 +444,123 @@ impl Transcript {
         if mark.at_turn_start {
             return Some(start);
         }
-        let turn = self
+        // The replayed turn: every entry after the prompt, joining
+        // messages included, up to the next turn's prompt. Which `User`s
+        // start a turn in the replay is unknown, so the segment a mark
+        // belongs to is found by counting joins: the first `joins_before`
+        // `User`s after the prompt are joins, the next starts a new turn.
+        let entry_count = self.entries.len();
+        let mut join_positions: Vec<usize> = Vec::new();
+        let remaining_joins = mark.joins.len();
+        let mut seen_users = 0usize;
+        for index in (start + 1)..entry_count {
+            if matches!(self.entries.get(index), Some(ThreadEntry::User { .. })) {
+                seen_users += 1;
+                if seen_users <= remaining_joins {
+                    join_positions.push(index);
+                    continue;
+                }
+                break;
+            }
+        }
+        let _ = remaining_joins;
+        let turn_end = join_positions
+            .last()
+            .copied()
+            .and_then(|last_join| {
+                let mut at = last_join + 1;
+                while at < entry_count {
+                    if matches!(self.entries.get(at), Some(ThreadEntry::User { .. })) {
+                        return Some(at);
+                    }
+                    at += 1;
+                }
+                None
+            })
+            .unwrap_or(entry_count);
+        // With no recorded joins, the replayed turn ends at the next User;
+        // with them, it runs to the User after the last join.
+        let turn_end = if mark.joins.is_empty() {
+            (start + 1..entry_count)
+                .find(|index| matches!(self.entries.get(*index), Some(ThreadEntry::User { .. })))
+                .unwrap_or(entry_count)
+        } else {
+            turn_end
+        };
+        let seg_start = if mark.joins_before == 0 {
+            start
+        } else {
+            join_positions
+                .get(mark.joins_before - 1)
+                .copied()
+                .unwrap_or(start)
+        };
+        let seg_end = join_positions
+            .get(mark.joins_before)
+            .copied()
+            .unwrap_or(turn_end);
+        let segment: Vec<&ThreadEntry> = self
+            .iter()
+            .skip(seg_start + 1)
+            .take(seg_end.saturating_sub(seg_start + 1))
+            .collect();
+        let turn: Vec<&ThreadEntry> = self
             .iter()
             .skip(start + 1)
-            .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
-            .collect::<Vec<_>>();
-        let end = start + 1 + turn.len();
+            .take(turn_end.saturating_sub(start + 1))
+            .collect();
+        let at = |offset: usize| seg_start + 1 + offset;
         match &mark.kept {
             Kept::TurnEnd(_) => {
                 let has_one = turn
                     .iter()
                     .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)));
-                (!has_one).then_some(end)
+                (!has_one).then_some(turn_end)
             }
             Kept::Notice { text, .. } if text == STOPPED => {
                 // Claude Code's replay says it itself.
                 let is_said = turn.iter().any(
                     |entry| matches!(entry, ThreadEntry::Notice { text, .. } if text == STOPPED),
                 );
-                (!is_said).then_some(end)
+                (!is_said).then_some(turn_end)
             }
             Kept::Notice { .. } => {
-                let before = place_offset(&turn, mark.answers_before, mark.tools_before);
-                Some(before.map_or(end, |offset| start + 1 + offset))
+                let before = place_offset(&segment, mark.answers_before, mark.tools_before);
+                Some(before.map_or(seg_end, at))
             }
+            Kept::PartialAnswer(ThreadEntry::Assistant {
+                text: kept_text, ..
+            }) if !kept_text.is_empty() => {
+                // Checked against this answer's segment alone: the agent
+                // replaying it after a joining message must not be
+                // duplicated by a kept copy put before that message, and
+                // an answer after a join must not hide a pre-join one.
+                let is_replayed = segment.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        ThreadEntry::Assistant { text, .. }
+                            if !text.is_empty()
+                                && (text.as_str() == kept_text.as_str()
+                                    || text.starts_with(kept_text.as_str()))
+                    )
+                });
+                if is_replayed {
+                    None
+                } else {
+                    // Replace a replayed chunk the kept answer extends.
+                    let replaced = segment.iter().position(|entry| {
+                        matches!(
+                            entry,
+                            ThreadEntry::Assistant { text, .. }
+                                if !text.is_empty()
+                                    && text.as_str() != kept_text.as_str()
+                                    && kept_text.starts_with(text.as_str())
+                        )
+                    });
+                    Some(replaced.map_or(seg_end, at))
+                }
+            }
+            Kept::PartialAnswer(_) => None,
         }
     }
 
@@ -379,7 +702,9 @@ impl AgentThread {
         if self.has_conversation() {
             self.keep_refusals_of(&tail);
             self.apply_kept_refusals();
-            self.entries.keep_marks(&tail);
+            let prompts = self.stored_turn_prompts.clone();
+            let stopped = self.stored_stopped_at;
+            self.entries.keep_marks(&tail, &prompts, stopped);
         } else {
             let replayed = self.entries.take();
             self.entries.extend(tail.iter().cloned().chain(replayed));
@@ -396,6 +721,8 @@ impl AgentThread {
             // answers is only certain once the load has ended.
             self.keep_refusals_of(&tail);
             self.kept_marks = tail.iter().cloned().collect();
+            self.kept_turn_prompts = std::mem::take(&mut self.stored_turn_prompts);
+            self.kept_stopped_at = self.stored_stopped_at.take();
             self.entries.tell_again();
         }
     }
@@ -404,7 +731,9 @@ impl AgentThread {
     /// finished replay.
     pub(in crate::thread) fn place_kept_marks(&mut self) {
         let tail = std::mem::take(&mut self.kept_marks);
-        self.entries.keep_marks(&tail);
+        let prompts = std::mem::take(&mut self.kept_turn_prompts);
+        let stopped = self.kept_stopped_at.take();
+        self.entries.keep_marks(&tail, &prompts, stopped);
     }
 
     fn keep_refusals_of(&mut self, tail: &[ThreadEntry]) {
@@ -463,6 +792,10 @@ impl AgentThread {
     pub(in crate::thread) fn forget_kept_tail(&mut self) {
         self.kept_refusals.clear();
         self.kept_marks.clear();
+        self.kept_turn_prompts.clear();
+        self.kept_stopped_at = None;
+        self.stored_turn_prompts.clear();
+        self.stored_stopped_at = None;
     }
 
     /// Drops what the kept end knows when a new kept end is shown or the

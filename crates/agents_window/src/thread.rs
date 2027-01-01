@@ -1575,7 +1575,12 @@ pub(in crate::thread) struct TranscriptState {
     /// fails.
     kept_refusals: Vec<(SharedString, ToolFailure)>,
     kept_marks: Vec<ThreadEntry>,
+    kept_turn_prompts: Vec<usize>,
+    kept_stopped_at: Option<usize>,
     stored_tail: Option<Rc<[ThreadEntry]>>,
+    stored_turn_prompts: Vec<usize>,
+    stored_stopped_at: Option<usize>,
+    turn_prompt_entries: Vec<usize>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1652,6 +1657,10 @@ pub struct AgentThread {
     /// numbers until the load ends.
     kept_refusals: Vec<(SharedString, ToolFailure)>,
     kept_marks: Vec<ThreadEntry>,
+    kept_turn_prompts: Vec<usize>,
+    kept_stopped_at: Option<usize>,
+    stored_turn_prompts: Vec<usize>,
+    stored_stopped_at: Option<usize>,
     /// The model the stored session ran, to show until the agent tells its options.
     stored_model: Option<ThreadOption>,
     waking_options: Option<Vec<ThreadOption>>,
@@ -1736,6 +1745,11 @@ pub struct AgentThread {
     /// agent went away.
     cut_off_at: Option<usize>,
     joining_messages: Vec<JoiningMessage>,
+    /// Every `User` entry that started a turn, in order, kept across
+    /// turns: `sent_messages` forgets them at a turn's end, and the
+    /// kept end at the app going away is the only place left that
+    /// knows where a turn that left no `TurnEnd` began.
+    turn_prompt_entries: Vec<usize>,
     next_joining_message: usize,
     send_now_joining: bool,
     /// The message omp got while it answered without it, see [`Self::start_answer`].
@@ -1924,6 +1938,10 @@ impl AgentThread {
             entries: Transcript::default(),
             stored_tail: None,
             kept_refusals: Vec::new(),
+            kept_turn_prompts: Vec::new(),
+            kept_stopped_at: None,
+            stored_turn_prompts: Vec::new(),
+            stored_stopped_at: None,
             kept_marks: Vec::new(),
             stored_model: None,
             waking_options: None,
@@ -1989,6 +2007,7 @@ impl AgentThread {
             left_messages: Vec::new(),
             cut_off_at: None,
             joining_messages: Vec::new(),
+            turn_prompt_entries: Vec::new(),
             next_joining_message: 0,
             send_now_joining: false,
             unread_message: None,
@@ -2452,6 +2471,16 @@ impl AgentThread {
         for joining in &mut self.joining_messages {
             joining.entry = shifted(joining.entry);
         }
+        self.turn_prompt_entries.retain_mut(|entry| {
+            if *entry == index {
+                false
+            } else {
+                if *entry > index {
+                    *entry -= 1;
+                }
+                true
+            }
+        });
         self.sent_messages.retain(|sent| sent.entry != Some(index));
         for sent in &mut self.sent_messages {
             sent.entry = sent.entry.map(shifted);
@@ -2509,6 +2538,11 @@ impl AgentThread {
         self.turn = Some(turn);
         self.turn_credits = None;
         self.note_sent_message(&message.text);
+        if let Some(entry) = self.sent_messages.last().and_then(|sent| sent.entry)
+            && !self.turn_prompt_entries.contains(&entry)
+        {
+            self.turn_prompt_entries.push(entry);
+        }
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
         let effort_request = self.raise_effort_for(&message.text);
@@ -3482,6 +3516,8 @@ impl AgentThread {
         // What an earlier kept end knew must not reach this conversation.
         self.forget_kept_tail_for_new_session();
         if !tail.is_empty() {
+            self.stored_turn_prompts = tail.turn_prompts().to_vec();
+            self.stored_stopped_at = tail.stopped_at();
             let entries = tail.into_entries(self.language_registry.clone(), cx);
             self.stored_tail = Some(entries.into());
         }
@@ -3526,13 +3562,6 @@ impl AgentThread {
                 .collect(),
             None => self.entries.rows_with_subagents(),
         }
-    }
-
-    /// The end of the conversation to keep, unless it is not all there yet.
-    pub(crate) fn tail_to_store(&self) -> Option<TranscriptTail> {
-        let is_whole = self.loading.is_none() && self.stored_tail.is_none();
-        (is_whole && self.session_id.is_some() && self.has_conversation())
-            .then(|| TranscriptTail::of(&self.entries))
     }
 
     /// Notes that the tool a permission is asked for shows something else.
