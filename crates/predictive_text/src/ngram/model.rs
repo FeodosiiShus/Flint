@@ -20,7 +20,8 @@
 )]
 
 use super::{
-    hygiene::{for_each_neighbour, for_each_slip},
+    hygiene::{Edits, for_each_neighbour, for_each_slip},
+    session::Session,
     structures::{FastMap, Fenwick, Followers, IdTable, MaxTree},
     text::{BOS, Slot, case_tail_into, context_before, lowercase_into},
     vocab::Vocab,
@@ -125,72 +126,6 @@ pub const NONE: u32 = u32::MAX;
 const HYGIENE_MIN_CHARS: usize = 5;
 /// Overflow size that triggers folding new words into the sorted base.
 const COMPACT_AT: usize = 4096;
-
-/// Recent-prompt word counts (a topic cache).
-#[derive(Clone, Default)]
-pub struct Session {
-    /// Word ids of each recent prompt, oldest first.
-    pub prompts: std::collections::VecDeque<Vec<u32>>,
-    counts: FastMap<u32, u32>,
-    /// `(id, count)` sorted by word.
-    sorted: Vec<(u32, u32)>,
-}
-
-impl Session {
-    fn push(&mut self, words: Vec<u32>, capacity: usize, vocab: &Vocab) {
-        if capacity == 0 {
-            return;
-        }
-        for &id in &words {
-            *self.counts.entry(id).or_default() += 1;
-        }
-        self.prompts.push_back(words);
-        while self.prompts.len() > capacity {
-            if let Some(old) = self.prompts.pop_front() {
-                for id in old {
-                    if let Some(count) = self.counts.get_mut(&id) {
-                        *count -= 1;
-                        if *count == 0 {
-                            self.counts.remove(&id);
-                        }
-                    }
-                }
-            }
-        }
-        self.resort(vocab);
-    }
-
-    fn resort(&mut self, vocab: &Vocab) {
-        self.sorted.clear();
-        self.sorted
-            .extend(self.counts.iter().map(|(&id, &count)| (id, count)));
-        self.sorted
-            .sort_unstable_by(|a, b| vocab.word(a.0).cmp(vocab.word(b.0)));
-    }
-
-    /// `(id, count)` of the session words starting with `prefix`.
-    pub fn range<'a>(&'a self, prefix: &str, vocab: &Vocab) -> &'a [(u32, u32)] {
-        let lo = self
-            .sorted
-            .partition_point(|&(id, _)| vocab.word(id) < prefix);
-        let len = self.sorted[lo..].partition_point(|&(id, _)| vocab.word(id).starts_with(prefix));
-        &self.sorted[lo..lo + len]
-    }
-
-    pub(super) fn remap(&mut self, remap: &[u32], vocab: &Vocab) {
-        for prompt in &mut self.prompts {
-            for id in prompt.iter_mut() {
-                *id = remap[*id as usize];
-            }
-        }
-        self.counts = self
-            .counts
-            .iter()
-            .map(|(&id, &count)| (remap[id as usize], count))
-            .collect();
-        self.resort(vocab);
-    }
-}
 
 /// The learned model plus its static web prior.
 pub struct Model {
@@ -561,7 +496,7 @@ impl Model {
         word.clear();
         word.push_str(self.vocab.word(id));
         let vocab = &self.vocab;
-        for_each_slip(word, chars, buf, |candidate| {
+        for_each_slip(Edits { word, chars, buf }, |candidate| {
             if let Some(other) = vocab.find(candidate)
                 && !out.contains(&other)
             {
@@ -648,67 +583,183 @@ impl Model {
     /// word typed `canon_ratio`× as often (and trusted or typed ≥ 10×), or,
     /// while the spelling is still rare, a trusted web word.
     fn canonical(&mut self, id: u32) -> u32 {
-        if !self.params.canonicalize
-            || self.trusted(id)
-            || self.vocab.word(id).chars().count() < HYGIENE_MIN_CHARS
-        {
+        if !folds(self, id) {
             return id;
         }
-        let raw = self.raw[id as usize] + 1;
-        let allow_web = self.raw[id as usize] < self.params.canon_max_count;
+        let typed = match self.raw.get(id as usize) {
+            Some(&count) => count,
+            None => 0,
+        };
+        let max_count = self.params.canon_max_count;
         let ratio = self.params.canon_ratio;
-        // A spelling the web knows is real more often than not (`refactor` is one
-        // letter from `reactor`), so only an unmistakable slip folds into a word
-        // the user never typed.
-        let mut slips = Vec::new();
-        let known_to_web = self.web_id[id as usize] != NONE;
-        if known_to_web {
-            self.collect_slips(id, &mut slips);
+        let mut fold = FoldCandidate {
+            model: self,
+            id,
+            raw: typed + 1,
+            allow_web: typed < max_count,
+            ratio,
+            slips: Vec::new(),
+            best: id,
+            best_score: 0.0,
+        };
+        fold.prepare_slips();
+        fold.choose();
+        fold.best
+    }
+}
+
+/// Whether `id` may fold into a real spelling at all.
+fn folds(model: &Model, id: u32) -> bool {
+    model.params.canonicalize
+        && !model.trusted(id)
+        && model.vocab.word(id).chars().count() >= HYGIENE_MIN_CHARS
+}
+
+/// One spelling-fold decision: `id` against its neighbours.
+struct FoldCandidate<'a> {
+    model: &'a mut Model,
+    id: u32,
+    raw: u32,
+    allow_web: bool,
+    ratio: u32,
+    slips: Vec<u32>,
+    best: u32,
+    best_score: f64,
+}
+
+impl FoldCandidate<'_> {
+    /// A spelling the web knows is real more often than not (`refactor` is one
+    /// letter from `reactor`), so only an unmistakable slip folds into a word
+    /// the user never typed.
+    fn prepare_slips(&mut self) {
+        if self.known_to_web() {
+            self.model.collect_slips(self.id, &mut self.slips);
         }
-        let LearnScratch {
-            chars, buf, word, ..
-        } = &mut self.scratch;
-        word.clear();
-        word.push_str(self.vocab.word(id));
-        let mut best = id;
-        let mut best_score = 0.0f64;
-        let (vocab, raws, web_id, flags, web) =
-            (&self.vocab, &self.raw, &self.web_id, &self.flags, self.web);
-        for_each_neighbour(word, chars, buf, |candidate| {
-            let Some(other) = vocab.find(candidate) else {
-                return;
-            };
-            let other_raw = raws[other as usize];
-            let trusted = flags[other as usize] & TRUSTED != 0;
-            let wid = web_id[other as usize];
-            let web_count = if wid == NONE {
-                0.0
-            } else {
-                f64::from(web.count[wid as usize])
-            };
-            let score = if other_raw > 0 {
-                if other_raw < ratio * raw || (!trusted && other_raw < 10) {
-                    return;
-                }
-                f64::from(other_raw) * 1e12 + web_count
-            } else {
-                let profane = flags[other as usize] & PROFANE != 0;
-                if !allow_web || wid == NONE || !trusted || profane {
-                    return;
-                }
-                if known_to_web && !slips.contains(&other) {
-                    return;
-                }
-                web_count
-            };
-            if score > best_score {
-                best_score = score;
-                best = other;
-            }
-        });
-        best
     }
 
+    /// Whether the web knows `id`.
+    fn known_to_web(&self) -> bool {
+        self.model
+            .web_id
+            .get(self.id as usize)
+            .copied()
+            .is_some_and(|wid| wid != NONE)
+    }
+
+    /// Walk every neighbour and keep the best-scoring fold.
+    fn choose(&mut self) {
+        let word = self.model.vocab.word(self.id).to_owned();
+        let mut chars = std::mem::take(&mut self.model.scratch.chars);
+        let mut buf = std::mem::take(&mut self.model.scratch.buf);
+        for_each_neighbour(
+            Edits {
+                word: &word,
+                chars: &mut chars,
+                buf: &mut buf,
+            },
+            |candidate| {
+                self.consider(candidate);
+            },
+        );
+        self.model.scratch.chars = chars;
+        self.model.scratch.buf = buf;
+    }
+
+    /// Score one candidate neighbour.
+    fn consider(&mut self, candidate: &str) {
+        let Some(other) = self.model.vocab.find(candidate) else {
+            return;
+        };
+        let Some(&other_raw) = self.model.raw.get(other as usize) else {
+            return;
+        };
+        let trusted = self.trusted(other);
+        let wid = self
+            .model
+            .web_id
+            .get(other as usize)
+            .copied()
+            .unwrap_or(NONE);
+        let web_count = self.web_count(wid);
+        let score = Score {
+            other,
+            other_raw,
+            trusted,
+            wid,
+            web_count,
+        };
+        if let Some(score) = self.score(score)
+            && score > self.best_score
+        {
+            self.best_score = score;
+            self.best = other;
+        }
+    }
+
+    /// Whether `other` carries the trusted flag.
+    fn trusted(&self, other: u32) -> bool {
+        self.model
+            .flags
+            .get(other as usize)
+            .is_some_and(|&flag| flag & TRUSTED != 0)
+    }
+
+    /// Web count of `wid` (0 outside the web vocabulary).
+    fn web_count(&self, wid: u32) -> f64 {
+        match wid {
+            NONE => 0.0,
+            _ => self
+                .model
+                .web
+                .count
+                .get(wid as usize)
+                .map_or(0.0, |&count| f64::from(count)),
+        }
+    }
+
+    /// Score of folding into `score.other`, or `None` when it does not qualify.
+    fn score(&self, score: Score) -> Option<f64> {
+        if score.other_raw > 0 {
+            return self.typed_score(&score);
+        }
+        self.web_score(&score)
+    }
+
+    /// Score for a neighbour the user also types.
+    fn typed_score(&self, score: &Score) -> Option<f64> {
+        if score.other_raw < self.ratio * self.raw || (!score.trusted && score.other_raw < 10) {
+            return None;
+        }
+        Some(f64::from(score.other_raw) * 1e12 + score.web_count)
+    }
+
+    /// Score for a neighbour the user never typed (a trusted web word).
+    fn web_score(&self, score: &Score) -> Option<f64> {
+        let profane = self
+            .model
+            .flags
+            .get(score.other as usize)
+            .is_some_and(|&flag| flag & PROFANE != 0);
+        if !self.allow_web || score.wid == NONE || !score.trusted || profane {
+            return None;
+        }
+        if self.known_to_web() && !self.slips.contains(&score.other) {
+            return None;
+        }
+        Some(score.web_count)
+    }
+}
+
+/// One neighbour's fold score inputs.
+struct Score {
+    other: u32,
+    other_raw: u32,
+    trusted: bool,
+    wid: u32,
+    web_count: f64,
+}
+
+impl Model {
     /// Learn one submitted prompt. `safe` is `prompt` with everything that
     /// must not be stored blanked out, byte for byte (see `secrets::redact`).
     pub fn learn(&mut self, prompt: &str, safe: &str) {

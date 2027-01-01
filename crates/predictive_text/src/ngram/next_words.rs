@@ -1,58 +1,112 @@
 //! The words likely to follow, from the user's own counts only.
 
-use super::model::Model;
+use super::{model::Model, structures::Followers};
 
 /// A follower has to be seen this often before it is predicted.
 const MIN_SEEN: f32 = 2.0;
 /// Longest chain of predicted words.
 const MAX_WORDS: usize = 4;
 
+/// Where a chain of next words starts.
+pub struct Start<'a> {
+    /// The model holding the learned counts.
+    pub model: &'a Model,
+    /// The word before `v`, when known.
+    pub u: Option<u32>,
+    /// The word right before the cursor.
+    pub v: u32,
+    /// Minimum trigram share for a follower to be suggested.
+    pub threshold: f32,
+}
+
 /// The chain of words following `v` (itself after `u`), each with at least
 /// `threshold` probability after the two words before it.
-pub fn phrase(model: &Model, mut u: Option<u32>, mut v: u32, threshold: f32) -> Vec<String> {
+pub fn phrase(start: Start<'_>) -> Vec<String> {
+    let model = start.model;
+    let mut chain = Chain {
+        model: start.model,
+        u: start.u,
+        v: start.v,
+        threshold: start.threshold,
+    };
     let mut words = Vec::new();
     while words.len() < MAX_WORDS {
-        let Some(next) = follower(model, u, v, threshold) else {
+        let Some(next) = chain.next() else {
             break;
         };
         words.push(surface(model, next));
-        u = Some(v);
-        v = next;
+        chain.advance(next);
     }
     words
 }
 
-/// The likeliest follower: by trigram when the two words before are known,
-/// else by bigram.
-fn follower(model: &Model, u: Option<u32>, v: u32, threshold: f32) -> Option<u32> {
-    let followers = model.followers_of(v)?;
-    let usable = |id: u32| id != v && model.eligible(id);
-    let pair = u.and_then(|u| model.pairs.get(u64::from(u) << 32 | u64::from(v)));
-    if let Some(pair) = pair {
-        let total = model.pair_total[pair as usize];
-        let best = followers
-            .ids
-            .iter()
-            .filter_map(|&id| {
-                let count = model.tri.get(u64::from(pair) << 32 | u64::from(id))?;
-                usable(id).then_some((id, count))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((id, count)) = best
-            && count >= MIN_SEEN
-            && count >= threshold * total
-        {
-            return Some(id);
-        }
+/// State of one prediction chain: the model and the last two words.
+struct Chain<'a> {
+    model: &'a Model,
+    u: Option<u32>,
+    v: u32,
+    threshold: f32,
+}
+
+impl Chain<'_> {
+    /// Move the chain on by one word.
+    fn advance(&mut self, next: u32) {
+        self.u = Some(self.v);
+        self.v = next;
     }
-    let (id, count) = followers
+
+    /// The likeliest follower: by trigram when the two words before are known,
+    /// else by bigram.
+    fn next(&self) -> Option<u32> {
+        let followers = self.model.followers_of(self.v)?;
+        self.by_trigram(followers)
+            .or_else(|| self.by_bigram(followers))
+    }
+
+    /// Best trigram follower after `u, v`, when it clears the threshold.
+    fn by_trigram(&self, followers: &Followers) -> Option<u32> {
+        let pair = self.pair()?;
+        let &total = self.model.pair_total.get(pair as usize)?;
+        let (id, count) = best_trigram(self, pair, followers)?;
+        (count >= MIN_SEEN && count >= self.threshold * total).then_some(id)
+    }
+
+    /// Best bigram follower, when it clears the threshold.
+    fn by_bigram(&self, followers: &Followers) -> Option<u32> {
+        let (id, count) = best_bigram(self, followers)?;
+        let seen = count >= MIN_SEEN;
+        let likely = f64::from(count) >= f64::from(self.threshold) * followers.total;
+        (seen && likely).then_some(id)
+    }
+
+    /// Trigram pair index for `u, v`.
+    fn pair(&self) -> Option<u32> {
+        let u = self.u?;
+        self.model.pairs.get(u64::from(u) << 32 | u64::from(self.v))
+    }
+}
+
+/// Most frequent usable trigram follower of the chain's pair.
+fn best_trigram(chain: &Chain<'_>, pair: u32, followers: &Followers) -> Option<(u32, f32)> {
+    followers
+        .ids
+        .iter()
+        .filter_map(|&id| {
+            let count = chain.model.tri.get(u64::from(pair) << 32 | u64::from(id))?;
+            (id != chain.v && chain.model.eligible(id)).then_some((id, count))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Most frequent usable bigram follower of the chain's last word.
+fn best_bigram(chain: &Chain<'_>, followers: &Followers) -> Option<(u32, f32)> {
+    followers
         .ids
         .iter()
         .copied()
         .zip(followers.counts.iter().copied())
-        .filter(|&(id, _)| usable(id))
-        .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    (count >= MIN_SEEN && f64::from(count) >= f64::from(threshold) * followers.total).then_some(id)
+        .filter(|&(id, _)| id != chain.v && chain.model.eligible(id))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// How the user writes the word in the middle of a sentence.
@@ -65,8 +119,8 @@ fn surface(model: &Model, id: u32) -> String {
         return form;
     }
     let mut chars = form.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => form,
+    }
 }
