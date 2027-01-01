@@ -494,10 +494,30 @@ async fn open_folder(
     if let Some(scan) = scan {
         scan.await;
     }
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
+    await_git_scans(project, cx).await;
     Ok(())
+}
+
+/// Waits until every repository of `project` has finished the work queued
+/// when its folder was opened, so the panel built afterwards sees the
+/// folder's repository and its status. The same waiting the test-only
+/// `Project::git_scans_complete` does, spelled with the production parts:
+/// each repository's `barrier` answers once the jobs ahead of it are done.
+async fn await_git_scans(project: &Entity<Project>, cx: &mut AsyncWindowContext) {
+    let repositories = project.read_with(cx, |project, cx| {
+        project
+            .repositories(cx)
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    let barriers = repositories
+        .into_iter()
+        .map(|repository| repository.update(cx, |repository, _| repository.barrier()))
+        .collect::<Vec<_>>();
+    for barrier in barriers {
+        barrier.await.log_err();
+    }
 }
 
 async fn load_panel(

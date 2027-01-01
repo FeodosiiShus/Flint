@@ -96,6 +96,96 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
+/// The Git panel behind the commit window, once it has been built.
+fn panel(cx: &mut VisualTestContext) -> Option<Entity<GitPanel>> {
+    cx.update(|window, cx| {
+        let binding = window.root::<super::CommitWindowView>()?;
+        binding.as_ref().map(|view| {
+            let state = &view.read(cx).state;
+            state.built().map(|built| built.panel.clone())
+        })
+    })
+    .flatten()
+}
+
+/// Whether the panel has something to commit: staged or tracked changes,
+/// a pending amend, or a merge waiting to be concluded. Mirrors the check
+/// behind the commit button's enabled state.
+fn has_something_to_commit(panel: &GitPanel, cx: &gpui::App) -> bool {
+    let has_merge = panel
+        .active_repository
+        .as_ref()
+        .is_some_and(|repository| repository.read(cx).merge.message.is_some());
+    panel.changes.has_staged_changes()
+        || panel.changes.has_tracked_changes()
+        || panel.commit_toggles.amend_pending()
+        || has_merge
+}
+
+/// Whether the panel is ready to commit `message`: a repository is active,
+/// its message buffer has loaded and holds the typed message, there is
+/// something to commit, and no commit is already running. The commit
+/// button is rendered while these still fail (the repository scan and the
+/// message buffer load behind it), and a click then starts nothing, so
+/// waiting for the button to exist alone races that scan under load.
+fn commit_can_run(cx: &mut VisualTestContext, message: &str) -> bool {
+    let Some(panel) = panel(cx) else {
+        return false;
+    };
+    panel.read_with(cx, |panel, cx| {
+        let has_repository = panel.active_repository.is_some();
+        has_repository
+            && !panel.commit_message.is_loading(has_repository)
+            && !panel.pending.commit_running()
+            && !panel.changes.has_unstaged_conflicts()
+            && has_something_to_commit(panel, cx)
+            && !panel.project.read(cx).is_read_only(cx)
+            && panel.commit_message.buffer().read(cx).text() == message
+    })
+}
+
+/// Whether a click on the commit button started the work it asks for: a
+/// commit (and push) is running, it failed and showed its error, it
+/// finished and cleared the message, or the window already closed.
+fn commit_started(cx: &mut VisualTestContext, message: &str) -> bool {
+    if cx.debug_bounds("commit-modal-error-banner").is_some() {
+        return true;
+    }
+    let Some(panel) = panel(cx) else {
+        return true;
+    };
+    panel.read_with(cx, |panel, cx| {
+        panel.pending.commit_running()
+            || panel.pending.commit_and_push_running()
+            || panel.pending.remote_operation().is_some()
+            || panel.commit_message.buffer().read(cx).text() != message
+    })
+}
+
+/// Clicks `selector` once the panel can commit `message`, and keeps
+/// clicking until the click actually starts the commit — a click that
+/// lands while the button is still disabled is lost, and nothing after it
+/// (the close included) would ever happen.
+async fn click_when_commit_runs(cx: &mut VisualTestContext, message: &str, selector: &'static str) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if cx.debug_bounds(selector).is_some() && commit_can_run(cx, message) {
+            click(cx, selector);
+            if commit_started(cx, message) {
+                return;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {selector} to start a commit"
+        );
+        cx.executor().timer(TICK).await;
+    }
+}
+
 fn current_branch(root: &Path) -> String {
     git(root, &["branch", "--show-current"])
 }
@@ -165,8 +255,7 @@ async fn the_standalone_commit_window_commits_in_the_linked_worktree(cx: &mut Te
     .await;
 
     type_message(&mut commit_cx, "Worktree commit").await;
-    click(&mut commit_cx, COMMIT_BUTTON);
-    commit_cx.run_until_parked();
+    click_when_commit_runs(&mut commit_cx, "Worktree commit", COMMIT_BUTTON).await;
 
     // The receiver is a oneshot: capture what it resolves with so a dropped
     // sender (closed without sending) cannot pass for a proper answer.
@@ -264,8 +353,7 @@ async fn a_failing_hook_keeps_the_message_and_shows_its_output(cx: &mut TestAppC
     .await;
 
     type_message(&mut commit_cx, "Refused by the hook").await;
-    click(&mut commit_cx, COMMIT_BUTTON);
-    commit_cx.run_until_parked();
+    click_when_commit_runs(&mut commit_cx, "Refused by the hook", COMMIT_BUTTON).await;
     wait_for(&mut commit_cx, "the hook to fail", |cx| {
         cx.update(|window, _| window.refresh());
         cx.debug_bounds(COMMIT_BUTTON).is_some()
@@ -410,8 +498,7 @@ async fn commit_and_push_in_the_standalone_window_pushes_before_closing(cx: &mut
     })
     .await;
     type_message(&mut commit_cx, "Pushed commit").await;
-    click(&mut commit_cx, COMMIT_AND_PUSH_BUTTON);
-    commit_cx.run_until_parked();
+    click_when_commit_runs(&mut commit_cx, "Pushed commit", COMMIT_AND_PUSH_BUTTON).await;
 
     let answered = std::rc::Rc::new(std::cell::RefCell::new(
         None::<
@@ -502,7 +589,7 @@ async fn dismissing_the_dialog_while_a_failing_commit_runs_still_closes_the_wind
     })
     .await;
     type_message(&mut commit_cx, "Refused while closing").await;
-    click(&mut commit_cx, COMMIT_BUTTON);
+    click_when_commit_runs(&mut commit_cx, "Refused while closing", COMMIT_BUTTON).await;
     // The commit is running; dismissing now leaves the window waiting on it.
     commit_cx.dispatch_action(menu::Cancel);
     commit_cx.run_until_parked();
