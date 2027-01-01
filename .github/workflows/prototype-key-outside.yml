@@ -61,3 +61,13 @@ jobs:
           sudo useradd --create-home writer
           du -sh . "$HOME/.cargo" "$HOME/.rustup" "${RUNNER_TEMP}/clippy" 2> /dev/null || true
           time sudo chown -R writer "$PWD" "$HOME/.cargo" "$HOME/.rustup" "${RUNNER_TEMP}/clippy"
+
+  adapter-test:
+    name: The test of the adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: CI=1 python3 -B -m unittest discover --start-directory script/tests -p test_agent_adapter.py -v

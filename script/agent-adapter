@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# The adapter for the workflow "Agent task", which doesn't use it yet: nginx holds the key of the model's
+# provider and passes requests on to it, and the writer gets an address and a token that only this adapter
+# takes. It keeps the key from the writer only if the writer is another user, without sudo and without the
+# container engine: https://github.com/FeodosiiShus/Flint/issues/795
+#
+# Usage: script/agent-adapter start <folder> <port> <provider host:port> <provider path> [<CA file>]
+#        script/agent-adapter token <seconds that it is valid>
+# ADAPTER_KEY is the key of the provider, ADAPTER_SECRET makes and checks the tokens. The folder gets the
+# configuration with both, so only the user who starts the adapter can enter it. A run gets
+# ADAPTER_MOST_REQUESTS requests at once, and then one more each minute. Stop it with the id in <folder>/nginx.pid.
+set -euo pipefail
+
+# Both go into the configuration of nginx, where other characters could mean something.
+require() {
+    if [[ ! "${!1:-}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        echo "$1 is missing, or has a character that a key doesn't have." >&2
+        exit 1
+    fi
+}
+
+if [ "$1" = "token" ]; then
+    require ADAPTER_SECRET
+    end=$(($(date +%s) + $2))
+    # What the module secure_link of nginx compares with: https://nginx.org/en/docs/http/ngx_http_secure_link_module.html
+    hash="$(printf '%s' "${end} ${ADAPTER_SECRET}" | openssl md5 -binary | openssl base64 | tr '+/' '-_' | tr -d '=')"
+    echo "${hash}.${end}"
+    exit
+fi
+if [ "$1" != "start" ]; then
+    echo "Usage: script/agent-adapter start|token, see the comment in it." >&2
+    exit 1
+fi
+folder="$2" port="$3" provider="$4" path="$5" ca="${6:-/etc/ssl/certs/ca-certificates.crt}"
+require ADAPTER_KEY
+require ADAPTER_SECRET
+most="${ADAPTER_MOST_REQUESTS:-2000}"
+host="${provider%:*}"
+
+umask 077
+mkdir -p "$folder"
+chmod 700 "$folder"
+cat > "${folder}/nginx.conf" <<CONF
+pid ${folder}/nginx.pid;
+error_log ${folder}/error.log warn;
+events {}
+http {
+    client_body_temp_path ${folder}/body;
+    proxy_temp_path ${folder}/proxy;
+    fastcgi_temp_path ${folder}/fastcgi;
+    uwsgi_temp_path ${folder}/uwsgi;
+    scgi_temp_path ${folder}/scgi;
+    # No header and no body reaches a log.
+    log_format short '\$time_iso8601 \$request_method \$uri \$status \$request_length \$upstream_response_time';
+    access_log ${folder}/access.log short;
+    limit_req_zone \$server_name zone=run:1m rate=1r/m;
+
+    upstream provider {
+        server ${provider};
+        keepalive 16;
+    }
+
+    server {
+        listen 127.0.0.1:${port};
+        default_type application/json;
+        client_max_body_size 32m;
+        client_body_buffer_size 1m;
+
+        # A token is "<hash>.<time when it expires>", and the hash needs the secret.
+        set \$token_hash "";
+        set \$token_end "0";
+        if (\$http_authorization ~ "^Bearer ([A-Za-z0-9_-]{22})\.([0-9]{1,12})\$") {
+            set \$token_hash \$1;
+            set \$token_end \$2;
+        }
+        secure_link "\$token_hash,\$token_end";
+        secure_link_md5 "\$secure_link_expires ${ADAPTER_SECRET}";
+        if (\$secure_link = "") {
+            return 401 '{"type":"error","error":{"type":"authentication_error","message":"adapter: the token of this run is missing or wrong"}}';
+        }
+        if (\$secure_link = "0") {
+            return 401 '{"type":"error","error":{"type":"authentication_error","message":"adapter: the token of this run has expired"}}';
+        }
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host ${host};
+        proxy_set_header Authorization "Bearer ${ADAPTER_KEY}";
+        proxy_set_header x-api-key "";
+        proxy_set_header Cookie "";
+        proxy_ssl_server_name on;
+        proxy_ssl_name ${host};
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 4;
+        proxy_ssl_trusted_certificate ${ca};
+        # Answers go on as they come, and the client decides how long it waits for one.
+        proxy_buffering off;
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+
+        location = /v1/messages {
+            limit_except POST { deny all; }
+            limit_req zone=run burst=${most} nodelay;
+            limit_req_status 403;
+            proxy_pass https://provider${path}/v1/messages;
+        }
+        location = /v1/messages/count_tokens {
+            limit_except POST { deny all; }
+            limit_req zone=run burst=${most} nodelay;
+            limit_req_status 403;
+            proxy_pass https://provider${path}/v1/messages/count_tokens;
+        }
+        location / {
+            return 404 '{"type":"error","error":{"type":"not_found_error","message":"adapter: this path is not passed on"}}';
+        }
+    }
+}
+CONF
+# It would take /var/log/nginx otherwise, which only root can write.
+nginx -p "$folder" -c "${folder}/nginx.conf" -e "${folder}/error.log"
