@@ -153,15 +153,20 @@ for name, version, _ in sorted(new_packages - packages, key=str):
 sys.exit(settings != new_settings or not new_packages <= packages)
 END
 }
+# The pull request is all that the run can do, so this is no failure of the task, and no writer goes on with it.
+# script/agent-outcomes goes by the first words.
+wait_for_a_person() {
+    echo "::error::Human review required: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pull} $1 It isn't merged by itself." |
+        tee -a "$GITHUB_STEP_SUMMARY"
+    exit 1
+}
 # A change must not make the checks easier that it has to pass. The list ends at 300 files.
 if [ "$(wc -l <<< "$files")" -ge 300 ] ||
     grep -vxF Cargo.toml <<< "$files" | grep -E '^(\.github|\.config|\.cargo|\.agents|\.claude|script|tooling)/|^[^/]*\.(toml|yml)$|(^|/)(AGENTS|CLAUDE)\.md$'; then
-    echo "::error::The change isn't merged: it touches files that check or build the code. Somebody has to read it."
-    exit 1
+    wait_for_a_person "touches files that check or build the code."
 fi
 if grep -qE '^Cargo\.(toml|lock)$' <<< "$files" && ! only_known_packages; then
-    echo "::error::The change isn't merged: it brings in a package, or changes more of Cargo.toml than the list of packages. Somebody has to read it."
-    exit 1
+    wait_for_a_person "brings in a package, or changes more of Cargo.toml than the list of packages."
 fi
 
 # The rule of main wants "Checks result". The checks of a run that a workflow started don't count for it,

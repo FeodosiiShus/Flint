@@ -9,7 +9,8 @@ the observation: what was merged or ran after it doesn't count. Times are UTC, s
 
 A pull request belongs to an attempt if it closes the issue and either its text names the run
 (script/agent-merge writes that) or its branch is the one that the run began. An issue counts as
-merged if such a pull request of one of its attempts was merged by --until.
+merged if such a pull request of one of its attempts was merged by --until, whoever merged it. An attempt
+that ended with a pull request which only a person may merge says so, also after somebody did.
 """
 
 import argparse
@@ -21,6 +22,8 @@ from datetime import datetime
 
 # GitHub's search gives out no more than this.
 MOST = 1000
+# What script/agent-merge says about a change that only a person may merge. Older runs said the second.
+FOR_A_PERSON = re.compile(r"Human review required: |The change isn't merged: .* Somebody has to read it\.")
 
 
 def gh(*arguments):
@@ -105,14 +108,8 @@ def running(attempt, until):
     return any(job["completed_at"] is None or time(job["completed_at"]) > until for job in attempt["jobs"])
 
 
-def reason_for(attempt, pulls, until):
-    if running(attempt, until):
-        return "still running at the end of the observation"
-    for pull, _ in attempt["pulls"]:
-        if pull["mergedAt"]:
-            return f"#{pull['number']} merged after the observation"
-        return f"#{pull['number']} not merged, now {pull['state'].lower()}"
-    said = []
+def failures_of(attempt):
+    """The jobs that failed, each with what it said."""
     for job in attempt["jobs"]:
         if job["conclusion"] != "failure":
             continue
@@ -120,8 +117,37 @@ def reason_for(attempt, pulls, until):
         messages = [note["message"].split("\n")[0] for note in notes if note["annotation_level"] == "failure"]
         messages = [text for text in messages if not text.startswith("Process completed with exit code")]
         messages = messages or [step["name"] for step in job["steps"] if step["conclusion"] == "failure"]
-        said.append(f"{job['name'].split(' / ', 1)[-1]}: {'; '.join(messages) or 'failed'}")
-    return ". ".join(said) or "no pull request names this run"
+        yield job["name"].split(" / ", 1)[-1], messages
+
+
+def merge_ended(attempt, conclusion):
+    return any(re.search("(^| / )Merge( again)?$", job["name"]) and job["conclusion"] == conclusion for job in attempt["jobs"])
+
+
+def reason_for(attempt, until, merged):
+    """Why the attempt merged nothing by itself. Of an issue that is merged, only whether a person had to do that."""
+    if running(attempt, until):
+        return "" if merged else "still running at the end of the observation"
+    if merged and not merge_ended(attempt, "failure"):
+        return ""
+    handed_over, failed = [], []
+    for title, messages in failures_of(attempt):
+        handed_over += [f"waits for a person: {text}" for text in messages if FOR_A_PERSON.match(text)]
+        others = [text for text in messages if not FOR_A_PERSON.match(text)]
+        if others or not messages:
+            failed.append(f"{title}: {'; '.join(others) or 'failed'}")
+    if merged:
+        return ". ".join(handed_over)
+    pulls = []
+    if attempt["pulls"]:
+        pull = attempt["pulls"][0][0]
+        if pull["mergedAt"]:
+            pulls = [f"#{pull['number']} merged after the observation"]
+        else:
+            pulls = [f"#{pull['number']} not merged, now {pull['state'].lower()}"]
+            if merge_ended(attempt, "success"):
+                pulls.append("only a pull request was asked for")
+    return ". ".join(handed_over + pulls + failed) or "no pull request names this run"
 
 
 def is_merged(pull, until):
@@ -176,7 +202,7 @@ def row(issue, attempts, until):
             for a in attempts]
     requests = [f"#{number}: {', '.join(sorted(dict.fromkeys(found), key=lambda how: how.startswith('branch')))}"
                 for number, (_, found) in sorted(linked.items())]
-    reasons = [] if merged else [f"{a['run']['databaseId']}: {reason_for(a, linked, until)}" for a in attempts]
+    reasons = [f"{a['run']['databaseId']}: {reason}" for a in attempts if (reason := reason_for(a, until, merged))]
     cells = [f"#{issue}", str(len(attempts)), "<br>".join(runs),
              "<br>".join(a["run"]["headSha"][:10] for a in attempts), "<br>".join(requests) or "none",
              "merged" if merged else "not merged", "<br>".join(reason.replace("|", "\\|") for reason in reasons)]

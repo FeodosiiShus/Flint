@@ -351,8 +351,8 @@ exec "{shutil.which('git')}" "$@"
     def test_a_result_that_cannot_be_listed_at_once_is_not_taken_for_none(self):
         self.finished()
         # The session has ended, and the look for what it left isn't answered.
-        self.artifacts = [f"live-{number}" for number in range(12)] + self.artifacts[1:]
-        (self.root / "artifacts" / "1").rename(self.root / "artifacts" / "12")
+        self.artifacts = [f"live-{number}" for number in range(10)] + self.artifacts[1:]
+        (self.root / "artifacts" / "1").rename(self.root / "artifacts" / "10")
         said = self.publish(wrong={"artifacts": [None] * 10 + ["gh: Bad Gateway (HTTP 502)", "gh: Bad Gateway (HTTP 502)"]})
         self.assertEqual(said["result"], "success")
 
