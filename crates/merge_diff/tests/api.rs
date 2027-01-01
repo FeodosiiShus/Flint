@@ -332,6 +332,37 @@ fn word_and_character_diffs_use_absolute_byte_offsets() -> Result<(), Comparison
 }
 
 #[test]
+fn character_diffs_handle_cyrillic_and_emoji() -> Result<(), ComparisonError> {
+    let left = "Привет 😀 мир";
+    let right = "Привет 🌍 мир!";
+    let fragments = compare_chars(left, right, ComparisonPolicy::Default, &NeverCanceled)?;
+    assert_eq!(fragments.len(), 2);
+    assert_eq!(
+        &left[fragments[0].start_offset1..fragments[0].end_offset1],
+        "😀"
+    );
+    assert_eq!(
+        &right[fragments[0].start_offset2..fragments[0].end_offset2],
+        "🌍"
+    );
+    assert_eq!(fragments[1].start_offset1, left.len());
+    assert_eq!(fragments[1].end_offset1, left.len());
+    assert_eq!(
+        &right[fragments[1].start_offset2..fragments[1].end_offset2],
+        "!"
+    );
+
+    let ignored = compare_chars(
+        "Привет  😀\tмир",
+        "Привет 😀 мир",
+        ComparisonPolicy::IgnoreWhitespaces,
+        &NeverCanceled,
+    )?;
+    assert!(ignored.is_empty());
+    Ok(())
+}
+
+#[test]
 fn utf16_offsets_round_trip_every_character_boundary() {
     let text = "a😀éb";
     let offsets = Utf16Offsets::new(text);
