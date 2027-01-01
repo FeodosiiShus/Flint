@@ -107,7 +107,7 @@ impl<'a> Reader<'a> {
         else {
             bail!("snapshot truncated");
         };
-        let out = self.bytes.get(self.at..end).unwrap_or(&[]);
+        let out = self.bytes.get(self.at..end).context("snapshot truncated")?;
         self.at = end;
         Ok(out)
     }
@@ -179,15 +179,15 @@ pub fn encode(model: &Model) -> anyhow::Result<Vec<u8>> {
         if let Some(slot) = pair_keys.get_mut(pair as usize) {
             *slot = key;
         }
-        if let Some(slot) = keep.get_mut(((key >> 32) as usize) as usize) {
+        if let Some(slot) = keep.get_mut((key >> 32) as usize) {
             *slot = true;
         }
-        if let Some(slot) = keep.get_mut(((key & 0xffff_ffff) as usize) as usize) {
+        if let Some(slot) = keep.get_mut((key & 0xffff_ffff) as usize) {
             *slot = true;
         }
     }
     for (key, _) in model.tri.iter() {
-        if let Some(slot) = keep.get_mut(((key & 0xffff_ffff) as usize) as usize) {
+        if let Some(slot) = keep.get_mut((key & 0xffff_ffff) as usize) {
             *slot = true;
         }
     }
