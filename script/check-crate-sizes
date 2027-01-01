@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+import argparse
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import re
+import sys
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+LIMIT = 10_000
+TOKEI_VERSION = "13.0.0"
+TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class CrateSize:
+    name: str
+    directory: str
+    lines: int
+
+
+def load_ci_plan():
+    loader = importlib.machinery.SourceFileLoader(
+        "ci_plan", str(Path(__file__).resolve().with_name("ci-plan"))
+    )
+    specification = importlib.util.spec_from_loader("ci_plan", loader)
+    module = importlib.util.module_from_spec(specification)
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+def run(command, directory):
+    completed = subprocess.run(command, cwd=directory, capture_output=True, check=False)
+    if completed.returncode != 0:
+        sys.stderr.buffer.write(completed.stderr)
+        sys.exit(completed.returncode)
+    return completed.stdout
+
+
+def run_checked(command, directory):
+    try:
+        return run(command, directory)
+    except FileNotFoundError:
+        sys.exit(
+            f"{command[0]} is missing: cargo install --locked tokei --version {TOKEI_VERSION}"
+        )
+
+
+def workspace_packages(root):
+    root = root.resolve()
+    metadata = json.loads(
+        run(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], root)
+    )
+    member_ids = set(metadata["workspace_members"])
+    return {
+        package["name"]: Path(package["manifest_path"])
+        .parent.resolve()
+        .relative_to(root)
+        .as_posix()
+        for package in metadata["packages"]
+        if package["id"] in member_ids
+    }
+
+
+def rust_sources(root):
+    root = root.resolve()
+    completed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    sources = {}
+    if completed.returncode == 0:
+        paths = [
+            os.fsdecode(raw) for raw in completed.stdout.split(b"\0") if raw
+        ]
+    else:
+        # A directory extracted with `git archive` has no repository of its own.
+        paths = [
+            path.relative_to(root).as_posix()
+            for path in root.rglob("*.rs")
+            if ".git" not in path.parts
+        ]
+    for path in paths:
+        if path.endswith(".rs") and (root / path).is_file():
+            sources[path] = (root / path).read_bytes()
+    return sources
+
+
+def parse_tokei(output):
+    lines = {}
+    for report in json.loads(output).get("Rust", {}).get("reports", []):
+        name = report["name"]
+        while name.startswith("./"):
+            name = name[2:]
+        stats = report["stats"]
+        lines[os.path.normpath(name)] = (
+            stats.get("code", 0) + stats.get("comments", 0) + stats.get("blanks", 0)
+        )
+    return lines
+
+
+def owner_of(path, packages):
+    owner = None
+    longest = -1
+    for name, directory in packages.items():
+        if path == directory or path.startswith(directory + "/"):
+            if len(directory) > longest:
+                owner, longest = name, len(directory)
+    return owner
+
+
+def counts_from_reports(reports, packages, test_only):
+    counts = {name: 0 for name in packages}
+    for path, lines in reports.items():
+        if path in test_only:
+            continue
+        owner = owner_of(path, packages)
+        if owner is None:
+            continue
+        inside = path.removeprefix(packages[owner] + "/")
+        if inside.startswith(TEST_TARGET_DIRECTORIES):
+            continue
+        counts[owner] += lines
+    return [
+        CrateSize(name, packages[name], counts[name]) for name in sorted(packages)
+    ]
+
+
+def require_pinned_tokei(tokei, directory):
+    try:
+        completed = subprocess.run(
+            [tokei, "--version"], cwd=directory, capture_output=True, check=False
+        )
+    except FileNotFoundError:
+        sys.exit(f"tokei is missing: cargo install --locked tokei --version {TOKEI_VERSION}")
+    if completed.returncode != 0:
+        sys.stderr.buffer.write(completed.stderr)
+        sys.exit(completed.returncode)
+    version = completed.stdout.decode(errors="replace").strip()
+    if not re.search(rf"\b{re.escape(TOKEI_VERSION)}\b", version):
+        sys.exit(
+            f"tokei {TOKEI_VERSION} is required, this is {version!r}: "
+            f"cargo install --locked tokei --version {TOKEI_VERSION}"
+        )
+
+
+def count_crate_lines(root, tokei="tokei"):
+    root = root.resolve()
+    output = run_checked([tokei, "--output", "json", "--types", "Rust", "."], root)
+    ci_plan = load_ci_plan()
+    return counts_from_reports(
+        parse_tokei(output), workspace_packages(root), ci_plan.test_only_files(rust_sources(root))
+    )
+
+
+def violations(head, base):
+    by_directory = {crate.directory: crate for crate in base}
+    problems = []
+    for crate in head:
+        before_crate = by_directory.get(crate.directory)
+        if before_crate is None:
+            before_crate = next((base_of for base_of in base if base_of.name == crate.name), None)
+        before = before_crate.lines if before_crate else None
+        what = f"Limit for new crates {LIMIT:,}: put the new code into a crate for its topic"
+        if before is None:
+            if crate.lines > LIMIT:
+                problems.append(f"crate {crate.name} has {crate.lines:,} lines. {what}")
+        elif crate.lines > before and crate.lines > LIMIT:
+            problems.append(
+                f"crate {crate.name} has {crate.lines:,} lines, "
+                f"{crate.lines - before:,} more than on main. {what}"
+            )
+    return problems
+
+
+def count_crate_lines_at(root, revision, tokei="tokei"):
+    root = root.resolve()
+    archive = run(["git", "archive", "--format=tar", revision], root)
+    with tempfile.TemporaryDirectory(prefix="crate-sizes-") as temporary:
+        directory = Path(temporary).resolve() / "base"
+        directory.mkdir(parents=True)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(directory)
+        return count_crate_lines(directory, tokei)
+
+
+def default_base(root):
+    completed = subprocess.run(
+        ["git", "merge-base", "origin/main", "HEAD"], cwd=root, capture_output=True, check=False
+    )
+    if completed.returncode != 0 or not completed.stdout.strip():
+        sys.exit(
+            "no base revision: origin/main does not resolve or shares no history with "
+            "HEAD (a shallow clone?); fetch it or pass --base <revision>"
+        )
+    return completed.stdout.decode().strip()
+
+
+def parse_arguments():
+    parser = argparse.ArgumentParser(prog="script/check-crate-sizes")
+    parser.add_argument(
+        "--base", help="revision to compare with (default: merge base of origin/main and HEAD)"
+    )
+    parser.add_argument("--root", type=Path, default=REPOSITORY_ROOT)
+    parser.add_argument("--tokei", default=os.environ.get("TOKEI", "tokei"))
+    return parser.parse_args()
+
+
+def main():
+    arguments = parse_arguments()
+    root = arguments.root.resolve()
+    require_pinned_tokei(arguments.tokei, root)
+    head = count_crate_lines(root, arguments.tokei)
+    base = count_crate_lines_at(root, arguments.base or default_base(root), arguments.tokei)
+    problems = violations(head, base)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

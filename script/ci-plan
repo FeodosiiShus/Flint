@@ -109,6 +109,7 @@ FILTER_SCRIPTS = (
     "tooling/fast-lints/src/tools/run.js",
 )
 JOB_SCRIPTS = {
+    "format": ("script/check-crate-sizes",),
     "clippy-macos": ("script/clippy-for-macos", "script/check-code-rules", *FILTER_SCRIPTS),
     "dylint": ("script/install-dylint", "script/lint-own-rules", *FILTER_SCRIPTS),
     "lint-tests": ("script/install-dylint",),
