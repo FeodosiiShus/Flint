@@ -254,12 +254,12 @@ fn next_words(model: &Model, before: &str, lead: &str) -> Option<Suggestion> {
         return None;
     }
     let previous = model.resolve(context.u, &u);
-    let words = next_words::phrase(
+    let words = next_words::phrase(next_words::Start {
         model,
-        previous,
-        model.vocab.find(&v)?,
-        NEXT_WORD_PROBABILITY,
-    );
+        u: previous,
+        v: model.vocab.find(&v)?,
+        threshold: NEXT_WORD_PROBABILITY,
+    });
     (!words.is_empty()).then(|| Suggestion {
         replace: 0,
         insert: format!("{lead}{}", words.join(" ")),
