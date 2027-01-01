@@ -278,22 +278,39 @@ fn has_self_parameter(cx: &LateContext<'_>, def_id: DefId) -> bool {
 fn is_bound_to_name(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     let mut child_id = expr.hir_id;
     for (parent_id, node) in cx.tcx.hir_parent_iter(expr.hir_id) {
-        match node {
-            Node::LetStmt(_) => return true,
-            Node::ExprField(_) => return true,
-            Node::Expr(parent) => match &parent.kind {
-                ExprKind::DropTemps(_) | ExprKind::Use(..) | ExprKind::AddrOf(_, _, _) => {}
-                ExprKind::Block(block, _) => {
-                    if !block.expr.is_some_and(|tail| tail.hir_id == child_id) {
-                        return false;
-                    }
-                }
-                ExprKind::Assign(lhs, _, _) if lhs.hir_id == child_id => return true,
-                _ => return false,
-            },
-            _ => return false,
+        match parent_decision(node, child_id) {
+            ParentDecision::Bound => return true,
+            ParentDecision::Climb => {}
+            ParentDecision::NotBound => return false,
         }
         child_id = parent_id;
     }
     false
+}
+
+enum ParentDecision {
+    Bound,
+    Climb,
+    NotBound,
+}
+
+fn parent_decision(node: Node<'_>, child_id: rustc_hir::HirId) -> ParentDecision {
+    match node {
+        Node::LetStmt(_) | Node::ExprField(_) => ParentDecision::Bound,
+        Node::Expr(parent) => expr_parent_decision(parent, child_id),
+        _ => ParentDecision::NotBound,
+    }
+}
+
+fn expr_parent_decision(parent: &Expr<'_>, child_id: rustc_hir::HirId) -> ParentDecision {
+    match &parent.kind {
+        ExprKind::DropTemps(_) | ExprKind::Use(..) | ExprKind::AddrOf(_, _, _) => {
+            ParentDecision::Climb
+        }
+        ExprKind::Block(block, _) if block.expr.is_some_and(|tail| tail.hir_id == child_id) => {
+            ParentDecision::Climb
+        }
+        ExprKind::Assign(_, rhs, _) if rhs.hir_id == child_id => ParentDecision::Bound,
+        _ => ParentDecision::NotBound,
+    }
 }

@@ -14,6 +14,8 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | `notify_in_render`               | `Context::notify()` inside `Render::render`                                                                        |
 | `owned_string_into_shared`       | A string literal turned into a `String` first, on its way to a `SharedString`, `Arc<str>`, `Rc<str>` or `Cow<str>` |
 | `shared_string_from_str_literal` | `SharedString::new` or `from` on a literal over 23 bytes, which is copied to the heap on every call                |
+| `string_error`                   | `Result<_, String>` or `Result<_, &str>` in a function signature or a type alias                                        |
+| `string_state`                   | A `status`, `state`, `kind`, `phase` or `mode` compared with a string literal                                            |
 | `too_many_fields`                | A struct, tuple struct or enum variant with more than 10 fields                                                        |
 | `too_many_methods`               | A type with more than 20 methods, or a trait with more than 10                                                         |
 | `too_many_optional_fields`       | A struct, tuple struct or enum variant with more than 3 `Option` fields, aliases included                            |

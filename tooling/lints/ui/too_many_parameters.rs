@@ -58,6 +58,16 @@ fn fake_contexts_too(a: u8, b: u8, c: u8, _w: &fake::Window, _x: &fake::Context<
 // A nested tuple counts its elements too.
 fn nested_tuple(((a, b), c, d): ((u8, u8), u8, u8)) {}
 
+// A closure assigned to a field or a variable is bound to a name.
+struct Holder {
+    f: fn(u8, u8, u8, u8),
+}
+
+fn closure_assigned(mut holder: Holder, mut f: fn(u8, u8, u8, u8)) {
+    holder.f = |a: u8, b: u8, c: u8, d: u8| {};
+    f = |a: u8, b: u8, c: u8, d: u8| {};
+}
+
 // ================== SHOULD NOT FIRE ==================
 
 // At the limit: 3 parameters are fine, free, method, trait method,

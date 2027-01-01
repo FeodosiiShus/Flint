@@ -85,6 +85,20 @@ export const CODE_RULES = [
     fix: "Move state and its methods into a type of its own that `self` owns.",
   },
   {
+    name: "string_error",
+    tool: "dylint",
+    tests: true,
+    scope: "line",
+    fix: "Use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`.",
+  },
+  {
+    name: "string_state",
+    tool: "dylint",
+    tests: true,
+    scope: "line",
+    fix: "Use an enum with serde that is read once where the data arrives, with a variant for unknown values.",
+  },
+  {
     name: "disguised_indexing",
     tool: "dylint",
     tests: false,
