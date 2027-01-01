@@ -79,9 +79,11 @@ impl Suggestion {
         let Some(start) = self.insert.find(is_word) else {
             return &self.insert;
         };
-        let end = self.insert[start..]
-            .find(|c| !is_word(c))
-            .map_or(self.insert.len(), |length| start + length);
-        &self.insert[..end]
+        let end = self
+            .insert
+            .get(start..)
+            .and_then(|s| s.find(|c| !is_word(c)).map(|length| start + length))
+            .unwrap_or(self.insert.len());
+        self.insert.get(..end).unwrap_or(&self.insert)
     }
 }
