@@ -140,15 +140,16 @@ def collect(runs, pulls, until):
             apart[group].append(line)
             continue
         named = issues_in_title(run["displayTitle"])
-        if not named:
+        jobs = None
+        if run["displayTitle"] == "Agent task: pickup":
+            # A sweep chooses its issues while it runs, so only its jobs say them. A pull request says only that
+            # one of them got that far.
+            jobs = jobs_of(run)
+            named = sorted({found[1] for job in jobs if (found := re.match(r"issue-(\d+) / ", job["name"]))})
+        elif not named:
             # A run with a free name says its issue only through its pull request.
             named = sorted({str(closed["number"]) for pull in pulls for closed in pull["closingIssuesReferences"]
                             if links(pull, str(closed["number"]), run)})
-        jobs = None
-        if not named and run["displayTitle"] == "Agent task: pickup":
-            # A sweep chooses its issues while it runs, so only its jobs say them.
-            jobs = jobs_of(run)
-            named = sorted({found[1] for job in jobs if (found := re.match(r"issue-(\d+) / ", job["name"]))})
         if not named:
             apart["No issue known" if jobs is None else "No job of a task ran"].append(line)
             continue
