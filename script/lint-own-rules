@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 
 export CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
 # No attribute hides what `disguised_indexing` finds. The filter at the end lets old findings pass.
-export DYLINT_RUSTFLAGS="--deny warnings --allow unfulfilled_lint_expectations --allow entity_update_in_render --force-warn disguised_indexing"
+dylint_args="$(node tooling/fast-lints/bin/rule-arguments.js dylint | tr '\n' ' ')"
+export DYLINT_RUSTFLAGS="--deny warnings --allow unfulfilled_lint_expectations --allow entity_update_in_render ${dylint_args}"
 
 toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
 host="$(rustc -vV | awk '/^host:/ {print $2}')"
@@ -27,5 +28,13 @@ fi
 if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   : "${COMPARE_WITH:?}"
 fi
+set +e
 cargo dylint --all -- --locked --keep-going --message-format=json "$@" |
-  node tooling/fast-lints/bin/new-panics.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
+  node tooling/fast-lints/bin/new-violations.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
+statuses=("${PIPESTATUS[@]}")
+set -e
+if [[ "${statuses[0]}" -ne 0 ]]; then
+  echo "error: the compiler ended with ${statuses[0]}" >&2
+  exit 1
+fi
+exit "${statuses[1]}"

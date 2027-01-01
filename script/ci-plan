@@ -99,13 +99,17 @@ PERFORMANCE_PARTS = ("editor", "agents_and_window")
 MEASUREMENTS = ("memory", *PERFORMANCE_PARTS)
 # These look for what is new in the findings of a compiler.
 FILTER_SCRIPTS = (
-    "tooling/fast-lints/bin/new-panics.js",
+    "tooling/fast-lints/bin/new-violations.js",
+    "tooling/fast-lints/bin/rule-arguments.js",
+    "tooling/fast-lints/src/code-rules.js",
     "tooling/fast-lints/src/git.js",
-    "tooling/fast-lints/src/panic-rules.js",
+    "tooling/fast-lints/src/rust/items.js",
+    "tooling/fast-lints/src/rust/test-code.js",
+    "tooling/fast-lints/src/rust/test-modules.js",
     "tooling/fast-lints/src/tools/run.js",
 )
 JOB_SCRIPTS = {
-    "clippy-macos": ("script/clippy-for-macos", "script/find-new-panics", *FILTER_SCRIPTS),
+    "clippy-macos": ("script/clippy-for-macos", "script/check-code-rules", *FILTER_SCRIPTS),
     "dylint": ("script/install-dylint", "script/lint-own-rules", *FILTER_SCRIPTS),
     "lint-tests": ("script/install-dylint",),
 }
