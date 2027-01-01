@@ -13,6 +13,17 @@ if [ -n "${AGENT_TASK_WORK:-}" ]; then exit 1; fi
 if [[ "$*" == *" --no-run" ]]; then exit "$(sed s/green/0/ "$FAKE_CALLS.build")"; fi
 echo "$*" >> "$FAKE_CALLS"
 if [[ "$*" == *" -E not "* ]]; then exit; fi
+# A hundred tests that fail with long messages, far more than a pipe holds.
+if [ -n "${FAKE_LOUD:-}" ]; then
+    echo "        PASS [   0.004s] (1/101) editor movement::a_word"
+    long="$(printf 'слово 🔥 %.0s' {1..200})"
+    for number in {1..100}; do
+        echo "  TRY 2 FAIL [   0.004s] (2/101) editor movement::loud_${number}"
+        echo "    thread 'movement::loud_${number}' panicked at src/lib.rs:4:35:"
+        echo "    ${long}"
+    done
+    exit 100
+fi
 if [ "$(cat "$FAKE_CALLS.build")" = green ]; then echo "        PASS [   0.004s] (1/5) editor movement::a_word"; exit; fi
 cat <<'END'
    Compiling editor v0.1.0
@@ -46,7 +57,7 @@ class AgentSuiteTest(unittest.TestCase):
         `red_in_ci`."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
+        root = self.root = Path(folder.name)
         repository = root / "repository"
         (repository / "script").mkdir(parents=True)
         (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
@@ -86,6 +97,8 @@ class AgentSuiteTest(unittest.TestCase):
                 env=environment,
                 capture_output=True,
                 text=True,
+                # A cut by bytes can end in the middle of a letter.
+                errors="replace",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout, calls.read_text().splitlines() if calls.exists() else []
@@ -101,6 +114,15 @@ class AgentSuiteTest(unittest.TestCase):
             self.assertIn(" -p editor -p project ", call)
         self.assertEqual(said.count("movement::a_word"), 3, "in the list, as failed and where it panicked")
         self.assertIn("слово 🔥", said)
+
+    def test_a_very_long_list_of_failures_is_cut_and_what_passed_is_still_recorded(self):
+        said, _ = self.run_suite("crates/editor/src/movement.rs", FAKE_LOUD="1")
+        self.assertIn("- movement::loud_100: ", said)
+        quoted = said[said.index("  TRY 2 ") :]
+        self.assertIn("слово 🔥", quoted)
+        # The replaced half of a letter can take two bytes more.
+        self.assertAlmostEqual(len(quoted.encode()), 12000, delta=2)
+        self.assertRegex((self.root / "suite-passed").read_text(), r"^movement::a_word [0-9a-f]{40}\n")
 
     def test_after_a_fix_only_what_failed_runs_again(self):
         _, calls = self.run_suite("crates/editor/src/movement.rs", builds=(0, 0))
