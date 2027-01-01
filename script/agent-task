@@ -21,7 +21,7 @@
 # tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
 # A fix that leaves nothing but findings of linters counts for MOST_FIXES only from the fourth on.
-# The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is.
+# The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is, and no test is red.
 # It is UNPROVEN if nothing is wrong with a bug fix, but no run shows that a test reproduced the bug, see
 # script/agent-proof. It is a bug fix if the writer names a cause or a reviewer says so, also one of a round
 # before: the file "bug" stays.
@@ -727,6 +727,13 @@ if [ "${GO_ON:-false}" != "true" ]; then
 If the task can't be done as it is, write only ${stopped}.
 
 ${conflicts}"
+    # One ran out of time with one of three tests red and called that a task that can't be done. 32 minutes of
+    # work were thrown away, which the next stages could have finished.
+    if [ -s "$stopped" ] && [ -s "$red" ]; then
+        echo "=== The change isn't finished and goes on to the others"
+        printf '\nThe writer ended with red tests and left this:\n%s\n' "$(cat "$stopped")" >> "$summary"
+        rm "$stopped"
+    fi
     if [ -s "$stopped" ]; then
         echo "=== The task can't be done as it is"
         # Nothing half-done goes on.
