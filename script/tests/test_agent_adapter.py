@@ -30,6 +30,14 @@ def provider(certificate, private_key, received, more, waited):
         def log_message(self, *arguments):
             pass
 
+        def do_GET(self):
+            received.append((self.path, self.headers.get("authorization"), self.headers.get("x-api-key")))
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", "12")
+            self.end_headers()
+            self.wfile.write(b'{"data": []}')
+
         def do_POST(self):
             self.rfile.read(int(self.headers["content-length"]))
             received.append((self.path, self.headers.get("authorization"), self.headers.get("x-api-key")))
@@ -113,14 +121,21 @@ class AgentAdapterTest(unittest.TestCase):
         self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.folder / "nginx.conf").stat().st_mode & 0o777, 0o600)
 
-    def test_the_other_path_of_the_client_and_a_long_conversation_pass(self):
+    def test_the_other_paths_of_the_clients_and_a_long_conversation_pass(self):
         self.more.set()
+        self.environment["ADAPTER_MOST_REQUESTS"] = "10"
         self.run_adapter()
         token = self.token()
-        self.assertEqual(self.refusal(token, "/v1/messages/count_tokens")[0], 200)
+        # Claude Code counts tokens, and omp asks in the form that the model has and for the models that there are.
+        asked = ["/v1/messages/count_tokens", "/v1/chat/completions", "/v1/responses"]
+        for path in asked:
+            self.assertEqual(self.refusal(token, path)[0], 200, path)
+        status, models = self.refusal(token, "/v1/models", body=None, method="GET")
+        self.assertEqual((status, models), (200, '{"data": []}'))
         self.assertEqual(self.refusal(token, body=b"x" * (8 * 1024 * 1024))[0], 200)
         self.assertEqual([path for path, *_ in self.received],
-                         ["/inference/go/anthropic/v1/messages/count_tokens", "/inference/go/anthropic/v1/messages"])
+                         [f"/inference/go/anthropic{path}" for path in (*asked, "/v1/models", "/v1/messages")])
+        self.assertEqual({key for _, key, _ in self.received}, {f"Bearer {KEY}"})
 
     def test_what_it_refuses_never_reaches_the_provider(self):
         self.run_adapter()
@@ -133,7 +148,8 @@ class AgentAdapterTest(unittest.TestCase):
             ("an expired token", (self.token(-10),), {}, 401, "expired"),
             ("an expired token with a later end", (self.token(-10).split(".")[0] + ".9999999999",), {}, 401, "missing or wrong"),
             ("another path", (token, "/v1/files"), {}, 404, "not passed on"),
-            ("a path that leaves the allowed one", (token, "/v1/messages/%2e%2e/models"), {}, 404, "not passed on"),
+            ("a path that leaves the allowed one", (token, "/v1/messages/%2e%2e/files"), {}, 404, "not passed on"),
+            ("a request for the models that changes something", (token, "/v1/models"), {}, 403, ""),
             ("another method", (token,), {"method": "PUT"}, 403, ""),
         ]
         for what, arguments, settings, status, message in cases:

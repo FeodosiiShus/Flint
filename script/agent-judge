@@ -28,7 +28,7 @@ LASTING = re.compile("(The remote refuses the push|The model's service refuses t
 # Steps in which nothing of the task runs yet, or which only move files between GitHub and the runner.
 NOT_THE_TASK = {
     WRITE: {"Set up job", "Check out repository", "Remember where the work starts and merge main", "Set up Rust",
-            "Install Claude Code and the linters that its hooks run", "Fetch the scripts and the instructions of the worker",
+            "Install the program of the sessions and the linters", "Fetch the scripts and the instructions of the worker",
             "Upload the patch"},
     PUSH: {"Set up job", "Check out repository"},
     MERGE: {"Set up job", "Check out repository", "Fetch what the round says about its change"},
