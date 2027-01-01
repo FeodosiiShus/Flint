@@ -1,7 +1,7 @@
 use agent_client_protocol_schema::v1::ToolCallContent;
 use gpui::SharedString;
 
-use super::{AgentImage, text_of, without_code_fence};
+use super::{AgentImage, text_of};
 
 pub(super) fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
     let text = content
@@ -32,3 +32,7 @@ pub(super) fn line_of(
 ) -> Option<u32> {
     locations.iter().find_map(|location| location.line)
 }
+
+pub(crate) use code_fence::{trim_newline, without_code_fence};
+
+mod code_fence;

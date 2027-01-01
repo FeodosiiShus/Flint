@@ -164,14 +164,16 @@ impl AgentThread {
         // same turn (the agent-gone failure, then the closing of the thread
         // over the same turn, which still finds the turn there) would only
         // recompute them from the bare reported edits and race the first,
-        // checkpoint-based result. A later turn ends later, at another
-        // entry, so its pair never matches this one.
-        if self.turn_files_finished_for == Some((prompt, end)) {
+        // checkpoint-based result. The entry's stamp is the test, not its
+        // index: indices restart when the transcript is emptied for another
+        // session, while a stamp is never reused, so a later turn of the
+        // next session can never look like this one.
+        let stamp = self.entries.turn_stamp(end);
+        if stamp.is_some() && stamp == self.turn_files_finished_for {
             return;
         }
-        self.turn_files_finished_for = Some((prompt, end));
+        self.turn_files_finished_for = stamp;
         let generation = self.turn_files_generation;
-        let stamp = self.entries.turn_stamp(end);
         let reported = self.captured_reported(prompt);
         let pending = self.turn_files_pending_task.take();
         // Without a repository there is nothing to snapshot and nothing to
@@ -203,6 +205,7 @@ impl AgentThread {
                         this.update(cx, |this, cx| {
                             this.turn_files_snapshot_pending = false;
                             cx.notify();
+                            this.run_waiting_work(cx);
                         })
                         .log_err();
                         match start.diff(end_checkpoint).await {
@@ -218,6 +221,7 @@ impl AgentThread {
                         this.update(cx, |this, cx| {
                             this.turn_files_snapshot_pending = false;
                             cx.notify();
+                            this.run_waiting_work(cx);
                         })
                         .log_err();
                         combine(reported)
@@ -227,6 +231,7 @@ impl AgentThread {
                     this.update(cx, |this, cx| {
                         this.turn_files_snapshot_pending = false;
                         cx.notify();
+                        this.run_waiting_work(cx);
                     })
                     .log_err();
                     combine(reported)

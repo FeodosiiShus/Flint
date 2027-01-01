@@ -84,6 +84,7 @@ use agent_file::files_of;
 pub use agent_file::{AgentFile, FileKind, FileSource};
 pub use agent_image::{AgentImage, decode_picture, size_in};
 use child_sessions::ChildSessions;
+use git_diff::{diffs_of, name_lines};
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, NamedImage, UserMessage};
 #[cfg(test)]
@@ -99,6 +100,7 @@ use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use text_search::{as_claude_shows, only_place};
 use tool_text::{images_of, line_of, output_of};
+pub(crate) use tool_text::{trim_newline, without_code_fence};
 use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
@@ -1012,13 +1014,6 @@ fn hunk_place(hunk: &[DiffLine]) -> (bool, usize) {
     (start.is_none(), start.unwrap_or_default())
 }
 
-fn trim_newline(text: &str) -> String {
-    text.strip_suffix('\n')
-        .map(|text| text.strip_suffix('\r').unwrap_or(text))
-        .unwrap_or(text)
-        .to_string()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffLine {
     Hunk(String),
@@ -1661,10 +1656,11 @@ pub struct AgentThread {
     /// Whether the closing checkpoint of the turn that just ended is still
     /// being taken: no next turn starts until it is.
     turn_files_snapshot_pending: bool,
-    /// The prompt and last entry of the turn whose files were last worked
-    /// out, so a turn that ends twice over (an agent gone, then the thread
-    /// closing over the same turn) is not worked out twice.
-    turn_files_finished_for: Option<(usize, usize)>,
+    /// The stamp of the last entry whose files were last worked out, so a
+    /// turn that ends twice over (an agent gone, then the thread closing
+    /// over the same turn) is not worked out twice. A stamp names its entry
+    /// across a transcript being emptied and refilled, as indices do not.
+    turn_files_finished_for: Option<u64>,
     /// Bumped whenever the transcript is emptied or restored, so work that
     /// was started for the transcript before can tell it is no longer shown.
     turn_files_generation: u64,
@@ -4529,7 +4525,7 @@ impl AgentThread {
     }
 }
 
-fn filesystem_path(path: PathBuf) -> PathBuf {
+pub(super) fn filesystem_path(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path;
     };
@@ -4806,63 +4802,6 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
 }
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-
-/// Agents send a tool's whole content with every update, so a diff whose
-/// texts did not change keeps the lines worked out before.
-fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<ComputedDiff> {
-    content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Diff(diff) => Some(diff),
-            _ => None,
-        })
-        .map(|diff| {
-            let path = filesystem_path(diff.path.clone());
-            let mut same_files = previous
-                .iter()
-                .filter(|previous| previous.path() == path.as_path());
-            let same_file = same_files.clone().next();
-            same_files
-                .find(|previous| previous.has_texts(diff.old_text.as_deref(), &diff.new_text))
-                .cloned()
-                .unwrap_or_else(|| {
-                    ComputedDiff::deferred(FileDiff {
-                        path,
-                        old_text: diff.old_text.clone(),
-                        new_text: diff.new_text.clone(),
-                    })
-                    .replacing(same_file)
-                })
-        })
-        .collect()
-}
-
-/// Claude Code names the place of each hunk beside the diff of it.
-fn name_lines(diffs: &mut [ComputedDiff], locations: &[schema::ToolCallLocation]) {
-    if diffs.len() != locations.len() {
-        return;
-    }
-    for (diff, location) in diffs.iter_mut().zip(locations) {
-        if diff.state == DiffState::Pending && diff.path().ends_with(&location.path) {
-            diff.line = location.line;
-        }
-    }
-}
-
-pub(crate) fn without_code_fence(text: &str) -> &str {
-    let is_fence = |line: &str| line.starts_with("```");
-    let trimmed = text.trim();
-    let is_one_block = trimmed.lines().filter(|line| is_fence(line)).count() == 2
-        && trimmed.lines().next().is_some_and(is_fence)
-        && trimmed.lines().last().is_some_and(|line| line == "```");
-    if !is_one_block {
-        return text;
-    }
-    trimmed
-        .split_once('\n')
-        .and_then(|(_, rest)| rest.rsplit_once('\n').or(Some(("", rest))))
-        .map_or(text, |(content, _)| content)
-}
 
 #[cfg(test)]
 mod claude_codex_tests;
