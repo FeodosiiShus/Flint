@@ -231,6 +231,19 @@ pub struct Model {
     scratch: LearnScratch,
 }
 
+/// Whether one learned word is typed, and what it weighs.
+#[derive(Clone, Copy)]
+struct LearnWord {
+    learnable: bool,
+    weight: f32,
+}
+
+impl LearnWord {
+    fn new(learnable: bool, weight: f32) -> Self {
+        Self { learnable, weight }
+    }
+}
+
 #[derive(Default)]
 struct LearnScratch {
     chars: Vec<char>,
@@ -242,6 +255,110 @@ struct LearnScratch {
     tail: String,
     /// Spellings folded in the current prompt: original id → canonical id.
     folds: Vec<(u32, u32)>,
+}
+
+/// Whether a prompt is learned from, and what its words weigh.
+fn learn_flags(paste_weight: f32, prompt: &str, safe: &str) -> Option<LearnWord> {
+    if prose::prose_words(safe).is_empty() {
+        return None;
+    }
+    let typed = prose::is_typed_like(prompt);
+    let weight = if typed { 1.0 } else { paste_weight };
+    if weight <= 0.0 {
+        return None;
+    }
+    Some(LearnWord::new(typed || prose::is_learnable(prompt), weight))
+}
+
+/// Remember one prompt's words in the session cache.
+fn remember_session(model: &mut Model, session: Vec<u32>) {
+    let capacity = model.params.session_prompts;
+    let mut current = std::mem::take(&mut model.session);
+    current.push(session, capacity, &model.vocab);
+    model.session = current;
+}
+
+/// A canonical spelling and the spelling it was typed as.
+struct TypedCount {
+    target: u32,
+    original: u32,
+}
+
+/// Count a typed word and its folded spelling, with hygiene upkeep.
+fn count_typed(model: &mut Model, count: TypedCount) {
+    bump_raw(model, count.target);
+    model.touch_hygiene(count.target);
+    if count.target != count.original {
+        bump_raw(model, count.original);
+        model.touch_hygiene(count.original);
+    }
+}
+
+fn bump_raw(model: &mut Model, id: u32) {
+    if let Ok(at) = usize::try_from(id)
+        && let Some(raw) = model.raw.get_mut(at)
+    {
+        *raw += 1;
+    }
+}
+
+/// One prose word to learn, with the prompt it came from.
+struct LearnWordInput<'a> {
+    safe: &'a str,
+    word: prose::ProseWord,
+    flags: LearnWord,
+}
+
+/// Learn one prose word of `safe`; returns its canonical id when learnable
+/// and not forgotten.
+fn learn_word(model: &mut Model, input: LearnWordInput<'_>) -> Option<u32> {
+    let safe = input.safe;
+    let word = &input.word;
+    let flags = input.flags;
+    let surface = safe.get(word.start..word.end)?;
+    let mut u = std::mem::take(&mut model.scratch.u);
+    let mut v = std::mem::take(&mut model.scratch.v);
+    let context = context_before(
+        safe,
+        word.start,
+        crate::ngram::text::ContextWords {
+            u: &mut u,
+            v: &mut v,
+        },
+    );
+    let uid = model.event_context(context.u, &u);
+    let vid = model.event_context(context.v, &v);
+    model.scratch.u = u;
+    model.scratch.v = v;
+
+    let mut lower = std::mem::take(&mut model.scratch.word);
+    lowercase_into(surface, &mut lower);
+    let original = model.intern(&lower);
+    model.scratch.word = lower;
+    if model
+        .flags
+        .get(usize::try_from(original).ok()?)
+        .copied()
+        .unwrap_or(0)
+        & FORGOTTEN
+        != 0
+    {
+        return None;
+    }
+    let target = if flags.learnable {
+        model.canonical(original)
+    } else {
+        original
+    };
+    if target != original {
+        model.scratch.folds.push((original, target));
+    }
+    model.add(uid, vid, surface, target, flags.weight);
+    if flags.learnable {
+        count_typed(model, TypedCount { target, original });
+        return Some(target);
+    }
+    None
 }
 
 impl Model {
@@ -596,59 +713,25 @@ impl Model {
     /// must not be stored blanked out, byte for byte (see `secrets::redact`).
     pub fn learn(&mut self, prompt: &str, safe: &str) {
         self.version += 1;
-        let words = prose::prose_words(safe);
-        if words.is_empty() {
+        let Some(flags) = learn_flags(self.params.paste_weight, prompt, safe) else {
             return;
-        }
-        let typed = prose::is_typed_like(prompt);
-        let learnable = typed || prose::is_learnable(prompt);
-        let weight = if typed { 1.0 } else { self.params.paste_weight };
-        if weight <= 0.0 {
-            return;
-        }
+        };
         self.scratch.folds.clear();
         let mut session = Vec::new();
-        for word in &words {
-            let surface = &safe[word.start..word.end];
-            let mut u = std::mem::take(&mut self.scratch.u);
-            let mut v = std::mem::take(&mut self.scratch.v);
-            let context = context_before(safe, word.start, &mut u, &mut v);
-            let uid = self.event_context(context.u, &u);
-            let vid = self.event_context(context.v, &v);
-            self.scratch.u = u;
-            self.scratch.v = v;
-
-            let mut lower = std::mem::take(&mut self.scratch.word);
-            lowercase_into(surface, &mut lower);
-            let original = self.intern(&lower);
-            self.scratch.word = lower;
-            if self.flags[original as usize] & FORGOTTEN != 0 {
-                continue;
-            }
-            let target = if learnable {
-                self.canonical(original)
-            } else {
-                original
-            };
-            if target != original {
-                self.scratch.folds.push((original, target));
-            }
-            self.add(uid, vid, surface, target, weight);
-            if learnable {
-                self.raw[target as usize] += 1;
-                self.touch_hygiene(target);
-                if target != original {
-                    self.raw[original as usize] += 1;
-                    self.touch_hygiene(original);
-                }
+        for word in &prose::prose_words(safe) {
+            if let Some(target) = learn_word(
+                self,
+                LearnWordInput {
+                    safe,
+                    word: *word,
+                    flags,
+                },
+            ) {
                 session.push(target);
             }
         }
-        if learnable {
-            let capacity = self.params.session_prompts;
-            let mut current = std::mem::take(&mut self.session);
-            current.push(session, capacity, &self.vocab);
-            self.session = current;
+        if flags.learnable {
+            remember_session(self, session);
         }
         if self.vocab.overflow_len() >= COMPACT_AT {
             self.compact();
