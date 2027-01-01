@@ -36,7 +36,7 @@ use super::top_actions::{self, TopAction, TopActionItem, TopActionKind, TopActio
 use super::tree::{
     self, FolderRow, MatchedRefs, RefRow, SectionKind, SectionRow, TreeInput, TreeRow,
 };
-use crate::branch_operations::{BranchContext, BranchNotice, integrate};
+use crate::branch_operations::{BranchContext, integrate};
 use crate::branch_refs::{RefKind, RefTarget};
 
 mod sizing;
@@ -71,8 +71,6 @@ const OUTGOING_MARGIN_RIGHT_PX: f32 = 0.;
 const COUNTER_ICON_TEXT_GAP_PX: f32 = 2.;
 const SECONDARY_TEXT_MARGIN_LEFT_PX: f32 = 8.;
 const REPOSITORY_COLOR_SIDE_PX: f32 = 12.;
-const FETCH_SUCCESSFUL: &str = "Fetch successful";
-const FETCH_FAILED: &str = "Fetch failed";
 const SEARCH_PLACEHOLDER_WITH_ACTIONS: &str = "Search for branches and actions";
 const SEARCH_PLACEHOLDER_WITHOUT_ACTIONS: &str = "Search for branches";
 const NOTHING_FOUND: &str = "Nothing found";
@@ -299,25 +297,6 @@ fn is_fetch_running(git_store: Option<&Entity<GitStore>>, cx: &App) -> bool {
     })
 }
 
-/// `GitFetchResult.showNotification`: a title-only notice on success, the errors on failure.
-pub fn fetch_result_notice(failures: &[(SharedString, String)], several: bool) -> BranchNotice {
-    if failures.is_empty() {
-        return BranchNotice::info("").title(FETCH_SUCCESSFUL);
-    }
-    let message = failures
-        .iter()
-        .map(|(repository, error)| {
-            if several {
-                format!("{repository}: {error}")
-            } else {
-                error.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    BranchNotice::error(message).title(FETCH_FAILED)
-}
-
 pub fn search_placeholder(show_actions: bool) -> &'static str {
     if show_actions {
         SEARCH_PLACEHOLDER_WITH_ACTIONS
@@ -450,6 +429,18 @@ impl BranchesDelegate {
 
     pub(super) fn fetching(&self, cx: &App) -> bool {
         is_fetch_running(self.git_store(cx).as_ref(), cx)
+    }
+
+    /// Marks this popup's git store as fetching, the same state `start_fetch`
+    /// sets, so a test can hold the running-fetch state deterministically
+    /// instead of racing a real fetch.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mark_fetch_running_for_tests(&self, cx: &mut App) {
+        if let Some(git_store) = self.git_store(cx) {
+            cx.default_global::<RunningFetches>()
+                .0
+                .insert(git_store.entity_id());
+        }
     }
 
     /// IntelliJ's search field turns its text red when nothing matches the query.
@@ -1175,19 +1166,7 @@ impl BranchesDelegate {
             })
             .collect();
         cx.spawn(async move |_, cx| {
-            let mut failures = Vec::new();
-            let mut cancelled = false;
-            for (name, receiver) in receivers {
-                let error = match receiver.await {
-                    Ok(Ok(_)) => continue,
-                    Ok(Err(error)) => error,
-                    Err(canceled) => anyhow::Error::new(canceled),
-                };
-                match crate::branch_operations::failure_text(&error) {
-                    Some(text) => failures.push((name, text.trim().to_string())),
-                    None => cancelled = true,
-                }
-            }
+            let (failures, cancelled) = super::fetch_notice::fetch_failures(receivers).await;
             cx.update(|cx| {
                 cx.default_global::<RunningFetches>()
                     .0
@@ -1195,7 +1174,10 @@ impl BranchesDelegate {
                 if cancelled && failures.is_empty() {
                     return;
                 }
-                context.notify(fetch_result_notice(&failures, several), cx);
+                context.notify(
+                    super::fetch_notice::fetch_result_notice(&failures, several),
+                    cx,
+                );
             });
         })
         .detach();
