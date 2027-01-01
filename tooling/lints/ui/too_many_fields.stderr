@@ -1,0 +1,34 @@
+warning: struct ElevenFields has 11 fields, limit 10: group what belongs together into types of their own
+  --> $DIR/too_many_fields.rs:10:8
+   |
+LL | struct ElevenFields {
+   |        ^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn too-many-fields`
+
+warning: struct ElevenTuple has 11 fields, limit 10: group what belongs together into types of their own
+  --> $DIR/too_many_fields.rs:24:8
+   |
+LL | struct ElevenTuple(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8);
+   |        ^^^^^^^^^^^
+
+warning: variant ManyFieldVariants::StructVariant has 11 fields, limit 10: group what belongs together into types of their own
+  --> $DIR/too_many_fields.rs:27:5
+   |
+LL |     StructVariant {
+   |     ^^^^^^^^^^^^^
+
+warning: variant ManyFieldVariants::TupleVariant has 12 fields, limit 10: group what belongs together into types of their own
+  --> $DIR/too_many_fields.rs:40:5
+   |
+LL |     TupleVariant(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8),
+   |     ^^^^^^^^^^^^
+
+warning: struct ReprCNotListed has 11 fields, limit 10: group what belongs together into types of their own
+  --> $DIR/too_many_fields.rs:47:8
+   |
+LL | struct ReprCNotListed {
+   |        ^^^^^^^^^^^^^^
+
+warning: 5 warnings emitted
+
