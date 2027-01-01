@@ -1,12 +1,15 @@
 //! A narrow rail left of the scrollbar: one short mark for each message you sent, the one in
-//! sight lit. Clicking a mark puts that message at the top.
+//! sight lit. Clicking a mark puts that message at the top; the rail can be focused too, and
+//! the arrows then move between the marks, `Enter` jumps, and `Esc` returns to the field.
 
 use std::collections::BTreeSet;
 
 use super::super::attachments::without_all_markers;
 use super::*;
 use crate::design;
+use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use theme::ActiveTheme as _;
+use ui::keyboard_focus_ring;
 use util::ResultExt as _;
 
 /// The beginning of `text`: at most `max_chars` characters, cut on a whole character so a
@@ -229,11 +232,81 @@ impl Timeline {
             .into_any_element()
     }
 
+    pub(in crate::thread_view) fn rail_is_focused(&self, window: &Window) -> bool {
+        self.rail_focus.is_focused(window)
+    }
+
+    /// The shown mark of the rail, as an index among your messages: the keyboard's mark, or
+    /// in its stead the nearest shown mark to the message in sight, so that the steps begin
+    /// at the highlighted mark.
+    fn shown_prompt(&self, prompts: &[usize], shown: &[usize], active: usize) -> usize {
+        let wanted = match self.focused_prompt {
+            Some(index) if shown.contains(&index) => index,
+            _ => active,
+        };
+        if shown.contains(&wanted) {
+            return wanted;
+        }
+        shown
+            .iter()
+            .copied()
+            .min_by_key(|&index| index.abs_diff(wanted))
+            .unwrap_or(active)
+            .min(prompts.len().saturating_sub(1))
+    }
+
+    /// Moves the keyboard between the marks, clamping at the first and the last one.
+    fn step_rail(
+        &mut self,
+        step: isize,
+        prompts: &[usize],
+        shown: &[usize],
+        active: usize,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.shown_prompt(prompts, shown, active);
+        let Some(position) = shown.iter().position(|&index| index == current) else {
+            return;
+        };
+        let last = shown.len().saturating_sub(1);
+        let next = (position as isize + step).clamp(0, last as isize) as usize;
+        self.focused_prompt = shown.get(next).copied();
+        cx.notify();
+    }
+
+    /// Jumps to the mark whose preview stands, as a click on it does: the keyboard's mark
+    /// while it is still shown, and in its stead the mark in sight.
+    fn confirm_rail(
+        &mut self,
+        prompts: &[usize],
+        shown: &[usize],
+        active: usize,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.shown_prompt(prompts, shown, active);
+        let Some(&row) = prompts.get(index) else {
+            return;
+        };
+        self.hovered_prompt = None;
+        self.focused_prompt = Some(index);
+        self.scroll_to_row(row, cx);
+    }
+
+    /// Gives the keyboard back to the message field and takes the preview away.
+    fn leave_rail(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.focused_prompt = None;
+        cx.emit(TimelineEvent::RailGone);
+        cx.notify();
+    }
+
     /// The marks for `prompts`, the one at `active` lit, over a rail `height` high.
     pub(in crate::thread_view) fn render_message_rail(
         &self,
         height: Pixels,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let prompts = self.prompt_rows(cx);
         if prompts.len() < 2 {
@@ -247,11 +320,57 @@ impl Timeline {
         };
         let shown = marks(prompts.len(), slot, height, active);
         let shown_count = shown.len();
+        let is_focused = self.rail_is_focused(window);
+        let shown_prompt = self.shown_prompt(&prompts, &shown, active);
         let fill = cx.theme().colors().text_muted;
         let active_fill = ui::strong_text(cx);
+        let ring_color = cx.theme().colors().border_focused;
+        let step_prompts = std::rc::Rc::new(prompts.clone());
+        let step_shown = std::rc::Rc::new(shown.clone());
+        let step_active = active;
+        let confirm_prompts = step_prompts.clone();
+        let confirm_shown = step_shown.clone();
+        let next_prompts = step_prompts.clone();
+        let next_shown = step_shown.clone();
         let mut container = div()
             .id("thread-message-rail")
             .debug_selector(|| "thread-message-rail".into())
+            .key_context("AgentMessageRail")
+            .track_focus(&self.rail_focus)
+            .tab_index(-1)
+            .role(gpui::Role::ListBox)
+            .aria_label("Your messages")
+            .capture_action(cx.listener(move |this, _: &SelectNext, window, cx| {
+                this.step_rail(1, &next_prompts, &next_shown, step_active, window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(move |this, _: &SelectPrevious, window, cx| {
+                this.step_rail(-1, &step_prompts, &step_shown, step_active, window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(move |this, _: &Confirm, window, cx| {
+                this.confirm_rail(&confirm_prompts, &confirm_shown, step_active, window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(move |this, _: &Cancel, window, cx| {
+                this.leave_rail(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(
+                move |_: &mut Self, _: &editor::actions::Tab, window, cx| {
+                    window.focus_next(cx);
+                    cx.stop_propagation();
+                },
+            ))
+            .capture_action(cx.listener(
+                move |_: &mut Self, _: &editor::actions::Backtab, window, cx| {
+                    window.focus_prev(cx);
+                    cx.stop_propagation();
+                },
+            ))
+            .when(is_focused, |container| {
+                container.shadow(vec![keyboard_focus_ring(ring_color)])
+            })
             .relative()
             .w(design::MESSAGE_RAIL_WIDTH)
             .h(height)
@@ -278,6 +397,8 @@ impl Timeline {
                 pitch,
             );
             let hovered = self.hovered_prompt == Some(index);
+            let keyboard = is_focused && index == shown_prompt;
+            let previewed = hovered || keyboard;
             let hit_timeline = self.this.clone();
             let hit = div()
                 .id(SharedString::from(format!("message-mark-hit-{index}")))
@@ -306,13 +427,17 @@ impl Timeline {
                             .log_err();
                     }
                 })
-                .when(hovered, |hit| {
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .when(previewed, |hit| {
                     hit.child(self.render_message_preview(row, cx))
                 })
                 .on_click(move |_, _, cx| {
                     hit_timeline
                         .update(cx, |this, cx| {
                             this.hovered_prompt = None;
+                            this.focused_prompt = None;
                             this.scroll_to_row(row, cx);
                         })
                         .log_err();
@@ -335,7 +460,7 @@ impl Timeline {
     /// even slots over the height the list has above the composer.
     pub(super) fn render_message_rail_row(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bounds = self.list.viewport_bounds();
@@ -346,10 +471,27 @@ impl Timeline {
             cx.notify();
         }
         let rail = if visible {
-            self.render_message_rail(height, cx)
+            self.render_message_rail(height, window, cx)
         } else {
             None
         };
+        if !visible && self.rail_focus.is_focused(window) {
+            self.focused_prompt = None;
+            let timeline = self.this.clone();
+            let rail_focus = self.rail_focus.clone();
+            window.defer(cx, move |window, cx| {
+                if rail_focus.is_focused(window) {
+                    timeline
+                        .update(cx, |this, cx| {
+                            this.focused_prompt = None;
+                            cx.emit(TimelineEvent::RailGone);
+                            cx.notify();
+                        })
+                        .log_err();
+                }
+            });
+            cx.notify();
+        }
         let mut row = h_flex()
             .absolute()
             .top_0()

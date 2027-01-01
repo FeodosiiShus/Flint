@@ -190,6 +190,8 @@ fn message_is_long(text: &str) -> bool {
 pub(crate) enum TimelineEvent {
     OpenedSubagent(Option<EntryKey>),
     TextsChanged,
+    /// The rail went away under the keyboard, so the message field takes the focus.
+    RailGone,
     /// A picture or a video to show beside the conversation.
     OpenFile(std::path::PathBuf),
 }
@@ -233,6 +235,10 @@ pub(crate) struct Timeline {
     pub(super) opened: Option<OpenedSubagent>,
     /// The message whose mark of the rail is pointed at, among your messages.
     pub(super) hovered_prompt: Option<usize>,
+    /// The message whose mark of the rail the keyboard is on, among your messages. Its
+    /// preview stands while the rail is focused, and none stands when it is not.
+    pub(super) focused_prompt: Option<usize>,
+    pub(super) rail_focus: FocusHandle,
     pub(super) link_menu: Option<LinkMenu>,
     this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
@@ -261,6 +267,7 @@ pub(crate) struct Timeline {
     pub(crate) renders: usize,
     #[cfg(test)]
     pub(crate) rows_synced: usize,
+    _rail_focus_subscription: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,6 +279,7 @@ impl Timeline {
         pulses: Pulses,
         permission_prompts: Entity<PermissionPrompts>,
         clocks: SubagentClocks,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         // Entries nobody was told of yet are counted here, and must not be heard of again.
@@ -324,6 +332,15 @@ impl Timeline {
         let shown_status = thread.read(cx).status.clone();
         let starting_since =
             matches!(shown_status, ThreadStatus::Starting).then(|| cx.background_executor().now());
+        let rail_focus = cx.focus_handle().tab_index(-1).tab_stop(true);
+        let _rail_focus_subscription = cx.on_focus(&rail_focus, window, |this, _, cx| {
+            let prompts = this.prompt_rows(cx);
+            if !prompts.is_empty() {
+                let active = this.active_prompt(&prompts);
+                this.focused_prompt = Some(active);
+            }
+            cx.notify();
+        });
         let stored_tail = thread.read(cx).stored_tail().cloned();
         let mut this = Self {
             thread,
@@ -349,6 +366,8 @@ impl Timeline {
             keyword_shimmer: KeywordShimmer::default(),
             opened: None,
             hovered_prompt: None,
+            focused_prompt: None,
+            rail_focus,
             link_menu: None,
             this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
@@ -370,6 +389,7 @@ impl Timeline {
             renders: 0,
             #[cfg(test)]
             rows_synced: 0,
+            _rail_focus_subscription,
             _subscriptions: subscriptions,
         };
         this.reset_rows(cx);
@@ -543,6 +563,31 @@ impl Timeline {
             }
             ThreadEvent::EntriesRemoved(rows) => {
                 self.hovered_prompt = None;
+                // The keyboard stays on its message: only when the removed rows take its
+                // own prompt away does it give that mark up, and prompts removed before
+                // it move the mark down by that many places.
+                if let Some(focused) = self.focused_prompt {
+                    // The thread has already taken the entries out, so its rows are the
+                    // ones after the removal. Ours are still the ones before it, and the
+                    // removed range speaks of those.
+                    let prompts = self
+                        .keys
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(row, key)| {
+                            matches!(key, Some(EntryKey::User { .. })).then_some(row)
+                        })
+                        .collect::<Vec<_>>();
+                    self.focused_prompt = prompts.get(focused).copied().and_then(|chosen| {
+                        (!rows.contains(&chosen)).then(|| {
+                            focused
+                                - prompts
+                                    .iter()
+                                    .filter(|&&row| row < chosen && rows.contains(&row))
+                                    .count()
+                        })
+                    });
+                }
                 self.list.splice(rows.clone(), 0);
                 self.keys.drain(rows.clone());
                 self.messages.drain(rows.clone());
@@ -559,6 +604,7 @@ impl Timeline {
             }
             ThreadEvent::EntriesReset => {
                 self.hovered_prompt = None;
+                self.focused_prompt = None;
                 let tail = self.stored_tail.take();
                 let place = tail
                     .as_ref()

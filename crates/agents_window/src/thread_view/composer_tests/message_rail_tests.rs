@@ -1,9 +1,43 @@
 //! The rail at the right of the conversation: one mark for each of your messages, the one in
-//! sight lit, and a click that puts that message at the top.
+//! sight lit, a click that puts that message at the top, and the keyboard that does the same.
 
 use super::controls_tests::idle_agent;
 use super::view_tests::{answer, two_running_subagents, user};
 use super::*;
+
+fn rail_is_focused(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+    view.update_in(cx, |view, window, cx| {
+        view.timeline.read(cx).rail_is_focused(window)
+    })
+}
+
+fn composer_is_focused(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+    view.update_in(cx, |view, window, cx| {
+        view.composer.focus_handle(cx).is_focused(window)
+    })
+}
+
+fn focus_rail(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+    view.update_in(cx, |view, window, cx| {
+        let rail_focus = view.timeline.read(cx).rail_focus.clone();
+        window.focus(&rail_focus, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+}
+
+fn rail_entries(cx: &mut VisualTestContext) -> Vec<crate::thread::ThreadEntry> {
+    (0..5)
+        .flat_map(|index| {
+            [
+                user(&format!("question {index} about the build")),
+                answer(&format!("answer {index} says it passes"), cx),
+                answer(&"Some text.\n\n".repeat(30), cx),
+            ]
+        })
+        .collect()
+}
 
 fn marks(cx: &mut VisualTestContext) -> Vec<(usize, gpui::Bounds<gpui::Pixels>)> {
     cx.debug_bounds_with_prefix("message-mark-")
@@ -502,5 +536,301 @@ async fn jumping_by_the_rail_while_the_agent_writes_does_not_pull_back_to_the_en
     assert!(
         !has_bounds(cx, "thread-jump-to-latest"),
         "jump to latest works as before"
+    );
+}
+
+/// The rail takes the keyboard: the arrows begin at the mark in sight and stop at the ends,
+/// `Enter` jumps to the chosen message, and `Esc` gives the keyboard back to the message field.
+#[gpui::test]
+async fn the_rail_uses_the_keyboard_beginning_at_the_mark_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    let entries = rail_entries(cx);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "thread-message-rail");
+    assert!(
+        !has_bounds(cx, "message-preview-9"),
+        "no preview says the rail really has the keyboard"
+    );
+
+    focus_rail(&view, cx);
+    assert!(rail_is_focused(&view, cx), "the rail is focused");
+    // The second message is at the top: its mark is the highlighted one the arrows begin at.
+    click_at(cx, "message-mark-1");
+    draw(cx);
+    focus_rail(&view, cx);
+
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "message-preview-0");
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "message-preview-0");
+    assert!(
+        !has_bounds(cx, "message-preview-3"),
+        "the first mark stops the way up"
+    );
+
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "message-preview-6");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        scroll_top(&view, cx),
+        (6, px(0.)),
+        "the third message is at the top"
+    );
+    assert_bounds(cx, "message-preview-6");
+    assert!(rail_is_focused(&view, cx), "the keyboard stays on the rail");
+
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "message-preview-9");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(
+        composer_is_focused(&view, cx),
+        "Esc returns to the message field"
+    );
+    assert!(
+        !has_bounds(cx, "message-preview-9"),
+        "Esc takes the preview away"
+    );
+    assert_eq!(scroll_top(&view, cx), (6, px(0.)), "Esc does not jump");
+}
+
+/// While the rail is focused, an entry before the chosen mark being removed — as when a
+/// queued message is steered into the running turn — keeps the keyboard on its message:
+/// the preview stays there and `Enter` jumps there, not to the message in sight.
+#[gpui::test]
+async fn removing_an_entry_before_the_chosen_mark_keeps_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    let entries = rail_entries(cx);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    // The second message is at the top; step down to the third, so the chosen mark is not
+    // the one in sight, and remember the row it stands at.
+    click_at(cx, "message-mark-1");
+    draw(cx);
+    focus_rail(&view, cx);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "message-preview-6");
+
+    // An entry before the chosen prompt goes away, as a steered queued message does.
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.remove(0);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(rail_is_focused(&view, cx), "the keyboard stays on the rail");
+    assert_bounds(cx, "message-preview-5");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        scroll_top(&view, cx),
+        (5, px(0.)),
+        "Enter jumps to the chosen message, now one entry up"
+    );
+}
+
+/// With more messages than fit the rail, scrolling while the rail is focused takes the
+/// keyboard's mark out of the shown set; the preview then stands at the message in sight, and
+/// `Enter` jumps to that message, not back to the stale one.
+#[gpui::test]
+async fn enter_jumps_to_the_previewed_message_when_the_rail_is_dense(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    let entries = (0..200)
+        .map(|index| user(&format!("message {index}")))
+        .collect();
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    // The second message is at the top: its mark is the highlighted one the arrows begin at.
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(1, cx));
+    });
+    draw(cx);
+    draw(cx);
+    focus_rail(&view, cx);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    let keyboard = view.read_with(cx, |view, cx| view.timeline.read(cx).focused_prompt);
+    assert!(
+        keyboard.is_some_and(|index| index > 1),
+        "the chosen mark: {keyboard:?}"
+    );
+    let keyboard = keyboard.unwrap_or_default();
+    assert_bounds(cx, &format!("message-preview-{keyboard}"));
+
+    // ⇧PageDown while the rail is focused scrolls to the next of your messages, and a
+    // shorter window then picks fewer marks: the keyboard's mark is no longer shown.
+    cx.simulate_keystrokes("shift-pagedown");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    cx.simulate_keystrokes("shift-pagedown");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    let scrolled_to = scroll_top(&view, cx).0;
+    cx.simulate_resize(gpui::size(px(1500.), px(500.)));
+    draw(cx);
+    draw(cx);
+    assert!(
+        !marks(cx).iter().any(|(index, _)| *index == keyboard),
+        "the chosen mark is no longer shown"
+    );
+    let scrolled_to = scroll_top(&view, cx).0.max(scrolled_to);
+    let mut shown: Vec<usize> = cx
+        .debug_bounds_with_prefix("message-preview-")
+        .into_iter()
+        .filter_map(|(name, _)| {
+            name.strip_prefix("message-preview-")?
+                .split('-')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+        .collect();
+    shown.sort();
+    shown.dedup();
+    assert_eq!(shown.len(), 1, "one preview stands: {shown:?}");
+    let previewed = shown[0];
+    assert_eq!(
+        previewed, scrolled_to,
+        "the preview stands at the message in sight"
+    );
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        scroll_top(&view, cx),
+        (previewed, px(0.)),
+        "Enter jumps to the message whose preview stands"
+    );
+}
+
+/// Tabbing reaches the rail and shows it, and Tab again leaves it for the next control.
+#[gpui::test]
+async fn tabbing_reaches_the_rail_and_shows_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    let entries = rail_entries(cx);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "thread-message-rail");
+    assert!(composer_is_focused(&view, cx), "the field starts focused");
+
+    // As in the conversation itself: a click there takes the keyboard off the field, and
+    // Tab then goes through the controls, the rail among them.
+    let timeline = assert_bounds(cx, "thread-timeline");
+    cx.simulate_click(
+        timeline.left_center() + gpui::point(px(3.), px(0.)),
+        gpui::Modifiers::none(),
+    );
+    draw(cx);
+
+    let mut tabbed = false;
+    for _ in 0..24 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        if rail_is_focused(&view, cx) {
+            tabbed = true;
+            break;
+        }
+    }
+    draw(cx);
+    draw(cx);
+    assert!(tabbed, "tabbing reaches the rail");
+    assert_bounds(cx, "thread-message-rail");
+
+    // In this window the rail is the only tab stop, so Tab wraps back to it; what it must
+    // not do is step through the marks as ↑ and ↓ do.
+    let before = view.read_with(cx, |view, cx| view.timeline.read(cx).focused_prompt);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    let after = view.read_with(cx, |view, cx| view.timeline.read(cx).focused_prompt);
+    assert_eq!(
+        after, before,
+        "Tab does not step through the marks; it leaves the rail"
+    );
+}
+
+/// When the rail goes away under the keyboard, the focus goes to the message field.
+#[gpui::test]
+async fn a_rail_that_goes_away_gives_the_focus_to_the_message_field(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    let entries = rail_entries(cx);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "thread-message-rail");
+
+    focus_rail(&view, cx);
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "message-preview-9");
+
+    cx.simulate_resize(gpui::size(px(850.), px(900.)));
+    draw(cx);
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-message-rail"),
+        "too narrow for the rail"
+    );
+    assert!(
+        composer_is_focused(&view, cx),
+        "the focus goes to the message field"
+    );
+    assert!(
+        !has_bounds(cx, "message-preview-9"),
+        "and no preview stands"
     );
 }

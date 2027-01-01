@@ -234,6 +234,7 @@ impl ThreadView {
                 pulses.clone(),
                 permission_prompts.clone(),
                 subagent_clocks.clone(),
+                window,
                 cx,
             )
         });
@@ -312,6 +313,7 @@ impl ThreadView {
                         }
                     }
                     TimelineEvent::TextsChanged => {}
+                    TimelineEvent::RailGone => window.focus(&this.composer.focus_handle(cx), cx),
                     TimelineEvent::OpenFile(path) => this.open_in_panel(path.clone(), window, cx),
                 },
             ),
