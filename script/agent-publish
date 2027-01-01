@@ -219,9 +219,20 @@ if [ -n "$result" ]; then
     download "$result" "${folder}/result"
     verdict="$(head -n 1 "${folder}/result/verdict" 2> /dev/null || true)"
     if [ "$verdict" = "STOPPED" ]; then exit; fi
-    # What came after the last candidate.
-    if apply "${folder}/result" && [ "$code" != "$pushed_code" ]; then
-        if [ "$(git rev-parse HEAD)" = "$start" ]; then pushed="$start"; else push "${names}-end"; fi
+    # What came after the last candidate. What the reviews say is about this code, so a candidate before it never
+    # stands in for it. Without a verdict the session failed, and script/agent-judge says what comes next.
+    if ! apply "${folder}/result"; then
+        if [ -n "$verdict" ]; then
+            echo "::error::The last result of the session, \"${verdict}\", can't be rebuilt from its patch, so nothing was checked or merged for it. ${branch} has an earlier state of the change, if anything." |
+                tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+        fi
+    elif [ "$(git rev-parse HEAD)" = "$start" ]; then
+        # The session took back whatever it had tried.
+        if [ -n "$pushed" ] && [ "$pushed" != "$start" ]; then send; fi
+        pushed="$start"
+    elif [ "$code" != "$pushed_code" ]; then
+        push "${names}-end"
     fi
 fi
 if [ -z "$pushed" ]; then exit; fi

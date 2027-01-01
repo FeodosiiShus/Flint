@@ -37,7 +37,11 @@ TEST_ATTRIBUTE = re.compile(r"#\[\s*(\w+::)*(\w+_)?test\b|#\[cfg\((?!.*not\(test
 FUNCTION = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
 ITEMS = ("attribute_item", "const_item", "enum_item", "function_item", "impl_item", "macro_invocation",
          "mod_item", "static_item", "struct_item", "trait_item", "type_item", "use_declaration")
-RULE = json.dumps({"id": "item", "language": "rust", "rule": {"any": [{"kind": kind} for kind in ITEMS]}})
+COMMENTS = ("line_comment", "block_comment")
+# Every byte of these counts. What the parser can't read may be a literal as well.
+LITERALS = ("string_literal", "raw_string_literal", "char_literal", "ERROR")
+RULES = "\n---\n".join(json.dumps({"id": name, "language": "rust", "rule": {"any": [{"kind": kind} for kind in kinds]}})
+                       for name, kinds in (("item", ITEMS), ("comment", COMMENTS), ("literal", LITERALS)))
 # "FAIL [   0.004s] (1/5) editor editor::tests::name", also with "TRY 2" before it.
 RESULT = re.compile(r"^ +(?:TRY \d+ )?(PASS|FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[[^\]]*\](?: +\([ \d]+/[ \d]+\))? +(\S+) (\S+)$")
 
@@ -154,14 +158,24 @@ def is_test(tree, path):
     return bool(sides) and all(is_test_file(side, path) for side in sides)
 
 
+@functools.lru_cache(maxsize=None)
+def parsed(source):
+    """Of a Rust file, in order: {"item": [(start, end, text)], "exact": [(start, end, whether its bytes count)]}"""
+    found = {"item": [], "comment": [], "literal": []}
+    if source:
+        output = subprocess.run(["ast-grep", "scan", "--stdin", "--json=stream", "--inline-rules", RULES],
+                                input=source, check=True, capture_output=True).stdout
+        for match in map(json.loads, output.splitlines()):
+            place = match["range"]["byteOffset"]
+            found[match["ruleId"]].append((place["start"], place["end"], match["text"]))
+    exact = [(*span[:2], False) for span in found["comment"]] + [(*span[:2], True) for span in found["literal"]]
+    # Of two that begin at the same place the one around the other comes first.
+    return {"item": sorted(found["item"]), "exact": sorted(exact, key=lambda span: (span[0], -span[1]))}
+
+
 def test_items(source):
     """The test functions and other test code of a Rust file, as (start, end, function name or None)."""
-    if not source:
-        return []
-    output = subprocess.run(["ast-grep", "scan", "--stdin", "--json=stream", "--inline-rules", RULE],
-                            input=source, check=True, capture_output=True).stdout
-    matches = [json.loads(line) for line in output.splitlines()]
-    spans = sorted((m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"], m["text"]) for m in matches)
+    spans = parsed(source)["item"]
     attributes, ends = [], []
     found = []
     for start, end, text in spans:
@@ -183,19 +197,30 @@ def test_items(source):
     return found
 
 
-def normal(source):
-    """Without comments of their own lines and without layout."""
-    return b" ".join(b" ".join(line for line in source.splitlines() if not line.lstrip().startswith(b"//")).split())
+def normal(source, start, end):
+    """A part of a Rust file without comments and layout, but with its literals as they are."""
+    kept, done = [], start
+    for first, last, literal in parsed(source)["exact"]:
+        # A whole part can stand inside something that the parser can't read.
+        first, last = max(first, start), min(last, end)
+        if first >= last or first < done:
+            continue
+        kept.append(b" ".join(source[done:first].split()))
+        if literal:
+            kept.append(source[first:last])
+        done = last
+    kept.append(b" ".join(source[done:end].split()))
+    return b" ".join(part for part in kept if part)
 
 
 def without_tests(source):
     kept, done = [], 0
     for start, end, _ in test_items(source):
         if start >= done:
-            kept.append(source[done:start])
+            kept.append(normal(source, done, start))
         done = max(done, end)
-    kept.append(source[done:])
-    return normal(b"".join(kept))
+    kept.append(normal(source, done, len(source)))
+    return b" ".join(part for part in kept if part)
 
 
 def changed(tree):
@@ -231,7 +256,7 @@ def new_cases(tree):
 
     def cases(revision, path):
         source = text_at(revision, path)
-        return [(name, normal(source[start:end])) for start, end, name in test_items(source) if name]
+        return [(name, normal(source, start, end)) for start, end, name in test_items(source) if name]
 
     # A test that only moved to another file is not new.
     old = {case for path in paths for case in cases(since, path)}
@@ -270,7 +295,7 @@ def test_code(source):
             continue
         done = end
         if start and source[start - 1:start] != b"\n":
-            nested.append(normal(source[start:end]))
+            nested.append(normal(source, start, end))
             continue
         while start and source[:start - 1].rpartition(b"\n")[2].startswith(b"///"):
             start = source[:start - 1].rfind(b"\n") + 1
