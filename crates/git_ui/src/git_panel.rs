@@ -2911,6 +2911,7 @@ mod tests {
                 .scan_complete()
         })
         .await;
+        cx.executor().run_until_parked();
         cx.run_until_parked();
     }
 

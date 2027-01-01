@@ -683,7 +683,7 @@ impl CommitModal {
             )
             .when(has_repository && !batch_commit, |this| {
                 this.child(self.render_commit_and_push_button(
-                    footer_state.clone(),
+                    footer_state,
                     focus_handle.clone(),
                     cx,
                 ))
@@ -721,7 +721,6 @@ impl CommitModal {
                 .style(ButtonStyle::Secondary)
                 .disabled(!can_commit || self.working)
                 .tooltip({
-                    let focus_handle = focus_handle.clone();
                     let push_label = commit_and_push_label(commit_label);
                     move |_window, cx| {
                         if can_commit {
@@ -729,7 +728,7 @@ impl CommitModal {
                                 push_label,
                                 None,
                                 "git commit … && git push".to_string(),
-                                &focus_handle.clone(),
+                                &focus_handle,
                                 cx,
                             )
                         } else {

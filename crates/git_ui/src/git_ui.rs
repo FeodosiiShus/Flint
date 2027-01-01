@@ -197,8 +197,6 @@ pub fn init(cx: &mut App) {
         );
 
         git_ui_actions::register_git_actions(workspace, cx);
-        workspace.register_action(show_ref_picker);
-        text_diff_view::register(workspace);
     })
     .detach();
 }
@@ -611,7 +609,7 @@ impl Render for RefPickerModal {
     }
 }
 
-fn show_ref_picker(
+pub(crate) fn show_ref_picker(
     workspace: &mut Workspace,
     _: &git::ViewCommit,
     window: &mut Window,

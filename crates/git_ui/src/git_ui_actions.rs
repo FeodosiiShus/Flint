@@ -8,6 +8,9 @@ pub(crate) fn register_git_actions(workspace: &mut Workspace, cx: &mut App) {
     if !project.is_via_collab() {
         register_collab_actions(workspace);
     }
+    register_stash_and_stage_actions(workspace);
+    workspace.register_action(crate::show_ref_picker);
+    crate::text_diff_view::register(workspace);
 }
 
 fn register_collab_actions(workspace: &mut Workspace) {
@@ -70,7 +73,6 @@ fn register_collab_actions(workspace: &mut Workspace) {
             git_panel::RemoteOperations.pull(panel, true, window, cx);
         });
     });
-    register_stash_and_stage_actions(workspace);
 }
 
 fn register_panel_action<A, F>(workspace: &mut Workspace, apply: F)
