@@ -50,6 +50,7 @@ if [ -n "${AGENT_TASK_CHECKS:-}" ]; then
     found="$("$AGENT_TASK_CHECKS" "$AGENT_TASK_SINCE" 2>&1 | tail -n 60 || true)"
 fi
 
+"${AGENT_TASK_LEFTOVERS:-true}"
 # An index of its own, because the one of the repository belongs to the task.
 GIT_INDEX_FILE="$(mktemp)"
 export GIT_INDEX_FILE
