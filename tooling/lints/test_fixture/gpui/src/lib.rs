@@ -121,10 +121,28 @@ impl<T> WeakEntity<T> {
         &self,
         _cx: &mut C,
         _f: impl FnOnce(&mut T, &mut Context<T>) -> R,
-    ) -> Result<R, ()> {
+    ) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn update_in<R, C: AppContext>(
+        &self,
+        _cx: &mut C,
+        _f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+    ) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn read_with<R, C: AppContext>(
+        &self,
+        _cx: &C,
+        _f: impl FnOnce(&T, &App) -> R,
+    ) -> Result<R, anyhow::Error> {
         unimplemented!()
     }
 }
+
+pub use anyhow;
 
 // --- Render traits ---
 

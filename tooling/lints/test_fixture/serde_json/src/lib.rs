@@ -1,7 +1,26 @@
 //! Minimal stand-in for the real `serde_json` crate. Like there, reading a
 //! missing key gives `Null`, and only `IndexMut` panics.
 
+use std::fmt;
 use std::ops::{Index, IndexMut};
+
+pub mod error {
+    use std::fmt;
+
+    #[derive(Debug)]
+    pub struct Error;
+
+    impl fmt::Display for Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "serde_json error")
+        }
+    }
+
+    impl std::error::Error for Error {}
+}
+
+pub use error::Error;
+
 
 pub enum Value {
     Null,
