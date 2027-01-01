@@ -66,6 +66,13 @@ use rpc::{
     AnyProtoClient,
     proto::{self, split_worktree_update},
 };
+mod normalized_path;
+mod root_name;
+mod root_repo;
+pub use normalized_path::NormalizedEntryLookup;
+pub(crate) use normalized_path::on_disk_path;
+use root_name::root_name_from_abs_path;
+pub use root_repo::{discover_root_repo_common_dir, discover_root_repo_metadata};
 pub use settings::WorktreeId;
 use settings::{Settings, SettingsLocation, SettingsStore};
 use smallvec::{SmallVec, smallvec};
@@ -115,42 +122,6 @@ fn gitignore_rel_path() -> &'static RelPath {
 
 fn dot_git_rel_path() -> &'static RelPath {
     RelPath::from_unix_str(DOT_GIT).expect("DOT_GIT is a valid relative path")
-}
-
-/// The name of the worktree root folder as a relative path. A folder name from
-/// the file system can be missing (the root itself, `/`) or not valid UTF-8;
-/// both keep the empty name the snapshot already falls back to, and a name
-/// that is not a single relative component is logged instead of panicking.
-fn root_name_from_abs_path(abs_path: &Path) -> Arc<RelPath> {
-    abs_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .map_or_else(RelPath::empty_arc, |f| {
-            RelPath::from_unix_str(f).map_or_else(
-                |error| {
-                    log::warn!("worktree root name {f:?} is not a valid relative path: {error}");
-                    RelPath::empty_arc()
-                },
-                Into::into,
-            )
-        })
-}
-
-#[cfg(test)]
-mod root_name_tests {
-    use super::*;
-
-    #[test]
-    fn root_without_a_name_gets_the_empty_name() {
-        assert_eq!(
-            root_name_from_abs_path(Path::new("/")),
-            RelPath::empty_arc()
-        );
-        assert_eq!(
-            root_name_from_abs_path(Path::new("/work/проект")),
-            Arc::from(RelPath::from_unix_str("проект").expect("test path"))
-        );
-    }
 }
 
 fn local_mut(worktree: &mut Worktree) -> Result<&mut LocalWorktree> {
@@ -1892,18 +1863,36 @@ impl LocalWorktree {
         path: &RelPath,
         cx: &Context<Worktree>,
     ) -> Task<Result<LoadedBinaryFile>> {
-        let path = Arc::from(path);
-        let abs_path = self.absolutize(&path);
+        let requested_path: Arc<RelPath> = Arc::from(path);
+        let root_abs_path = self.snapshot.abs_path().clone();
+        let request_snapshot = self.snapshot.clone();
         let fs = self.fs.clone();
-        let entry = self.refresh_entry(path.clone(), None, cx);
-        let is_private = self.is_path_private(&path);
+        let entry = self.refresh_entry(requested_path.clone(), None, cx);
+        let is_private = self.is_path_private(&requested_path);
 
         let worktree = cx.weak_entity();
         cx.background_spawn(async move {
+            // Read and name the file under the name it has on disk: the
+            // refreshed entry when there is one, and otherwise (an excluded
+            // file) the spelling resolved from the file system.
+            let refreshed = entry.await?;
+            let path = match &refreshed {
+                Some(entry) => entry.path.clone(),
+                None => {
+                    on_disk_path(
+                        fs.as_ref(),
+                        &root_abs_path,
+                        &request_snapshot,
+                        &requested_path,
+                    )
+                    .await
+                }
+            };
+            let abs_path = root_abs_path.join(path.as_std_path());
             let content = fs.load_bytes(&abs_path).await?;
 
             let worktree = worktree.upgrade().context("worktree was dropped")?;
-            let file = match entry.await? {
+            let file = match refreshed {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -1935,14 +1924,32 @@ impl LocalWorktree {
 
     #[ztracing::instrument(skip_all)]
     fn load_file(&self, path: &RelPath, cx: &Context<Worktree>) -> Task<Result<LoadedFile>> {
-        let path = Arc::from(path);
-        let abs_path = self.absolutize(&path);
+        let requested_path: Arc<RelPath> = Arc::from(path);
+        let root_abs_path = self.snapshot.abs_path().clone();
+        let request_snapshot = self.snapshot.clone();
         let fs = self.fs.clone();
-        let entry = self.refresh_entry(path.clone(), None, cx);
-        let is_private = self.is_path_private(path.as_ref());
+        let entry = self.refresh_entry(requested_path.clone(), None, cx);
+        let is_private = self.is_path_private(&requested_path);
 
         let this = cx.weak_entity();
         cx.background_spawn(async move {
+            // Read and name the file under the name it has on disk: the
+            // refreshed entry when there is one, and otherwise (an excluded
+            // file) the spelling resolved from the file system.
+            let refreshed = entry.await?;
+            let path = match &refreshed {
+                Some(entry) => entry.path.clone(),
+                None => {
+                    on_disk_path(
+                        fs.as_ref(),
+                        &root_abs_path,
+                        &request_snapshot,
+                        &requested_path,
+                    )
+                    .await
+                }
+            };
+            let abs_path = root_abs_path.join(path.as_std_path());
             // WARN: Temporary workaround for #27283.
             //       We are not efficient with our memory usage per file, and use in excess of 64GB for a 10GB file
             //       Therefore, as a temporary workaround to prevent system freezes, we just bail before opening a file
@@ -1961,7 +1968,7 @@ impl LocalWorktree {
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
             let worktree = this.upgrade().context("worktree was dropped")?;
-            let file = match entry.await? {
+            let file = match refreshed {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -2468,28 +2475,67 @@ impl LocalWorktree {
         if self.settings.is_path_excluded(&path) {
             return Task::ready(Ok(None));
         }
-        let paths = if let Some(old_path) = old_path.as_ref() {
-            vec![old_path.clone(), path.clone()]
-        } else {
-            vec![path.clone()]
-        };
+        let fs = self.fs.clone();
+        let root_abs_path = self.snapshot.abs_path().clone();
+        let settings = self.settings.clone();
+        let requested_path = path;
         let t0 = Instant::now();
-        let mut refresh = self.refresh_entries_for_paths(paths);
-        // todo(lw): Hot foreground spawn
         cx.spawn(async move |this, cx| {
+            let first_paths = match &old_path {
+                Some(old_path) => vec![old_path.clone(), requested_path.clone()],
+                None => vec![requested_path.clone()],
+            };
+            let mut refresh = this
+                .read_with(cx, |this, _| {
+                    Some(this.as_local()?.refresh_entries_for_paths(first_paths))
+                })
+                .ok()
+                .flatten()
+                .context("worktree is not local")?;
             refresh.recv().await;
-            log::trace!("refreshed entry {path:?} in {:?}", t0.elapsed());
-            this.read_with(cx, |this, _| {
-                let entry = this.entry_for_path(&path).cloned();
-                let is_excluded = this
-                    .as_local()
-                    .is_some_and(|this| this.settings.is_path_excluded(&path));
-                anyhow::ensure!(
-                    entry.is_some() || is_excluded,
-                    "Could not find entry in worktree for {path:?} after refresh"
-                );
-                Ok(entry)
-            })?
+            log::trace!("refreshed entry {requested_path:?} in {:?}", t0.elapsed());
+            if let Some(entry) = this.read_with(cx, |this, _| {
+                this.entry_for_path(&requested_path)
+                    .or_else(|| this.entry_for_normalized_path(&requested_path))
+                    .cloned()
+            })? {
+                return Ok(Some(entry));
+            }
+            if settings.is_path_excluded(&requested_path) {
+                return Ok(None);
+            }
+            // Not in the snapshot (an unloaded folder): resolve the spelling
+            // on disk, then scan by that name so its ancestors are found. A
+            // path excluded under its on-disk name likewise opens as an
+            // excluded file; a path with no such file keeps the error that
+            // the load of the file itself reports.
+            let snapshot = this.read_with(cx, |this, _| anyhow::Ok(this.snapshot()))??;
+            let on_disk =
+                on_disk_path(fs.as_ref(), &root_abs_path, &snapshot, &requested_path).await;
+            if on_disk == requested_path {
+                return Ok(None);
+            }
+            if settings.is_path_excluded(&on_disk) {
+                return Ok(None);
+            }
+            let second_paths = match &old_path {
+                Some(old_path) => vec![old_path.clone(), on_disk.clone()],
+                None => vec![on_disk.clone()],
+            };
+            let mut refresh = this
+                .read_with(cx, |this, _| {
+                    Some(this.as_local()?.refresh_entries_for_paths(second_paths))
+                })
+                .ok()
+                .flatten()
+                .context("worktree is not local")?;
+            refresh.recv().await;
+            let entry = this.read_with(cx, |this, _| this.entry_for_path(&on_disk).cloned())?;
+            anyhow::ensure!(
+                entry.is_some(),
+                "Could not find entry in worktree for {requested_path:?} after refresh"
+            );
+            Ok(entry)
         })
     }
 
@@ -7684,53 +7730,6 @@ impl CreatedEntry {
             CreatedEntry::Excluded { .. } => None,
         }
     }
-}
-
-fn parse_gitfile(content: &str) -> anyhow::Result<&Path> {
-    let path = content
-        .strip_prefix("gitdir:")
-        .with_context(|| format!("parsing gitfile content {content:?}"))?;
-    Ok(Path::new(path.trim()))
-}
-
-fn resolve_gitfile_path(dot_git_abs_path: &Path, gitfile_path: &Path) -> PathBuf {
-    if gitfile_path.is_absolute() {
-        gitfile_path.into()
-    } else {
-        dot_git_abs_path
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .join(gitfile_path)
-    }
-}
-
-fn resolve_commondir_path(repository_dir_abs_path: &Path, commondir_path: &str) -> PathBuf {
-    let commondir_path = Path::new(commondir_path.trim());
-    if commondir_path.is_absolute() {
-        commondir_path.into()
-    } else {
-        repository_dir_abs_path.join(commondir_path)
-    }
-}
-
-pub async fn discover_root_repo_common_dir(root_abs_path: &Path, fs: &dyn Fs) -> Option<Arc<Path>> {
-    discover_root_repo_metadata(root_abs_path, fs)
-        .await
-        .map(|(common_dir, _)| common_dir)
-}
-
-async fn discover_root_repo_metadata(
-    root_abs_path: &Path,
-    fs: &dyn Fs,
-) -> Option<(Arc<Path>, bool)> {
-    let root_dot_git = root_abs_path.join(DOT_GIT);
-    if !fs.metadata(&root_dot_git).await.is_ok_and(|m| m.is_some()) {
-        return None;
-    }
-    let dot_git_path: Arc<Path> = root_dot_git.into();
-    let (repository_dir, common_dir) = discover_git_paths(&dot_git_path, fs).await;
-    let is_linked_worktree = repository_dir != common_dir;
-    Some((common_dir, is_linked_worktree))
 }
 
 struct NullWatcher;

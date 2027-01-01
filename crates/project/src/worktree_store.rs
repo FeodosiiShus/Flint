@@ -36,8 +36,8 @@ use util::{
     rel_path::RelPath,
 };
 use worktree::{
-    CreatedEntry, Entry, ProjectEntryId, UpdatedEntriesSet, UpdatedGitRepositoriesSet, Worktree,
-    WorktreeId,
+    CreatedEntry, Entry, NormalizedEntryLookup as _, ProjectEntryId, UpdatedEntriesSet,
+    UpdatedGitRepositoriesSet, Worktree, WorktreeId,
 };
 
 use crate::{ProjectPath, trusted_worktrees::TrustedWorktrees};
@@ -426,6 +426,18 @@ impl WorktreeStore {
         self.worktree_for_id(path.worktree_id, cx)?
             .read(cx)
             .entry_for_path(&path.path)
+    }
+
+    /// Like [`Self::entry_for_path`], but also finds an entry whose name
+    /// differs from the requested path only in Unicode normalization.
+    pub fn entry_for_normalized_path<'a>(
+        &'a self,
+        path: &ProjectPath,
+        cx: &'a App,
+    ) -> Option<&'a Entry> {
+        self.worktree_for_id(path.worktree_id, cx)?
+            .read(cx)
+            .entry_for_normalized_path(&path.path)
     }
 
     pub fn copy_entry(

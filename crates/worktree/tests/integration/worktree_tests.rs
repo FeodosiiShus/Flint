@@ -10,6 +10,7 @@
 mod bare_repository;
 mod changed_ignore_rules;
 mod linked_git_dir;
+mod normalized_name_tests;
 mod worktree_settings_read_only_tests;
 mod worktree_settings_tests;
 

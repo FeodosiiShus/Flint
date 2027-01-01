@@ -7,7 +7,10 @@ use anyhow::Context as _;
 use fs::{Fs, Watcher};
 use util::ResultExt as _;
 
-use crate::{LocalRepositoryEntry, parse_gitfile, resolve_commondir_path, resolve_gitfile_path};
+use crate::{
+    LocalRepositoryEntry,
+    root_repo::{parse_gitfile, resolve_commondir_path, resolve_gitfile_path},
+};
 
 /// How a path under the real path of the root reads through the path the root was opened with.
 ///

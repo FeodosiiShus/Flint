@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 4883 lines")
 )]
 pub mod bookmark_store;
+mod buffer_file_helpers;
 pub mod buffer_store;
 pub mod color_extractor;
 pub mod debounced_delay;
@@ -3687,6 +3688,18 @@ impl Project {
 
     pub fn entry_for_path<'a>(&'a self, path: &ProjectPath, cx: &'a App) -> Option<&'a Entry> {
         self.worktree_store.read(cx).entry_for_path(path, cx)
+    }
+
+    /// Like [`Self::entry_for_path`], but also finds an entry whose name
+    /// differs from the requested path only in Unicode normalization.
+    pub fn entry_for_normalized_path<'a>(
+        &'a self,
+        path: &ProjectPath,
+        cx: &'a App,
+    ) -> Option<&'a Entry> {
+        self.worktree_store
+            .read(cx)
+            .entry_for_normalized_path(path, cx)
     }
 
     pub fn path_for_entry(&self, entry_id: ProjectEntryId, cx: &App) -> Option<ProjectPath> {
