@@ -249,6 +249,34 @@ impl BranchContext {
         })
     }
 
+    /// Like [`Self::save_documents`], but the caller awaits the outcome and
+    /// aborts its operation when saving failed, so a continue never commits
+    /// the staged text while a tab still holds the unsaved edit.
+    pub fn save_documents_or_err(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Task::ready(Ok(()));
+        };
+        let project = workspace.read(cx).project().clone();
+        let buffers: HashSet<Entity<Buffer>> = project
+            .read(cx)
+            .opened_buffers(cx)
+            .into_iter()
+            .filter(|buffer| saves_before_operation(buffer.read(cx)))
+            .collect();
+        if buffers.is_empty() {
+            // Nothing was eligible to save; a dirty buffer that was skipped
+            // (disk conflict, deleted on disk) still holds an edit the
+            // continue would silently leave behind, so refuse by name.
+            return Task::ready(unsaved_documents_error(&project, cx));
+        }
+        let saving_project = project.clone();
+        let saving = project.update(cx, |project, cx| project.save_buffers(buffers, cx));
+        cx.spawn(async move |cx| {
+            saving.await?;
+            cx.update(|cx| unsaved_documents_error(&saving_project, cx))
+        })
+    }
+
     pub fn start_progress(
         &self,
         title: impl Into<SharedString>,
@@ -395,6 +423,37 @@ pub(crate) fn pull_request_target(
         .and_then(|upstream| upstream.remote_name().zip(upstream.branch_name()))
         .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
     Ok((remote.to_string(), source_branch.to_string()))
+}
+
+/// Any file-backed buffer still dirty after saving: either it was never
+/// eligible (`saves_before_operation` skips disk conflicts and missing
+/// files) or saving it failed to clear the dirty flag. The continue must
+/// not proceed while such a tab exists, or its edit would never reach the
+/// commit and nothing would say so.
+fn unsaved_documents_error(project: &Entity<project::Project>, cx: &mut App) -> anyhow::Result<()> {
+    let unsaved: Vec<_> = project
+        .read(cx)
+        .opened_buffers(cx)
+        .into_iter()
+        .filter_map(|buffer| {
+            let buffer = buffer.read(cx);
+            if !buffer.is_dirty() {
+                None
+            } else {
+                buffer
+                    .file()
+                    .and_then(|file| file.as_local())
+                    .map(|file| file.abs_path(cx))
+            }
+        })
+        .collect();
+    match unsaved.first() {
+        Some(path) => Err(anyhow::anyhow!(
+            "Could not save {} before continuing. Resolve its change on disk, save it, and continue again.",
+            path.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 fn saves_before_operation(buffer: &Buffer) -> bool {

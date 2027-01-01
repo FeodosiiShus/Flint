@@ -64,6 +64,9 @@ pipeline="$(cd "$(dirname "$0")" && pwd)"
 export AGENT_TASK_CHECKS="${pipeline}/agent-checks"
 # script/agent-test gives it each run, because a bug fix isn't merged without proof that a test reproduced it.
 export AGENT_TASK_PROOF="${pipeline}/agent-proof"
+export AGENT_TASK_LEFTOVERS="${pipeline}/agent-leftovers"
+# Where the writer tries things out. Not in the work folder, which is uploaded.
+experiments="$(mktemp -d)"
 export AGENT_TASK_TOO_LONG="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
 # The session that writes, once there is one.
 writer=""
@@ -146,6 +149,19 @@ for placeholder in .bash_profile .bashrc .gitconfig .github .idea .mcp.json .pro
     if [ ! -e "$placeholder" ]; then echo "/${placeholder}" >> "$exclude"; fi
 done
 
+# Where no run shows that a test reproduces a bug, script/agent-proof runs the new tests on the code of main.
+# Not next to the reviewers or Clippy: it changes the files that they read, and they judge what it shows.
+prove() {
+    if [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ] && { [ -z "$unknown" ] || [ -n "$judged" ]; }; then return; fi
+    "$AGENT_TASK_PROOF" prove >&2 || echo "The proof could not be run." >&2
+}
+
+# "git add --all", without what doesn't belong to the change.
+add_all() {
+    "$AGENT_TASK_LEFTOVERS"
+    git add --all
+}
+
 message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
@@ -157,16 +173,19 @@ say() {
     while true; do
         if [ "$(wc -l < "$2")" -gt "$answers" ]; then
             answers=$((answers + 1))
-            # A writer that changed the code first can still show that its test reproduces the bug.
+            # A writer whose test proves nothing on the code of main can still change it.
             if [ "$3" = "write" ] && [ "$reminded" = 0 ] && [ -s "$cause" ] && [ ! -s "$red" ] && ((SECONDS < end - 120)) &&
-                [[ "$(tail -n 1 "$2")" == "{"* ]] && [ -z "$("$AGENT_TASK_PROOF" shown)" ]; then
+                [[ "$(tail -n 1 "$2")" == "{"* ]]; then
                 reminded=1
-                message <<< "You aren't done: a bug fix isn't merged without a test that failed without it, and no run shows that:
+                prove
+                if [ -z "$("$AGENT_TASK_PROOF" shown)" ]; then
+                    message <<< "You aren't done: a bug fix isn't merged without a test that fails with the code of main and passes with yours. The workflow has looked for one, also by running your new tests on the code of main with only your test code, and what it found doesn't show that:
 
 $("$AGENT_TASK_PROOF" facts)
 
-Take only the fix out, keep the test as it is, run it, put the fix back and run it again. If the bug can't be reproduced by a test here, or Flint does already what is asked, say so in ${cause} and end. Don't bend a test until it fails."
-                continue
+Change the test so that it compiles without the names that your fix adds, and fails at an assertion for the reason in the report. Then run it. Don't take the fix out for that: the workflow runs the test on the code of main itself. If the bug can't be reproduced by a test here, or Flint does already what is asked, say so in ${cause} and end. Don't bend a test until it fails."
+                    continue
+                fi
             fi
             # One ended with eight red tests, because an earlier stage had broken them. The last line of
             # a session that is over is only a number.
@@ -220,7 +239,7 @@ ask() {
         local call=(timeout --kill-after=10 "$2" claude -p --model "$model" --effort "$effort"
             --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
             --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
-        if [ "$1" = "review" ]; then call+=(Edit); fi
+        if [ "$1" = "review" ]; then call+=(Edit); else call+=(--add-dir "$experiments"); fi
         # The service fails now and then, and the same call works a moment later, in a new session in
         # case it was the old one that failed.
         if [ "$1" != "review" ] && [ -n "$writer" ] && [ "$attempt" = 1 ]; then
@@ -325,7 +344,7 @@ failed_checks() {
 
 save() {
     quick_checks > /dev/null || true
-    git add --all
+    add_all
     git diff --cached --quiet ||
         git -c user.name="agent task" -c user.email="agent@localhost" commit --quiet --message "$title"
     git format-patch --binary --stdout "$base" > "${AGENT_TASK_WORK}/agent-task.patch"
@@ -346,7 +365,12 @@ rm -f "${AGENT_TASK_WORK}/verdict"
 # The first incremental build of a large crate takes minutes. This way it runs while the model still reads.
 AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
 export AGENT_TASK_CRATES
-{ cat "${texts}/writer.md"; code_rules; about_the_code; } > "${AGENT_TASK_WORK}/writer.md"
+{
+    cat "${texts}/writer.md"
+    printf '\nTo try out git or another tool, work in %s, outside the project, with `git -C <folder>` or a script: Claude Code refuses `cd $VARIABLE` followed by `git`.\n\n' "$experiments"
+    code_rules
+    about_the_code
+} > "${AGENT_TASK_WORK}/writer.md"
 { cat "${texts}/reviewer.md"; code_rules; } > "${AGENT_TASK_WORK}/reviewer.md"
 early_build=""
 if [ -n "$AGENT_TASK_CRATES" ]; then
@@ -361,6 +385,11 @@ fi
 finish() {
     if [ -n "$early_build" ]; then kill "$early_build" 2> /dev/null || true; fi
     save
+    rm -rf "$experiments"
+    if [ -s "${AGENT_TASK_WORK}/leftovers" ]; then
+        printf '\n### Left in the project\n\nGit repositories that are not part of the change:\n%s\n' "$(sed 's/^/- /' "${AGENT_TASK_WORK}/leftovers")" |
+            tee -a "$history" >&2
+    fi
 }
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap finish EXIT
@@ -516,9 +545,10 @@ check() {
     local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes
     found="$(quick_checks)"
     # Also shows the reviewers and the build the files that are new.
-    git add --all
+    add_all
     found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
     offer
+    prove
     build_errors > "${AGENT_TASK_WORK}/build-errors" &
     building="$!"
     "${pipeline}/agent-suite" "$AGENT_TASK_WORK" > "${AGENT_TASK_WORK}/failed-tests" &
@@ -578,7 +608,11 @@ $(suspicious)"
 
 judged=""
 wrong=""
+unknown=""
 if [ "${GO_ON:-false}" = "true" ]; then
+    # A branch without notes of an earlier round: no writer has named a cause, and no reviewer has said whether
+    # this is a bug. The first reviewer needs the proof to judge it.
+    if [ ! -s "$history" ]; then unknown=1; fi
     # It also says what CI said.
     if [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
         wrong="$(tail -n +2 "$review")"
@@ -655,7 +689,7 @@ taken_back=""
 while true; do
     if [ -n "$wrong" ]; then
         fixes=$((fixes + 1))
-        git add --all
+        add_all
         before="$(git write-tree)"
         began="$(mktemp)"
         rm -f "$answers"
@@ -664,7 +698,7 @@ while true; do
 
 ${wrong}${taken_back}"
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
-        git add --all
+        add_all
         after="$(git write-tree)"
         broken="$(broken_by_the_fix "$after")"
         if [ -n "$broken" ]; then

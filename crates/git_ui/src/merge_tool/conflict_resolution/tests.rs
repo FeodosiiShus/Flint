@@ -2,7 +2,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2943 lines")
 )]
-use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,11 +22,10 @@ use super::customizer::{
 };
 use super::dialog_texts::{DialogTexts, PaneTitleText, PaneTitleTexts, ShowDetails};
 use super::driver::{
-    ConflictContext, ConflictParams, DialogCycle, DriverEffects, Hook, NextStep, ProceedPlan,
-    RebaseStop, ResolveMode, ResolveOutcome, ResolverBehavior, UnresolvedNotice,
-    classify_rebase_stop, exception_notice, next_step, outcome_for, plain_notification_text,
-    proceed_plan, resolve_conflicts_with, unresolved_after_notification_notice,
-    unresolved_conflicts_notice,
+    ConflictContext, ConflictParams, DialogCycle, Hook, NextStep, ProceedPlan, RebaseStop,
+    ResolveMode, ResolveOutcome, ResolverBehavior, UnresolvedNotice, classify_rebase_stop,
+    exception_notice, next_step, outcome_for, plain_notification_text, proceed_plan,
+    resolve_conflicts_with, unresolved_after_notification_notice, unresolved_conflicts_notice,
 };
 use super::labels::{
     BranchTip, CommitFact, MergeLabels, RefInfo, RepositoryFacts, current_branch_presentable,
@@ -36,7 +34,6 @@ use super::labels::{
 };
 use super::rich_text::{RichSegment, RichStyle, RichText};
 use crate::branch_operations::{BranchNotice, NoticeAction, NoticeSeverity};
-use crate::merge_tool::conflicts_dialog::request::{ConflictsDialogRequest, ConflictsDialogResult};
 
 const HEAD_SHA: &str = "1111111111111111111111111111111111111111";
 const MERGE_HEAD_SHA: &str = "2222222222222222222222222222222222222222";
@@ -2015,93 +2012,8 @@ enum DialogBehavior {
     DropWithoutResult,
 }
 
-#[derive(Default)]
-struct Probe {
-    dialogs: Rc<RefCell<Vec<DialogCall>>>,
-    notices: Rc<RefCell<Vec<BranchNotice>>>,
-}
-
-impl Probe {
-    fn effects(&self, behavior: DialogBehavior) -> DriverEffects {
-        let dialogs = self.dialogs.clone();
-        let notices = Rc::downgrade(&self.notices);
-        DriverEffects {
-            open_dialog: Rc::new(move |request: ConflictsDialogRequest, cx: &mut App| {
-                let ConflictsDialogRequest {
-                    repository,
-                    entries,
-                    texts,
-                    description,
-                    reversed,
-                    on_closed,
-                    ..
-                } = request;
-                dialogs.borrow_mut().push(DialogCall {
-                    paths: entries
-                        .iter()
-                        .map(|entry| entry.path.as_unix_str().to_string())
-                        .collect(),
-                    texts,
-                    description,
-                    reversed,
-                });
-                match behavior {
-                    DialogBehavior::CloseUnresolved {
-                        should_finish_merge,
-                    } => on_closed(
-                        ConflictsDialogResult {
-                            processed_files: Vec::new(),
-                            should_finish_merge,
-                        },
-                        cx,
-                    ),
-                    DialogBehavior::ResolveThenClose {
-                        should_finish_merge,
-                    } => {
-                        let conflicts: Vec<_> = entries
-                            .iter()
-                            .map(|entry| (entry.path.clone(), entry.stages))
-                            .collect();
-                        cx.spawn(async move |cx| {
-                            let accepted = repository.update(cx, |repository, cx| {
-                                repository.accept_conflict_side(conflicts, false, false, cx)
-                            });
-                            accepted.await.expect("the dialog accepts every conflict");
-                            cx.update(|app| {
-                                on_closed(
-                                    ConflictsDialogResult {
-                                        processed_files: Vec::new(),
-                                        should_finish_merge,
-                                    },
-                                    app,
-                                )
-                            });
-                        })
-                        .detach();
-                    }
-                    DialogBehavior::DropWithoutResult => drop(on_closed),
-                }
-            }),
-            notify: Rc::new(move |notice: BranchNotice, _cx: &mut App| {
-                if let Some(notices) = notices.upgrade() {
-                    notices.borrow_mut().push(notice)
-                }
-            }),
-        }
-    }
-
-    fn dialog_count(&self) -> usize {
-        self.dialogs.borrow().len()
-    }
-
-    fn notice_titles(&self) -> Vec<Option<String>> {
-        self.notices
-            .borrow()
-            .iter()
-            .map(|notice| notice.title.as_ref().map(|title| title.to_string()))
-            .collect()
-    }
-}
+mod probe;
+use probe::Probe;
 
 async fn run(
     harness: &Harness,

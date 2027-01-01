@@ -1054,10 +1054,20 @@ impl ProjectItemRegistry {
         self.build_project_item_for_path_fns
             .push(|project, project_path, window, cx| {
                 let project_path = project_path.clone();
-                let is_file = project
+                let entry = project
                     .read(cx)
-                    .entry_for_path(&project_path, cx)
-                    .is_some_and(|entry| entry.is_file());
+                    .entry_for_normalized_path(&project_path, cx)
+                    .cloned();
+                let is_file = entry.as_ref().is_some_and(|entry| entry.is_file());
+                // Open the file under the name it has on disk, so that a
+                // link spelling it differently does not open a second tab.
+                let project_path = entry.map_or_else(
+                    || project_path.clone(),
+                    |entry| ProjectPath {
+                        worktree_id: project_path.worktree_id,
+                        path: entry.path,
+                    },
+                );
                 let entry_abs_path = project.read(cx).absolute_path(&project_path, cx);
                 let is_local = project.read(cx).is_local();
                 let project_item =

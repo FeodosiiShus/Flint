@@ -6,12 +6,12 @@
 pub mod git_dir_watches;
 use git_dir_watches::{is_in_watched_tree, watch_dir_tree, watch_git_dir_subdirectories};
 mod child_order;
+pub use file_overwrite::decode_file_text_to_rope;
+mod file_overwrite;
 mod git_dir_spelling;
 mod ignore;
 mod streaming;
 mod worktree_settings;
-
-use streaming::stream_utf8_into_rope;
 
 use child_order::swap_to_front;
 use git_dir_spelling::{
@@ -24,12 +24,10 @@ use anyhow::{Context as _, Result, anyhow};
 use clock::ReplicaId;
 use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use encoding_rs::Encoding;
-use file_content::{
-    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
-};
+use file_content::encode_text;
 use fs::{
-    ContentDigest, CreateOptions, DigestingReader, Fs, MTime, PathEvent, PathEventKind,
-    RemoveOptions, TrashId, Watcher, copy_recursive, read_dir_items,
+    ContentDigest, CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId,
+    Watcher, copy_recursive, read_dir_items,
 };
 use futures::{
     FutureExt as _, Stream, StreamExt,
@@ -55,6 +53,7 @@ pub use ignore::{IgnoreKind, IgnoreStack};
 use language::DiskState;
 
 use async_channel::{self, Sender};
+use file_overwrite::can_overwrite;
 use parking_lot::Mutex;
 use paths::{local_settings_folder_name, local_vscode_folder_name};
 use postage::{
@@ -66,6 +65,13 @@ use rpc::{
     AnyProtoClient,
     proto::{self, split_worktree_update},
 };
+mod normalized_path;
+mod root_name;
+mod root_repo;
+pub use normalized_path::NormalizedEntryLookup;
+pub(crate) use normalized_path::on_disk_path;
+use root_name::root_name_from_abs_path;
+pub use root_repo::{discover_root_repo_common_dir, discover_root_repo_metadata};
 pub use settings::WorktreeId;
 use settings::{Settings, SettingsLocation, SettingsStore};
 use smallvec::{SmallVec, smallvec};
@@ -79,7 +85,6 @@ use std::{
     ffi::OsStr,
     fmt,
     future::Future,
-    io::Seek as _,
     mem::{self},
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
@@ -117,40 +122,15 @@ fn dot_git_rel_path() -> &'static RelPath {
     RelPath::from_unix_str(DOT_GIT).expect("DOT_GIT is a valid relative path")
 }
 
-/// The name of the worktree root folder as a relative path. A folder name from
-/// the file system can be missing (the root itself, `/`) or not valid UTF-8;
-/// both keep the empty name the snapshot already falls back to, and a name
-/// that is not a single relative component is logged instead of panicking.
-fn root_name_from_abs_path(abs_path: &Path) -> Arc<RelPath> {
-    abs_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .map_or_else(RelPath::empty_arc, |f| {
-            RelPath::from_unix_str(f).map_or_else(
-                |error| {
-                    log::warn!("worktree root name {f:?} is not a valid relative path: {error}");
-                    RelPath::empty_arc()
-                },
-                Into::into,
-            )
-        })
-}
-
-#[cfg(test)]
-mod root_name_tests {
-    use super::*;
-
-    #[test]
-    fn root_without_a_name_gets_the_empty_name() {
-        assert_eq!(
-            root_name_from_abs_path(Path::new("/")),
-            RelPath::empty_arc()
-        );
-        assert_eq!(
-            root_name_from_abs_path(Path::new("/work/проект")),
-            Arc::from(RelPath::from_unix_str("проект").expect("test path"))
-        );
-    }
+/// The error for a path the refresh cannot find, as the I/O not-found its
+/// callers expect when they read the file: `load_file` can only read once
+/// the refresh has named the file on disk, so a miss has no read error yet.
+fn entry_not_found(path: &RelPath) -> anyhow::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("Could not find entry in worktree for {path:?} after refresh"),
+    )
+    .into()
 }
 
 fn local_mut(worktree: &mut Worktree) -> Result<&mut LocalWorktree> {
@@ -1892,18 +1872,31 @@ impl LocalWorktree {
         path: &RelPath,
         cx: &Context<Worktree>,
     ) -> Task<Result<LoadedBinaryFile>> {
-        let path = Arc::from(path);
-        let abs_path = self.absolutize(&path);
+        let path: Arc<RelPath> = Arc::from(path);
         let fs = self.fs.clone();
         let entry = self.refresh_entry(path.clone(), None, cx);
-        let is_private = self.is_path_private(&path);
+        let settings = self.settings.clone();
+        let share_private_files = self.share_private_files;
+        let snapshot = self.snapshot.clone();
 
         let worktree = cx.weak_entity();
         cx.background_spawn(async move {
+            // The refresh names the file on disk, under its on-disk
+            // spelling, so the read and the returned File come from that
+            // one entry and cannot disagree. An excluded file has no
+            // entry; it is read under the spelling it has on disk, which
+            // is also the name its File carries. A missing entry fails in
+            // the refresh with the I/O not-found error its callers expect.
+            let entry = entry.await?;
+            let read_path = match &entry {
+                Some(entry) => entry.path.clone(),
+                None => on_disk_path(fs.as_ref(), snapshot.abs_path(), &snapshot, &path).await,
+            };
+            let abs_path = snapshot.absolutize(&read_path);
             let content = fs.load_bytes(&abs_path).await?;
 
             let worktree = worktree.upgrade().context("worktree was dropped")?;
-            let file = match entry.await? {
+            let file = match entry {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -1918,13 +1911,15 @@ impl LocalWorktree {
                     Arc::new(File {
                         entry_id: None,
                         worktree,
-                        path,
+                        path: read_path.clone(),
                         disk_state: DiskState::Present {
                             mtime: metadata.mtime,
                             size: metadata.len,
                         },
                         is_local: true,
-                        is_private,
+                        // Privacy is decided by the name the file has on
+                        // disk, not by the spelling a link used to reach it.
+                        is_private: !share_private_files && settings.is_path_private(&read_path),
                     })
                 }
             };
@@ -1935,14 +1930,27 @@ impl LocalWorktree {
 
     #[ztracing::instrument(skip_all)]
     fn load_file(&self, path: &RelPath, cx: &Context<Worktree>) -> Task<Result<LoadedFile>> {
-        let path = Arc::from(path);
-        let abs_path = self.absolutize(&path);
+        let path: Arc<RelPath> = Arc::from(path);
         let fs = self.fs.clone();
         let entry = self.refresh_entry(path.clone(), None, cx);
-        let is_private = self.is_path_private(path.as_ref());
+        let settings = self.settings.clone();
+        let share_private_files = self.share_private_files;
+        let snapshot = self.snapshot.clone();
 
         let this = cx.weak_entity();
         cx.background_spawn(async move {
+            // The refresh names the file on disk, under its on-disk
+            // spelling, so the read and the returned File come from that
+            // one entry and cannot disagree. An excluded file has no
+            // entry; it is read under the spelling it has on disk, which
+            // is also the name its File carries. A missing entry fails in
+            // the refresh with the I/O not-found error its callers expect.
+            let entry = entry.await?;
+            let read_path = match &entry {
+                Some(entry) => entry.path.clone(),
+                None => on_disk_path(fs.as_ref(), snapshot.abs_path(), &snapshot, &path).await,
+            };
+            let abs_path = snapshot.absolutize(&read_path);
             // WARN: Temporary workaround for #27283.
             //       We are not efficient with our memory usage per file, and use in excess of 64GB for a 10GB file
             //       Therefore, as a temporary workaround to prevent system freezes, we just bail before opening a file
@@ -1961,7 +1969,7 @@ impl LocalWorktree {
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
             let worktree = this.upgrade().context("worktree was dropped")?;
-            let file = match entry.await? {
+            let file = match entry {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -1976,13 +1984,15 @@ impl LocalWorktree {
                     Arc::new(File {
                         entry_id: None,
                         worktree,
-                        path,
+                        path: read_path.clone(),
                         disk_state: DiskState::Present {
                             mtime: metadata.mtime,
                             size: metadata.len,
                         },
                         is_local: true,
-                        is_private,
+                        // Privacy is decided by the name the file has on
+                        // disk, not by the spelling a link used to reach it.
+                        is_private: !share_private_files && settings.is_path_private(&read_path),
                     })
                 }
             };
@@ -2468,28 +2478,82 @@ impl LocalWorktree {
         if self.settings.is_path_excluded(&path) {
             return Task::ready(Ok(None));
         }
-        let paths = if let Some(old_path) = old_path.as_ref() {
-            vec![old_path.clone(), path.clone()]
-        } else {
-            vec![path.clone()]
-        };
+        let fs = self.fs.clone();
+        let root_abs_path = self.snapshot.abs_path().clone();
+        let requested_path = path;
         let t0 = Instant::now();
-        let mut refresh = self.refresh_entries_for_paths(paths);
-        // todo(lw): Hot foreground spawn
         cx.spawn(async move |this, cx| {
+            let first_paths = match &old_path {
+                Some(old_path) => vec![old_path.clone(), requested_path.clone()],
+                None => vec![requested_path.clone()],
+            };
+            let mut refresh = this
+                .read_with(cx, |this, _| {
+                    Some(this.as_local()?.refresh_entries_for_paths(first_paths))
+                })
+                .ok()
+                .flatten()
+                .context("worktree is not local")?;
             refresh.recv().await;
-            log::trace!("refreshed entry {path:?} in {:?}", t0.elapsed());
-            this.read_with(cx, |this, _| {
-                let entry = this.entry_for_path(&path).cloned();
-                let is_excluded = this
-                    .as_local()
-                    .is_some_and(|this| this.settings.is_path_excluded(&path));
-                anyhow::ensure!(
-                    entry.is_some() || is_excluded,
-                    "Could not find entry in worktree for {path:?} after refresh"
-                );
-                Ok(entry)
-            })?
+            log::trace!("refreshed entry {requested_path:?} in {:?}", t0.elapsed());
+            if let Some(entry) = this.read_with(cx, |this, _| {
+                this.entry_for_path(&requested_path)
+                    .or_else(|| this.entry_for_normalized_path(&requested_path))
+                    .cloned()
+            })? {
+                return Ok(Some(entry));
+            }
+            // Read the exclusion from the worktree's current settings, not
+            // the snapshot taken when this call began: a settings change
+            // restarts the scanner and can exclude the path while the
+            // refresh is in flight, and the restarted scanner's result is
+            // what this refresh is waiting for.
+            let excluded = this.read_with(cx, |this, _| {
+                anyhow::Ok(
+                    this.as_local()
+                        .is_some_and(|this| this.settings.is_path_excluded(&requested_path)),
+                )
+            })??;
+            if excluded {
+                return Ok(None);
+            }
+            // Not in the snapshot (an unloaded folder): resolve the spelling
+            // on disk, then scan by that name so its ancestors are found. A
+            // path excluded under its on-disk name likewise opens as an
+            // excluded file; a path with no such file keeps the error below,
+            // so callers that distinguish a missing entry from an excluded
+            // one do not mistake it for an excluded file.
+            let snapshot = this.read_with(cx, |this, _| anyhow::Ok(this.snapshot()))??;
+            let on_disk =
+                on_disk_path(fs.as_ref(), &root_abs_path, &snapshot, &requested_path).await;
+            if on_disk == requested_path {
+                return Err(entry_not_found(&requested_path));
+            }
+            if this.read_with(cx, |this, _| {
+                anyhow::Ok(
+                    this.as_local()
+                        .is_some_and(|this| this.settings.is_path_excluded(&on_disk)),
+                )
+            })?? {
+                return Ok(None);
+            }
+            let second_paths = match &old_path {
+                Some(old_path) => vec![old_path.clone(), on_disk.clone()],
+                None => vec![on_disk.clone()],
+            };
+            let mut refresh = this
+                .read_with(cx, |this, _| {
+                    Some(this.as_local()?.refresh_entries_for_paths(second_paths))
+                })
+                .ok()
+                .flatten()
+                .context("worktree is not local")?;
+            refresh.recv().await;
+            let entry = this.read_with(cx, |this, _| this.entry_for_path(&on_disk).cloned())?;
+            if entry.is_none() {
+                return Err(entry_not_found(&requested_path));
+            }
+            Ok(entry)
         })
     }
 
@@ -7686,53 +7750,6 @@ impl CreatedEntry {
     }
 }
 
-fn parse_gitfile(content: &str) -> anyhow::Result<&Path> {
-    let path = content
-        .strip_prefix("gitdir:")
-        .with_context(|| format!("parsing gitfile content {content:?}"))?;
-    Ok(Path::new(path.trim()))
-}
-
-fn resolve_gitfile_path(dot_git_abs_path: &Path, gitfile_path: &Path) -> PathBuf {
-    if gitfile_path.is_absolute() {
-        gitfile_path.into()
-    } else {
-        dot_git_abs_path
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .join(gitfile_path)
-    }
-}
-
-fn resolve_commondir_path(repository_dir_abs_path: &Path, commondir_path: &str) -> PathBuf {
-    let commondir_path = Path::new(commondir_path.trim());
-    if commondir_path.is_absolute() {
-        commondir_path.into()
-    } else {
-        repository_dir_abs_path.join(commondir_path)
-    }
-}
-
-pub async fn discover_root_repo_common_dir(root_abs_path: &Path, fs: &dyn Fs) -> Option<Arc<Path>> {
-    discover_root_repo_metadata(root_abs_path, fs)
-        .await
-        .map(|(common_dir, _)| common_dir)
-}
-
-async fn discover_root_repo_metadata(
-    root_abs_path: &Path,
-    fs: &dyn Fs,
-) -> Option<(Arc<Path>, bool)> {
-    let root_dot_git = root_abs_path.join(DOT_GIT);
-    if !fs.metadata(&root_dot_git).await.is_ok_and(|m| m.is_some()) {
-        return None;
-    }
-    let dot_git_path: Arc<Path> = root_dot_git.into();
-    let (repository_dir, common_dir) = discover_git_paths(&dot_git_path, fs).await;
-    let is_linked_worktree = repository_dir != common_dir;
-    Some((common_dir, is_linked_worktree))
-}
-
 struct NullWatcher;
 
 impl fs::Watcher for NullWatcher {
@@ -7743,105 +7760,4 @@ impl fs::Watcher for NullWatcher {
     fn remove(&self, _path: &Path) -> Result<()> {
         Ok(())
     }
-}
-
-/// Whether overwriting `abs_path` loses nothing that Flint has not seen.
-async fn can_overwrite(
-    fs: &dyn Fs,
-    abs_path: &Path,
-    expected: Option<ExpectedFile>,
-) -> Result<bool> {
-    let Some(expected) = expected else {
-        return Ok(true);
-    };
-    loop {
-        let Some(metadata) = fs.metadata(abs_path).await? else {
-            return Ok(expected.can_be_missing);
-        };
-        // Reading a pipe would wait for a writer.
-        if metadata.is_fifo || expected.metadata == Some((metadata.mtime, metadata.len)) {
-            return Ok(true);
-        }
-        let digest = match fs.open_sync(abs_path).await {
-            Ok(mut file) => ContentDigest::of_reader(&mut *file)
-                .with_context(|| format!("reading the file {abs_path:?} before saving it"))?,
-            // The target of a symlink can be missing.
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return Ok(expected.can_be_missing);
-            }
-            Err(error) => {
-                return Err(
-                    error.context(format!("opening the file {abs_path:?} before saving it"))
-                );
-            }
-        };
-        if expected.digest != Some(digest) {
-            return Ok(false);
-        }
-        // Reading a large file takes long enough for another program to write it meanwhile.
-        let is_unchanged = fs.metadata(abs_path).await?.is_some_and(|current| {
-            (current.inode, current.mtime, current.len)
-                == (metadata.inode, metadata.mtime, metadata.len)
-        });
-        if is_unchanged {
-            return Ok(true);
-        }
-    }
-}
-
-/// Reads and decodes a file straight into a [`Rope`].
-/// The returned rope has already had its line endings normalized, the
-/// [`LineEnding`] detected before normalizing is returned alongside it.
-pub async fn decode_file_text_to_rope(
-    fs: &dyn Fs,
-    abs_path: &Path,
-) -> Result<(Rope, LineEnding, &'static Encoding, bool, ContentDigest)> {
-    let mut file = DigestingReader::new(
-        fs.open_sync(abs_path)
-            .await
-            .with_context(|| format!("opening file {abs_path:?}"))?,
-    );
-
-    let (prefix, reached_eof) = read_byte_header(&mut file)
-        .with_context(|| format!("reading bytes of the file {abs_path:?}"))?;
-    let (bom_encoding, byte_content) = decode_byte_header(&prefix);
-    anyhow::ensure!(
-        byte_content != ByteContent::Binary,
-        "Binary files are not supported"
-    );
-
-    if bom_encoding.is_none()
-        && byte_content == ByteContent::Unknown
-        && let Some((rope, line_ending)) =
-            stream_utf8_into_rope(&mut file, prefix, reached_eof, abs_path, true).await?
-    {
-        return Ok((rope, line_ending, encoding_rs::UTF_8, false, file.digest()));
-    }
-
-    file.rewind()?;
-    let encoding = match bom_encoding.or(byte_content.encoding()) {
-        Some(encoding) => encoding,
-        None => {
-            let encoding = detect_encoding(&mut file).await?;
-            file.rewind()?;
-            encoding
-        }
-    };
-    let mut reader = DecodingReader::new(&mut file, encoding);
-    let (rope, line_ending) =
-        stream_utf8_into_rope(&mut reader, Vec::new(), false, abs_path, false)
-            .await?
-            .with_context(|| format!("decoding the file {abs_path:?}"))?;
-    let encoding = reader.encoding();
-    Ok((
-        rope,
-        line_ending,
-        encoding,
-        bom_encoding.is_some(),
-        file.digest(),
-    ))
 }

@@ -66,8 +66,20 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 It prints the id of the run. Each issue gets a machine and a pull request of its own. The run reads title and body of each issue once, when it starts: an edit after that reaches only a new dispatch, or "Re-run all jobs", which reads them again, while "Re-run failed jobs" keeps the old text. More inputs:
 
 - `-F 'inputs[task]=@<file>'`: something to add to the issue, or the whole task when there is no issue. Then `-f 'inputs[label]=<short name>'` gives it a name. The worker knows nothing of your conversation: write the goal, where to start and how to see that it works.
-- `-f 'inputs[ref]=<branch>'`: go on with a branch instead of `main`. It starts with its red checks, or with a whole review if none are red. With a `task` it does that first. Name the issue as well, so that the reviewers know what the change is for.
+- `-f 'inputs[ref]=<branch>'`: go on with a branch instead of `main`. It starts with its red checks, or with a whole review if none are red. With a `task` it does that first. Name the issue as well, so that the reviewers know what the change is for. If `main` has changed workflows since the branch began, the run can't bring the newest `main` into it: merge `origin/main` into the branch and push that before you start the run.
 - `-F 'inputs[merge]=false'`: only open the pull request.
+
+While a run goes, merge nothing into `main` that changes `.github/workflows`: GitHub then refuses what the run pushes. Other changes don't disturb it.
+
+## Let the workflow pick up issues
+
+Off unless the repository variable `AGENT_PICKUP` is `true`. Only the owner of the repository turns it on and approves issues: each automatic task spends the limits of the paid model, and merges by itself.
+
+- On: `gh variable set AGENT_PICKUP --body true`. Off: `gh variable delete AGENT_PICKUP`. Both are also in Settings, "Secrets and variables", "Actions", "Variables". Tasks that run already aren't stopped by that.
+- Approve: put the label `agent-ready` on an open issue. The label is taken off when the task starts. A task that fails isn't taken again until the owner puts the label on again.
+- At most two picked up tasks run at once, so a third keeps its label. A blocked issue and one that runs already keep theirs too. Take what is waiting with `gh workflow run agent-task.yml -f pickup=true`.
+- A title or text that changed after the label was put on needs a new approval: take the label off and put it on again.
+- The run of a label is `Agent task: <issue>`, the one of that command `Agent task: pickup`. The summary of the job "Pick up" says why an issue didn't start.
 
 ## Then leave it alone
 
@@ -80,13 +92,15 @@ To find out why runs are slow or wrong, `script/agent-watch <run id>` prints wha
 Nothing was merged. The summary of the run lists what each review said and what came of it, and the branch `agent/<label>-<run id>` has the change. Read the last review once and find out which of these it is:
 
 - **The task was unclear or too large**, or the run ended after a few minutes with "The task has to change first": write the decision into the issue, or split it, and hand it out again with `ref`.
-- **"No proof of the bug fix"**: the change passed review and checks, but no test is shown to have reproduced the bug. The summary says why. Reproduce it yourself, or merge the branch only if the user accepts that.
+- **"No proof of the bug fix"**: the change passed review and checks, but no new test failed at an assertion with the code of `main` and passed with the change. The workflow runs them on both by itself, and the summary says what it found. Often the test uses a name that the fix adds, so it doesn't compile on `main`, or the bug only exists on macOS. For the first, hand it out again with `issue`, `ref` and a `task` that says how to change the test. Otherwise reproduce it yourself, or merge the branch only if the user accepts that.
 - **The change is nearly right**: hand it out once more with `issue` and `ref`.
 - **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
 - **The machine or the service failed**: hand it out again.
 - **The second run is red too**: the task or the workflow is the reason. Make the task smaller, or find the step that wastes the time, see the next section.
 
 ## Make the workflow better
+
+`script/agent-outcomes --from <UTC> --to <UTC> --until <UTC>` counts how many issues the runs of a time span brought to a merge until then, and why the others weren't. Compare it before and after a change of the workflow. Issue #793 has the first numbers.
 
 Look at a merged change now and then as somebody who uses it. If something wrong was merged, or several runs make the same mistake, don't repair it by hand only: find out which step should have caught it. Best is a lint or a line in `script/agent-task` that finds it every time, next a question in `reviewer.md`, last a sentence in `writer.md`. Both texts are next to this file. The sessions get them, the rules for code from `AGENTS.md` and the skill `gpui-test`, but not the rest of `AGENTS.md`. Try a change of the texts on a real task before you merge it: `ref` in the first line of the call is the branch that the workflow and the texts come from.
 
@@ -102,4 +116,4 @@ The default is `muse-ember-1.1`, at `medium` for writing (`inputs[effort]`) and 
 | Hard to find out, such as a race          | `-f 'inputs[effort]=xhigh'`              |
 | Muse failed twice                         | `-f 'inputs[model]=deepseek-v4.1-flash'` |
 
-The repository secret `OPENCODE_API_KEY` pays for the runs. Never ask for the key in the chat.
+The repository secret `OPENCODE_API_KEY` pays for the runs. Never ask for the key in the chat. `script/agent-adapter` could keep it away from the worker, but nothing uses it yet: that is the owner's decision, see issue #795.

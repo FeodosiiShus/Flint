@@ -4,6 +4,7 @@
 )]
 mod branch_workspace;
 mod closing_conflicts;
+mod continue_unsaved;
 mod merge_stash_conflicts;
 mod rebase_update;
 mod smart_checkout_conflicts;

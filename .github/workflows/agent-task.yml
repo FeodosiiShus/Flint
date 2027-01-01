@@ -2,8 +2,11 @@ name: Agent task
 
 # Gives issues or a task to a cheap model, each issue on a machine of its own, see
 # agent-task-one.yml. Every one ends merged, or red with a list of what is still wrong: see the
-# skill `delegate`.
+# skill `delegate`. It also takes the issues that the owner marks with the label agent-ready, if the
+# repository variable AGENT_PICKUP is "true", see the job "Pick up".
 on:
+  issues:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       issue:
@@ -37,8 +40,16 @@ on:
         default: high
         type: choice
         options: [low, medium, high, xhigh, max]
+      pickup:
+        description: Take the issues that are approved with the label agent-ready. Leave issue, task, label and ref alone
+        default: false
+        type: boolean
 
-run-name: "Agent task: ${{ inputs.label || inputs.issue || inputs.ref }}"
+# script/agent-outcomes reads these names.
+run-name: >-
+  Agent task: ${{ github.event_name == 'issues'
+  && (github.event.label.name == 'agent-ready' && github.event.issue.number || format('label {0}', github.event.label.name))
+  || inputs.pickup && 'pickup' || inputs.label || inputs.issue || inputs.ref }}
 
 permissions:
   contents: read
@@ -48,9 +59,84 @@ defaults:
     shell: bash
 
 jobs:
+  # Which issues that the owner approved start now, see script/agent-pickup. A label event is one pickup
+  # of its issue, the input "pickup" one of all approved issues. A run by hand only says here which issues
+  # it holds, so that a pickup leaves them alone.
+  pick:
+    name: Pick up
+    # A label is an approval only from the owner: put on by them, in a run that they started or run again.
+    if: >-
+      github.triggering_actor == github.repository_owner && (github.event_name == 'workflow_dispatch'
+      || (vars.AGENT_PICKUP == 'true' && github.event.label.name == 'agent-ready'
+      && github.actor == github.repository_owner && github.event.sender.login == github.repository_owner))
+    # One pickup at a time, so that no two count the running tasks or use up an approval at once. Without
+    # "queue: max", GitHub cancels a waiting run when another one comes.
+    concurrency:
+      group: agent-pickup
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    outputs:
+      issues: ${{ steps.take.outputs.issues }}
+      texts: ${{ steps.take.outputs.texts }}
+    steps:
+      - name: Say that automatic pickup is off
+        if: inputs.pickup && vars.AGENT_PICKUP != 'true'
+        run: echo "::notice::Automatic pickup is switched off. The repository variable AGENT_PICKUP turns it on."
+
+      - name: Check out repository
+        if: vars.AGENT_PICKUP == 'true'
+        # A run by hand starts without this.
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && !inputs.pickup }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Choose the issues
+        id: choose
+        if: vars.AGENT_PICKUP == 'true'
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && !inputs.pickup }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' && !inputs.pickup }}
+          ISSUE: ${{ github.event.issue.number }}
+          ISSUES: ${{ inputs.issue }}
+          OTHERS: ${{ inputs.pickup && (inputs.issue != '' || inputs.task != '' || inputs.label != '' || inputs.ref != 'main') }}
+        run: |
+          if [ "$OTHERS" = "true" ]; then
+            echo "::error::A pickup chooses the issues itself: leave issue, task, label and ref alone."
+            exit 1
+          fi
+          if [ "$BY_HAND" = "true" ]; then script/agent-pickup hand; else script/agent-pickup choose; fi
+
+      - name: Say which issues this run holds
+        if: steps.choose.outputs.record != ''
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && !inputs.pickup }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.choose.outputs.record }}
+          path: ${{ runner.temp }}/holds
+          retention-days: 3
+          overwrite: true
+
+      # Only after the record, so that the next pickup counts this one.
+      - name: Use up the approvals
+        id: take
+        if: vars.AGENT_PICKUP == 'true' && (github.event_name == 'issues' || inputs.pickup)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/agent-pickup take
+
   plan:
     name: Plan
-    if: github.triggering_actor == github.repository_owner
+    needs: pick
+    if: >-
+      github.triggering_actor == github.repository_owner
+      && (github.event_name == 'workflow_dispatch' && !inputs.pickup || needs.pick.outputs.issues != '')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -63,9 +149,11 @@ jobs:
         id: tasks
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUES: ${{ inputs.issue }}
+          ISSUES: ${{ needs.pick.outputs.issues || inputs.issue }}
           LABEL: ${{ inputs.label }}
-          REF: ${{ inputs.ref }}
+          REF: ${{ inputs.ref || 'main' }}
+          PICKUP: ${{ github.event_name == 'issues' || inputs.pickup }}
+          PICKED: ${{ needs.pick.outputs.texts }}
         run: |
           tasks="$(jq --null-input --compact-output '
             [env.ISSUES | scan("[0-9]+")] | unique as $issues
@@ -76,12 +164,19 @@ jobs:
               else ($issues[0] // "") as $issue
                 | [{issue: $issue, label: (if $label != "" then $label elif $issue != "" then "issue-\($issue)" else "task" end)}]
               end')"
-          # Each issue is read here and nowhere else, so that every round works with what was there when
-          # the run began. A step of a round takes the text in one variable, which Linux ends at 128 KiB,
+          # Each issue is read once, here or by the job "Pick up", so that every round works with what was there
+          # when the run began. A step of a round takes the text in one variable, which Linux ends at 128 KiB,
           # and the outputs of a job end at 1 MB, counted as UTF-16.
           texts='{}'
           for issue in $(jq --raw-output '.[].issue | select(. != "")' <<< "$tasks"); do
-            read_issue() { gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" > "${RUNNER_TEMP}/issue.json"; }
+            read_issue() {
+              # A pickup brings the text that it checked against the approval: it is never read again.
+              if [ "$PICKUP" = "true" ]; then
+                jq --exit-status --arg issue "$issue" '.[$issue]' <<< "$PICKED" > "${RUNNER_TEMP}/issue.json"
+              else
+                gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" > "${RUNNER_TEMP}/issue.json"
+              fi
+            }
             # GitHub not answering once isn't a reason to stop the whole run.
             if ! read_issue && ! { sleep "${RETRY_SECONDS:-10}" && read_issue; }; then
               echo "::error::The text of issue ${issue} can't be read, so no task of this run starts."
@@ -106,6 +201,10 @@ jobs:
   task:
     name: ${{ matrix.label }}
     needs: plan
+    # One issue never runs twice at the same time, whether it was started by hand or picked up.
+    concurrency:
+      group: agent-task-${{ matrix.issue || github.run_id }}
+      queue: max
     strategy:
       # One issue that can't be solved doesn't stop the others.
       fail-fast: false
@@ -125,10 +224,11 @@ jobs:
       # Empty if GitHub dropped the output. The round stops then.
       text: ${{ fromJSON(needs.plan.outputs.texts || '{}')[matrix.issue] || '' }}
       task: ${{ inputs.task }}
-      ref: ${{ inputs.ref }}
-      merge: ${{ inputs.merge }}
-      model: ${{ inputs.model }}
-      effort: ${{ inputs.effort }}
-      review_effort: ${{ inputs.review_effort }}
+      # A label event has no inputs: these are the defaults above.
+      ref: ${{ inputs.ref || 'main' }}
+      merge: ${{ github.event_name == 'issues' || inputs.merge }}
+      model: ${{ inputs.model || 'muse-ember-1.1' }}
+      effort: ${{ inputs.effort || 'medium' }}
+      review_effort: ${{ inputs.review_effort || 'high' }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}

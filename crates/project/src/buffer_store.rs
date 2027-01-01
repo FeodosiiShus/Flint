@@ -4,6 +4,7 @@
 )]
 use crate::{
     ProjectPath,
+    buffer_file_helpers::{apply_initial_line_ending, expected_file, is_not_found_error},
     lsp_store::OpenLspBufferHandle,
     worktree_store::{WorktreeStore, WorktreeStoreEvent},
 };
@@ -17,8 +18,7 @@ use gpui::{
     WeakEntity,
 };
 use language::{
-    Buffer, BufferEvent, Capability, DiskState, File as _, Language, LineEnding, Operation,
-    language_settings::{AllLanguageSettings, LineEndingSetting},
+    Buffer, BufferEvent, Capability, DiskState, File as _, Language, Operation,
     proto::{
         deserialize_line_ending, deserialize_version, serialize_line_ending, serialize_version,
         split_operations,
@@ -30,7 +30,7 @@ use rpc::{
 };
 
 use settings::Settings;
-use std::{io, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 use text::{BufferId, ReplicaId};
 use util::{ResultExt as _, TryFutureExt, debug_panic, maybe, rel_path::RelPath};
 use worktree::{
@@ -994,6 +994,27 @@ impl BufferStore {
         if let Some(buffer) = self.get_by_path(&project_path) {
             return Task::ready(Ok(buffer));
         }
+
+        // A link can spell a name with a different Unicode normalization
+        // than the file on disk. Open the buffer of the name on disk, so
+        // that the same file is not opened twice under two spellings.
+        let on_disk_path = self
+            .worktree_store
+            .read(cx)
+            .entry_for_normalized_path(&project_path, cx)
+            .map(|entry| ProjectPath {
+                worktree_id: project_path.worktree_id,
+                path: entry.path.clone(),
+            });
+        let project_path = match on_disk_path {
+            Some(on_disk) => {
+                if let Some(buffer) = self.get_by_path(&on_disk) {
+                    return Task::ready(Ok(buffer));
+                }
+                on_disk
+            }
+            None => project_path,
+        };
 
         let task = match self.loading_buffers.entry(project_path.clone()) {
             hash_map::Entry::Occupied(e) => e.get().clone(),
@@ -2000,55 +2021,5 @@ impl OpenBuffer {
             OpenBuffer::Complete { buffer, .. } => buffer.upgrade(),
             OpenBuffer::Operations(_) => None,
         }
-    }
-}
-
-/// What the file of the buffer has to look like on disk for a save to overwrite nothing unknown.
-fn expected_file(buffer: &Buffer) -> Option<ExpectedFile> {
-    let disk_state = buffer.file()?.disk_state();
-    let has_conflict = buffer.has_conflict();
-    let digest = buffer.saved_digest();
-    match disk_state {
-        DiskState::New | DiskState::Deleted => Some(ExpectedFile {
-            digest,
-            metadata: None,
-            can_be_missing: true,
-        }),
-        // Saving a buffer that is known to conflict means that the user chose to overwrite the
-        // version of the file that caused the conflict.
-        DiskState::Present { mtime, size } => Some(ExpectedFile {
-            digest,
-            metadata: (has_conflict || digest.is_none()).then_some((mtime, size)),
-            can_be_missing: has_conflict,
-        }),
-        DiskState::Historic { .. } => None,
-    }
-}
-
-fn is_not_found_error(error: &anyhow::Error) -> bool {
-    error
-        .root_cause()
-        .downcast_ref::<io::Error>()
-        .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
-}
-
-fn apply_initial_line_ending(buffer: &mut Buffer, cx: &mut Context<Buffer>) {
-    // Only applies for empty rope or a single line with no trailing newline.
-    if buffer.max_point().row > 0 {
-        return;
-    }
-    let location = buffer.file().map(|file| settings::SettingsLocation {
-        worktree_id: file.worktree_id(cx),
-        path: file.path().as_ref(),
-    });
-    let language = buffer.language().map(|l| l.name());
-    let settings = AllLanguageSettings::get(location, cx).language(location, language.as_ref(), cx);
-    let desired = match settings.line_ending {
-        LineEndingSetting::Detect => return,
-        LineEndingSetting::PreferLf | LineEndingSetting::EnforceLf => LineEnding::Unix,
-        LineEndingSetting::PreferCrlf | LineEndingSetting::EnforceCrlf => LineEnding::Windows,
-    };
-    if buffer.line_ending() != desired {
-        buffer.set_line_ending(desired, cx);
     }
 }
