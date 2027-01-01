@@ -6,6 +6,13 @@ use super::*;
 pub(crate) struct PendingWork {
     remote_operation: Option<RemoteOperationKind>,
     commit_task: Option<Task<()>>,
+    /// A commit-and-push sequence launched from the dialog: set when the
+    /// sequence starts (before its commit runs) and cleared only when the
+    /// whole sequence — commit, then push — has finished or declined to
+    /// push. Between the commit finishing and the push starting, neither
+    /// `commit_task` nor `remote_operation` describes the work, so anything
+    /// waiting for "no work running" must consult this marker too.
+    commit_and_push: bool,
     pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
     serialization_task: Task<()>,
     remote_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -16,6 +23,7 @@ impl PendingWork {
         Self {
             remote_operation: None,
             commit_task: None,
+            commit_and_push: false,
             pending_commit_modal: None,
             serialization_task: Task::ready(()),
             remote_menu_handle: PopoverMenuHandle::default(),
@@ -48,6 +56,18 @@ impl PendingWork {
 
     pub(crate) fn clear_commit_task(&mut self) {
         self.commit_task = None;
+    }
+
+    pub(crate) fn start_commit_and_push(&mut self) {
+        self.commit_and_push = true;
+    }
+
+    pub(crate) fn clear_commit_and_push(&mut self) {
+        self.commit_and_push = false;
+    }
+
+    pub(crate) fn commit_and_push_running(&self) -> bool {
+        self.commit_and_push
     }
 
     pub(crate) fn set_serialization_task(&mut self, task: Task<()>) {

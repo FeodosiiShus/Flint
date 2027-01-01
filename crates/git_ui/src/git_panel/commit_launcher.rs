@@ -47,7 +47,12 @@ impl CommitLauncher {
         else {
             return;
         };
+        panel.pending.start_commit_and_push();
         cx.spawn_in(window, async move |this, cx| {
+            let _clear_commit_and_push = cx.on_drop(&this, |this, cx| {
+                this.pending.clear_commit_and_push();
+                cx.notify();
+            });
             if let Ok(Ok(())) = completion.await {
                 this.update_in(cx, |this, window, cx| {
                     if repository.read(cx).branch.is_some() {
@@ -73,6 +78,7 @@ impl CommitLauncher {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+        cx.notify();
     }
 
     /// Enters the amend state on first invocation, loading the last commit
@@ -299,6 +305,10 @@ impl CommitLauncher {
         cx: &mut Context<GitPanel>,
     ) {
         panel.pending.clear_commit_task();
+        // Observers of the panel (the standalone commit window) re-check
+        // settledness when notified; without this a failed commit that
+        // reports nothing would leave them waiting forever.
+        cx.notify();
         match completion.result {
             Ok(()) if panel.commit_message.buffer().clone() == *completion.message_buffer => {
                 self.finish_successful_commit(panel, completion.amend, window, cx);
