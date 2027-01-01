@@ -45,12 +45,14 @@ pub fn redact(prompt: &str) -> String {
         .collect();
     let mut start = 0;
     for line in prompt.split_inclusive('\n') {
-        hide_in_line(line, &mut hidden[start..start + line.len()]);
+        if let Some(region) = hidden.get_mut(start..start + line.len()) {
+            hide_in_line(line, region);
+        }
         start += line.len();
     }
     let mut safe = String::with_capacity(prompt.len());
     for (at, c) in prompt.char_indices() {
-        if hidden[at] && c != '\n' {
+        if hidden.get(at).copied().unwrap_or(false) && c != '\n' {
             safe.extend(std::iter::repeat_n('#', c.len_utf8()));
         } else {
             safe.push(c);
@@ -65,13 +67,17 @@ fn hide_in_line(line: &str, hidden: &mut [bool]) {
         return;
     }
     if let Some(at) = secret_keyword_end(line) {
-        hidden[at..].fill(true);
+        if let Some(region) = hidden.get_mut(at..) {
+            region.fill(true);
+        }
     }
     for token in line.split_whitespace() {
         if is_secret_token(token) {
             // `split_whitespace` yields subslices of `line`.
             let start = token.as_ptr().addr() - line.as_ptr().addr();
-            hidden[start..start + token.len()].fill(true);
+            if let Some(region) = hidden.get_mut(start..start + token.len()) {
+                region.fill(true);
+            }
         }
     }
 }
@@ -94,9 +100,9 @@ fn secret_keyword_end(line: &str) -> Option<usize> {
             lower
                 .match_indices(keyword)
                 .find(|&(at, _)| {
-                    !lower[..at]
-                        .chars()
-                        .next_back()
+                    !lower
+                        .get(..at)
+                        .and_then(|s| s.chars().next_back())
                         .is_some_and(char::is_alphabetic)
                 })
                 .map(|(at, found)| at + found.len())
@@ -147,7 +153,7 @@ fn is_log_line(line: &str) -> bool {
 fn has_digit_after_colon(line: &str) -> bool {
     line.as_bytes()
         .windows(2)
-        .any(|pair| pair[0] == b':' && pair[1].is_ascii_digit())
+        .any(|pair| matches!(pair, [a, b] if *a == b':' && b.is_ascii_digit()))
 }
 
 /// `12:34:56` or `2026-01-31`.
