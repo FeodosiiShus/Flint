@@ -23,7 +23,9 @@ impl Bits {
         if end > self.bits.len() {
             self.bits.resize(end, false);
         }
-        self.bits[start..end].fill(value);
+        if let Some(slice) = self.bits.get_mut(start..end) {
+            slice.fill(value);
+        }
     }
 
     pub(crate) fn get(&self, index: usize) -> bool {
@@ -102,8 +104,12 @@ impl<'a> Myers<'a> {
         if old_start < old_end && new_start < new_end {
             let old_length = old_end - old_start;
             let new_length = new_end - new_start;
-            self.forward[(new_length + 1) as usize] = 0;
-            self.backward[(new_length + 1) as usize] = 0;
+            if let Some(slot) = self.forward.get_mut((new_length + 1) as usize) {
+                *slot = 0;
+            }
+            if let Some(slot) = self.backward.get_mut((new_length + 1) as usize) {
+                *slot = 0;
+            }
             let half_diff = (diff_estimate + 1) / 2;
             let mut found_x = -1i64;
             let mut found_k = -1i64;
@@ -117,11 +123,27 @@ impl<'a> Myers<'a> {
                 while k <= right {
                     let x_start = if k == left
                         || (k != right
-                            && self.forward[(k - 1) as usize] < self.forward[(k + 1) as usize])
+                            && self
+                                .forward
+                                .get((k - 1) as usize)
+                                .copied()
+                                .unwrap_or_default()
+                                < self
+                                    .forward
+                                    .get((k + 1) as usize)
+                                    .copied()
+                                    .unwrap_or_default())
                     {
-                        self.forward[(k + 1) as usize]
+                        self.forward
+                            .get((k + 1) as usize)
+                            .copied()
+                            .unwrap_or_default()
                     } else {
-                        self.forward[(k - 1) as usize] + 1
+                        self.forward
+                            .get((k - 1) as usize)
+                            .copied()
+                            .unwrap_or_default()
+                            + 1
                     };
                     let y = x_start - k + new_length;
                     let x = x_start
@@ -130,7 +152,9 @@ impl<'a> Myers<'a> {
                             new_start + y,
                             (old_end - old_start - x_start).min(new_end - new_start - y),
                         );
-                    self.forward[k as usize] = x;
+                    if let Some(slot) = self.forward.get_mut(k as usize) {
+                        *slot = x;
+                    }
                     k += 2;
                 }
                 if (old_length - new_length) % 2 != 0 {
@@ -138,11 +162,15 @@ impl<'a> Myers<'a> {
                     while k <= right {
                         if old_length - (diff - 1) <= k
                             && k <= old_length + (diff - 1)
-                            && self.forward[k as usize]
-                                + self.backward[(new_length + old_length - k) as usize]
+                            && self.forward.get(k as usize).copied().unwrap_or_default()
+                                + self
+                                    .backward
+                                    .get((new_length + old_length - k) as usize)
+                                    .copied()
+                                    .unwrap_or_default()
                                 >= old_length
                         {
-                            found_x = self.forward[k as usize];
+                            found_x = self.forward.get(k as usize).copied().unwrap_or_default();
                             found_k = k;
                             total_diff = 2 * diff - 1;
                             found = true;
@@ -158,11 +186,27 @@ impl<'a> Myers<'a> {
                 while k <= right {
                     let x_start = if k == left
                         || (k != right
-                            && self.backward[(k - 1) as usize] < self.backward[(k + 1) as usize])
+                            && self
+                                .backward
+                                .get((k - 1) as usize)
+                                .copied()
+                                .unwrap_or_default()
+                                < self
+                                    .backward
+                                    .get((k + 1) as usize)
+                                    .copied()
+                                    .unwrap_or_default())
                     {
-                        self.backward[(k + 1) as usize]
+                        self.backward
+                            .get((k + 1) as usize)
+                            .copied()
+                            .unwrap_or_default()
                     } else {
-                        self.backward[(k - 1) as usize] + 1
+                        self.backward
+                            .get((k - 1) as usize)
+                            .copied()
+                            .unwrap_or_default()
+                            + 1
                     };
                     let y = x_start - k + new_length;
                     let x = x_start
@@ -171,7 +215,9 @@ impl<'a> Myers<'a> {
                             new_end - 1 - y,
                             (old_end - old_start - x_start).min(new_end - new_start - y),
                         );
-                    self.backward[k as usize] = x;
+                    if let Some(slot) = self.backward.get_mut(k as usize) {
+                        *slot = x;
+                    }
                     k += 2;
                 }
                 if (old_length - new_length) % 2 == 0 {
@@ -179,11 +225,16 @@ impl<'a> Myers<'a> {
                     while k <= right {
                         if old_length - diff <= k
                             && k <= old_length + diff
-                            && self.forward[(old_length + new_length - k) as usize]
-                                + self.backward[k as usize]
+                            && self
+                                .forward
+                                .get((old_length + new_length - k) as usize)
+                                .copied()
+                                .unwrap_or_default()
+                                + self.backward.get(k as usize).copied().unwrap_or_default()
                                 >= old_length
                         {
-                            found_x = old_length - self.backward[k as usize];
+                            found_x = old_length
+                                - self.backward.get(k as usize).copied().unwrap_or_default();
                             found_k = old_length + new_length - k;
                             total_diff = 2 * diff;
                             found = true;
@@ -257,11 +308,16 @@ impl<'a> Myers<'a> {
             max_length.min((self.count1 as i64 - old_index).min(self.count2 as i64 - new_index));
         let mut x = old_index;
         let mut y = new_index;
-        while x - old_index < max_length
-            && self.first[self.start1 + x as usize] == self.second[self.start2 + y as usize]
-        {
-            x += 1;
-            y += 1;
+        while x - old_index < max_length {
+            let first = self.first.get((self.start1 as i64 + x) as usize).copied();
+            let second = self.second.get((self.start2 as i64 + y) as usize).copied();
+            match (first, second) {
+                (Some(a), Some(b)) if a == b => {
+                    x += 1;
+                    y += 1;
+                }
+                _ => break,
+            }
         }
         x - old_index
     }
@@ -270,11 +326,16 @@ impl<'a> Myers<'a> {
         let max_length = max_length.min(old_index.min(new_index) + 1);
         let mut x = old_index;
         let mut y = new_index;
-        while old_index - x < max_length
-            && self.first[self.start1 + x as usize] == self.second[self.start2 + y as usize]
-        {
-            x -= 1;
-            y -= 1;
+        while old_index - x < max_length {
+            let first = self.first.get((self.start1 as i64 + x) as usize).copied();
+            let second = self.second.get((self.start2 as i64 + y) as usize).copied();
+            match (first, second) {
+                (Some(a), Some(b)) if a == b => {
+                    x -= 1;
+                    y -= 1;
+                }
+                _ => break,
+            }
         }
         old_index - x
     }
@@ -296,7 +357,7 @@ pub(crate) fn unique_lcs(
     let mut occurrences: HashMap<u32, i64> = HashMap::new();
     let mut matches = vec![0usize; count1];
     for index in 0..count1 {
-        let value = first[start1 + index];
+        let value = first.get(start1 + index).copied().unwrap_or_default();
         let current = occurrences.get(&value).copied().unwrap_or(0);
         if current == -1 {
             continue;
@@ -309,17 +370,21 @@ pub(crate) fn unique_lcs(
     }
     let mut count = 0usize;
     for index in 0..count2 {
-        let value = second[start2 + index];
+        let value = second.get(start2 + index).copied().unwrap_or_default();
         let current = occurrences.get(&value).copied().unwrap_or(0);
         if current == 0 || current == -1 {
             continue;
         }
         let first_position = (current - 1) as usize;
         if matches[first_position] == 0 {
-            matches[first_position] = index + 1;
+            if let Some(slot) = matches.get_mut(first_position) {
+                *slot = index + 1;
+            }
             count += 1;
         } else {
-            matches[first_position] = 0;
+            if let Some(slot) = matches.get_mut(first_position) {
+                *slot = 0;
+            }
             occurrences.insert(value, -1);
             count -= 1;
         }
@@ -339,21 +404,32 @@ pub(crate) fn unique_lcs(
         let mut high = length as isize - 1;
         while low <= high {
             let middle = (low + high) / 2;
-            if sequence[middle as usize] < matches[index] {
+            if sequence.get(middle as usize).copied().unwrap_or_default()
+                < matches.get(index).copied().unwrap_or_default()
+            {
                 low = middle + 1;
             } else {
                 high = middle - 1;
             }
         }
         let position = low as usize;
-        if position == length || matches[index] < sequence[position] {
-            sequence[position] = matches[index];
-            last_element[position] = index;
-            predecessor[index] = if position > 0 {
-                last_element[position - 1] as isize
-            } else {
-                -1
-            };
+        if position == length
+            || matches.get(index).copied().unwrap_or_default()
+                < sequence.get(position).copied().unwrap_or_default()
+        {
+            if let Some(slot) = sequence.get_mut(position) {
+                *slot = matches.get(index).copied().unwrap_or_default();
+            }
+            if let Some(slot) = last_element.get_mut(position) {
+                *slot = index;
+            }
+            if let Some(slot) = predecessor.get_mut(index) {
+                *slot = if position > 0 {
+                    last_element.get(position - 1).copied().unwrap_or_default() as isize
+                } else {
+                    -1
+                };
+            }
             if position == length {
                 length += 1;
             }
@@ -362,12 +438,19 @@ pub(crate) fn unique_lcs(
     let mut first_indices = vec![0usize; length];
     let mut second_indices = vec![0usize; length];
     let mut slot = length as isize - 1;
-    let mut current = last_element[length - 1] as isize;
+    let mut current = last_element.get(length - 1).copied().unwrap_or_default() as isize;
     while current != -1 {
-        first_indices[slot as usize] = current as usize;
-        second_indices[slot as usize] = matches[current as usize] - 1;
+        if let Some(slot) = first_indices.get_mut(slot as usize) {
+            *slot = current as usize;
+        }
+        if let Some(slot) = second_indices.get_mut(slot as usize) {
+            *slot = matches.get(current as usize).copied().unwrap_or_default() - 1;
+        }
         slot -= 1;
-        current = predecessor[current as usize];
+        current = predecessor
+            .get(current as usize)
+            .copied()
+            .unwrap_or_default();
     }
     Some(UniqueMatching {
         first_indices,
@@ -433,7 +516,9 @@ impl<'a> Patience<'a> {
         }
         let mut start_offset = 0;
         for index in 0..count1.min(count2) {
-            if self.first[start1 + index] != self.second[start2 + index] {
+            if self.first.get(start1 + index).copied().unwrap_or_default()
+                != self.second.get(start2 + index).copied().unwrap_or_default()
+            {
                 break;
             }
             start_offset += 1;
@@ -444,7 +529,17 @@ impl<'a> Patience<'a> {
         let count2 = count2 - start_offset;
         let mut end_offset = 0;
         for index in 1..=count1.min(count2) {
-            if self.first[start1 + count1 - index] != self.second[start2 + count2 - index] {
+            if self
+                .first
+                .get(start1 + count1 - index)
+                .copied()
+                .unwrap_or_default()
+                != self
+                    .second
+                    .get(start2 + count2 - index)
+                    .copied()
+                    .unwrap_or_default()
+            {
                 break;
             }
             end_offset += 1;
@@ -480,14 +575,34 @@ impl<'a> Patience<'a> {
             return myers.execute(threshold, false);
         };
         let matched = matching.first_indices.len();
-        let first_count1 = matching.first_indices[0];
-        let first_count2 = matching.second_indices[0];
+        let first_count1 = matching.first_indices.get(0).copied().unwrap_or_default();
+        let first_count2 = matching.second_indices.get(0).copied().unwrap_or_default();
         self.run(start1, first_count1, start2, first_count2, counter)?;
         for index in 1..matched {
-            let next_start1 = matching.first_indices[index - 1] + 1;
-            let next_start2 = matching.second_indices[index - 1] + 1;
-            let gap1 = matching.first_indices[index] - next_start1;
-            let gap2 = matching.second_indices[index] - next_start2;
+            let next_start1 = matching
+                .first_indices
+                .get(index - 1)
+                .copied()
+                .unwrap_or_default()
+                + 1;
+            let next_start2 = matching
+                .second_indices
+                .get(index - 1)
+                .copied()
+                .unwrap_or_default()
+                + 1;
+            let gap1 = matching
+                .first_indices
+                .get(index)
+                .copied()
+                .unwrap_or_default()
+                - next_start1;
+            let gap2 = matching
+                .second_indices
+                .get(index)
+                .copied()
+                .unwrap_or_default()
+                - next_start2;
             if gap1 > 0 || gap2 > 0 {
                 self.run(
                     start1 + next_start1,
@@ -501,13 +616,23 @@ impl<'a> Patience<'a> {
         let (tail_start1, tail_count1) = if matching.first_indices[matched - 1] == count1 - 1 {
             (count1 - 1, 0)
         } else {
-            let tail_start = matching.first_indices[matched - 1] + 1;
+            let tail_start = matching
+                .first_indices
+                .get(matched - 1)
+                .copied()
+                .unwrap_or_default()
+                + 1;
             (tail_start, count1 - tail_start)
         };
         let (tail_start2, tail_count2) = if matching.second_indices[matched - 1] == count2 - 1 {
             (count2 - 1, 0)
         } else {
-            let tail_start = matching.second_indices[matched - 1] + 1;
+            let tail_start = matching
+                .second_indices
+                .get(matched - 1)
+                .copied()
+                .unwrap_or_default()
+                + 1;
             (tail_start, count2 - tail_start)
         };
         self.run(

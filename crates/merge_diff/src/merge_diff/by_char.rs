@@ -15,19 +15,25 @@ pub(crate) fn compare_punctuation(
     let punctuation2 = punctuation_positions(text2);
     let codes1: Vec<u32> = punctuation1
         .iter()
-        .map(|&position| u32::from(text1[position]))
+        .map(|&position| u32::from(text1.get(position).copied().unwrap_or_default()))
         .collect();
     let codes2: Vec<u32> = punctuation2
         .iter()
-        .map(|&position| u32::from(text2[position]))
+        .map(|&position| u32::from(text2.get(position).copied().unwrap_or_default()))
         .collect();
     let changes = diff(&codes1, &codes2, cancel)?;
     let mut builder = ChangeBuilder::new(text1.len(), text2.len());
     for unchanged in changes.unchanged() {
         for offset in 0..unchanged.end1 - unchanged.start1 {
             builder.mark_equal(
-                punctuation1[unchanged.start1 + offset],
-                punctuation2[unchanged.start2 + offset],
+                punctuation1
+                    .get(unchanged.start1 + offset)
+                    .copied()
+                    .unwrap_or_default(),
+                punctuation2
+                    .get(unchanged.start2 + offset)
+                    .copied()
+                    .unwrap_or_default(),
                 1,
             );
         }
@@ -90,10 +96,16 @@ fn compare_all_code_points(
     let mut builder = ChangeBuilder::new(text1.len(), text2.len());
     for unchanged in iterable.unchanged() {
         builder.mark_equal_ranges(
-            boundaries1[unchanged.start1],
-            boundaries2[unchanged.start2],
-            boundaries1[unchanged.end1],
-            boundaries2[unchanged.end2],
+            boundaries1
+                .get(unchanged.start1)
+                .copied()
+                .unwrap_or_default(),
+            boundaries2
+                .get(unchanged.start2)
+                .copied()
+                .unwrap_or_default(),
+            boundaries1.get(unchanged.end1).copied().unwrap_or_default(),
+            boundaries2.get(unchanged.end2).copied().unwrap_or_default(),
         );
     }
     Ok(builder.finish())
@@ -107,8 +119,8 @@ fn match_gap(
     cancel: &dyn CancellationChecker,
 ) -> Result<(), ComparisonError> {
     let inner_changes = compare_all_code_points(
-        &text1[range.start1..range.end1],
-        &text2[range.start2..range.end2],
+        &text1.get(range.start1..range.end1).unwrap_or_default(),
+        &text2.get(range.start2..range.end2).unwrap_or_default(),
         cancel,
     )?;
     for unchanged in inner_changes.unchanged() {
@@ -135,10 +147,26 @@ fn default_char_change_corrector(
     let mut last2 = 0;
     for unchanged in changes.unchanged() {
         for offset in 0..unchanged.end1 - unchanged.start1 {
-            let start1 = code_points1.starts[unchanged.start1 + offset];
-            let start2 = code_points2.starts[unchanged.start2 + offset];
-            let end1 = code_points1.ends[unchanged.start1 + offset];
-            let end2 = code_points2.ends[unchanged.start2 + offset];
+            let start1 = code_points1
+                .starts
+                .get(unchanged.start1 + offset)
+                .copied()
+                .unwrap_or_default();
+            let start2 = code_points2
+                .starts
+                .get(unchanged.start2 + offset)
+                .copied()
+                .unwrap_or_default();
+            let end1 = code_points1
+                .ends
+                .get(unchanged.start1 + offset)
+                .copied()
+                .unwrap_or_default();
+            let end2 = code_points2
+                .ends
+                .get(unchanged.start2 + offset)
+                .copied()
+                .unwrap_or_default();
             match_gap(
                 &mut builder,
                 text1,
@@ -190,12 +218,20 @@ fn expand_forward_whitespaces(
     let offset1 = if change.start1 == 0 {
         0
     } else {
-        code_points1.ends[change.start1 - 1]
+        code_points1
+            .ends
+            .get(change.start1 - 1)
+            .copied()
+            .unwrap_or_default()
     };
     let offset2 = if change.start2 == 0 {
         0
     } else {
-        code_points2.ends[change.start2 - 1]
+        code_points2
+            .ends
+            .get(change.start2 - 1)
+            .copied()
+            .unwrap_or_default()
     };
     let start = if left { offset1 } else { offset2 };
     start
@@ -231,8 +267,16 @@ fn compare_ignore_whitespaces(
             (offset, offset)
         } else {
             (
-                code_points1.starts[change.start1],
-                code_points1.ends[change.end1 - 1],
+                code_points1
+                    .starts
+                    .get(change.start1)
+                    .copied()
+                    .unwrap_or_default(),
+                code_points1
+                    .ends
+                    .get(change.end1 - 1)
+                    .copied()
+                    .unwrap_or_default(),
             )
         };
         let (start_offset2, end_offset2) = if change.start2 == change.end2 {
@@ -247,8 +291,16 @@ fn compare_ignore_whitespaces(
             (offset, offset)
         } else {
             (
-                code_points2.starts[change.start2],
-                code_points2.ends[change.end2 - 1],
+                code_points2
+                    .starts
+                    .get(change.start2)
+                    .copied()
+                    .unwrap_or_default(),
+                code_points2
+                    .ends
+                    .get(change.end2 - 1)
+                    .copied()
+                    .unwrap_or_default(),
             )
         };
         ranges.push(DiffRange::new(
