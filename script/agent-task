@@ -531,13 +531,18 @@ no_proof() {
 
 # Gives the change in the index to CI.
 offered=0
+offered_code=""
 offer() {
-    local commit folder="${AGENT_TASK_WORK}/candidate"
+    local code commit folder="${AGENT_TASK_WORK}/candidate"
     if [ ! -e "${AGENT_TASK_WORK}/start" ]; then return; fi
     # Nothing is new since the last run of CI.
     if git diff --cached --quiet "$(cat "${AGENT_TASK_WORK}/start")"; then return; fi
+    code="$(git write-tree)"
+    # After a fix that changed nothing, what CI says about this code still counts.
+    if [ "$code" = "$offered_code" ]; then return; fi
+    offered_code="$code"
     mkdir -p "${folder}/new"
-    commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(git write-tree)" -p "$base" -m "$title")"
+    commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$code" -p "$base" -m "$title")"
     git format-patch --binary --stdout "${base}..${commit}" > "${folder}/new/agent-task.patch"
     cp "${AGENT_TASK_WORK}/start" "${folder}/new/"
     if [ -e "${AGENT_TASK_WORK}/merged" ]; then cp "${AGENT_TASK_WORK}/merged" "${folder}/new/"; fi

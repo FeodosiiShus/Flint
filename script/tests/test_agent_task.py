@@ -115,6 +115,7 @@ case "$stage" in
     if [ -n "${FAKE_CAUSE_OF_THE_FIX:-}" ]; then echo "$FAKE_CAUSE_OF_THE_FIX" > "$AGENT_TASK_WORK/cause.md"; fi
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
+    if [ -n "${FAKE_EACH_FIX_IS_NEW:-}" ]; then grep -c "^fix$" "$FAKE_STAGES" > attempt; fi
     if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
       echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
       echo worse > code
@@ -401,7 +402,7 @@ class AgentTaskTest(unittest.TestCase):
                 "fixed",
                 "FAIL",
             ),
-            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
+            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1", "FAKE_EACH_FIX_IS_NEW": "yes"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
             ("CI has a red test left", {"FAKE_CI": "failure failure success", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
             ("nothing may be fixed", {"review": "FAIL", "MOST_FIXES": "0"}, f"write {WHOLE}", "broken", "FAIL"),
         ]
