@@ -279,6 +279,23 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         let desired = desired::desired_files(changes, deleted_files, &self.directory);
+        for wanted in &desired {
+            if let Some(old_path) = wanted.renamed_from.as_deref() {
+                let new_path = wanted.path.clone();
+                for note in &mut self.diff_notes.notes {
+                    if note.path == old_path {
+                        note.path = new_path.clone();
+                        let old_rel = relative_path(old_path, &self.directory);
+                        let new_rel = relative_path(&new_path, &self.directory);
+                        note.formatted = note.formatted.replacen(
+                            &format!("{old_rel}:"),
+                            &format!("{new_rel}:"),
+                            1,
+                        );
+                    }
+                }
+            }
+        }
         self.wanted = desired.clone();
         let paths = desired
             .iter()

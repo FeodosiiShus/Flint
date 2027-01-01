@@ -1,7 +1,11 @@
 mod migrate;
 mod view;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    cmp::Ordering,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use super::diff_note_blocks::{note_input_block, saved_note_block};
 use collections::HashSet;
@@ -64,6 +68,15 @@ pub(super) struct DiffNote {
     pub(super) outdated_delete_handle: Option<FocusHandle>,
 }
 
+/// Where a file's first note sits, so a click can take the diff there.
+pub(super) struct DiffNoteRef {
+    pub(super) anchor: Anchor,
+    pub(super) buffer_row: u32,
+    pub(super) line_text: String,
+    pub(super) note_buffer_id: Option<language::BufferId>,
+    pub(super) host: Entity<Editor>,
+}
+
 #[derive(Default)]
 pub(super) struct DiffNotes {
     pub(super) notes: Vec<DiffNote>,
@@ -71,6 +84,54 @@ pub(super) struct DiffNotes {
 }
 
 impl DiffNotes {
+    /// How many saved notes a file has: a field still open and empty never
+    /// counts, a field with text counts when sent but not here, and an
+    /// outdated note still counts for its file.
+    pub(super) fn count_for_path(&self, path: &Path) -> usize {
+        self.notes
+            .iter()
+            .filter(|note| note.path == path && note.editor.is_none() && !note.text.is_empty())
+            .count()
+    }
+
+    /// The first saved note of a file in the diff, by its line: the note a
+    /// click on the file's count goes to. Notes of other files, notes still
+    /// being written and outdated notes are not in the diff to go to.
+    pub(super) fn first_visible_for_path(
+        &self,
+        path: &Path,
+        snapshot_for: &impl Fn(&Entity<Editor>, &App) -> Option<MultiBufferSnapshot>,
+        cx: &App,
+    ) -> Option<DiffNoteRef> {
+        self.notes
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| {
+                note.path == path
+                    && !note.outdated
+                    && note.editor.is_none()
+                    && !note.text.is_empty()
+            })
+            .min_by(|(_, left), (_, right)| {
+                let point_of = |note: &DiffNote| {
+                    snapshot_for(&note.host, cx).map(|snapshot| note.anchor.to_point(&snapshot))
+                };
+                match (point_of(left), point_of(right)) {
+                    (Some(left), Some(right)) => left.cmp(&right),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                }
+            })
+            .map(|(_, note)| DiffNoteRef {
+                anchor: note.anchor,
+                buffer_row: note.buffer_row,
+                line_text: note.line_text.clone(),
+                note_buffer_id: note.note_buffer_id,
+                host: note.host.clone(),
+            })
+    }
+
     /// Ends the open field in place: the note keeps the text it holds and
     /// its input block is swapped for a saved block, or it goes away when
     /// the text is empty. Returns whether a saved note was kept. When a note

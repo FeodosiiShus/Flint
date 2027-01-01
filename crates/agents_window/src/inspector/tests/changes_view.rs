@@ -8,6 +8,7 @@ use language::{BufferId, Point};
 use settings::Settings as _;
 
 mod add_to_message;
+mod diff_note_counts_tests;
 mod diff_notes;
 mod diff_notes_edit_tests;
 mod diff_notes_returning_tests;

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, DragMoveEvent, Empty, MouseButton,
-    MouseUpEvent, Pixels, Render, SharedString, Window, deferred, px,
+    MouseUpEvent, Pixels, Render, SharedString, WeakEntity, Window, deferred, px,
 };
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
@@ -530,9 +530,18 @@ impl Inspector {
                     .when(*deleted, |label| label.strikethrough())
                     .truncate(),
             );
+        let note_count = self.changes_view.read(cx).note_count_for_path(path);
         let content = attach_row_end(
             content,
-            row_end_slot(path, show_counts, *status, (*added, *removed)),
+            row_end_slot(
+                path,
+                show_counts,
+                *status,
+                (*added, *removed),
+                note_count,
+                cx.weak_entity(),
+                cx,
+            ),
         );
         let content = content.on_click(row_click_handler(path, false, cx));
         self.finish_row(
@@ -600,9 +609,18 @@ impl Inspector {
                     .color(Color::Muted)
                     .truncate(),
             );
+        let note_count = self.changes_view.read(cx).note_count_for_path(path);
         let content = attach_row_end(
             content,
-            row_end_slot(path, show_counts, *status, (*added, *removed)),
+            row_end_slot(
+                path,
+                show_counts,
+                *status,
+                (*added, *removed),
+                note_count,
+                cx.weak_entity(),
+                cx,
+            ),
         );
         let content = content.on_click(row_click_handler(path, false, cx));
         self.finish_row(
@@ -765,6 +783,9 @@ fn row_end_slot(
     show_counts: bool,
     status: Option<Color>,
     counts: (Option<usize>, Option<usize>),
+    note_count: usize,
+    inspector: WeakEntity<super::super::Inspector>,
+    cx: &App,
 ) -> Option<AnyElement> {
     let counts = if show_counts {
         match counts {
@@ -774,10 +795,21 @@ fn row_end_slot(
     } else {
         None
     };
-    if counts.is_none() && status.is_none() {
+    if counts.is_none() && status.is_none() && note_count == 0 {
         return None;
     }
     let mut end = h_flex().flex_none().items_center().gap(px(6.));
+    if note_count > 0 {
+        let selector = format!("inspector-tree-note-count-{}", file_name(path));
+        end = end.child(super::super::note_count::note_count_badge(
+            gpui::ElementId::Name(format!("inspector-tree-note-count-{}", file_name(path)).into()),
+            selector,
+            note_count,
+            path.to_path_buf(),
+            inspector,
+            cx,
+        ));
+    }
     if let Some((added, removed)) = counts {
         let selector = format!("inspector-tree-counts-{}", file_name(path));
         end = end.child(
