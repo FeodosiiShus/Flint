@@ -24,14 +24,6 @@ fn tab_capture(this: gpui::Div) -> gpui::Div {
         window.focus_prev(cx);
         cx.stop_propagation();
     })
-    .on_action(|_: &menu::SelectNext, window, cx| {
-        window.focus_next(cx);
-        cx.stop_propagation();
-    })
-    .on_action(|_: &menu::SelectPrevious, window, cx| {
-        window.focus_prev(cx);
-        cx.stop_propagation();
-    })
 }
 
 impl Inspector {

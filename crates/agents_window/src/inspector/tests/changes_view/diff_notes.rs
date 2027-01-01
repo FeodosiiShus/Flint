@@ -1,7 +1,8 @@
 use super::*;
 use crate::sidebar::tests::TestWindow;
 use crate::thread_view::ThreadView;
-async fn open_diff_with_notes(
+
+pub(super) async fn open_diff_with_notes(
     cx: &mut gpui::TestAppContext,
     idle: bool,
     tree: serde_json::Value,
@@ -14,7 +15,8 @@ async fn open_diff_with_notes(
 ) {
     open_diff_with_notes_in_style(cx, idle, DiffViewStyle::Unified, tree, changes).await
 }
-async fn open_diff_with_notes_in_style(
+
+pub(super) async fn open_diff_with_notes_in_style(
     cx: &mut gpui::TestAppContext,
     idle: bool,
     style: DiffViewStyle,
@@ -86,7 +88,8 @@ async fn open_diff_with_notes_in_style(
     draw(&mut window.cx);
     (window, inspector, view, first)
 }
-fn two_file_diff() -> (
+
+pub(super) fn two_file_diff() -> (
     serde_json::Value,
     Vec<(&'static str, Option<&'static str>, &'static str)>,
 ) {
@@ -105,10 +108,15 @@ fn two_file_diff() -> (
         ],
     )
 }
-fn diff_message_text(view: &gpui::Entity<ThreadView>, cx: &mut gpui::VisualTestContext) -> String {
+
+pub(super) fn diff_message_text(
+    view: &gpui::Entity<ThreadView>,
+    cx: &mut gpui::VisualTestContext,
+) -> String {
     view.read_with(cx, |view, cx| view.composer().read(cx).text(cx))
 }
-fn sent_prompt_texts(window: &TestWindow) -> Vec<String> {
+
+pub(super) fn sent_prompt_texts(window: &TestWindow) -> Vec<String> {
     window
         .launcher
         .agent()
@@ -130,7 +138,8 @@ fn sent_prompt_texts(window: &TestWindow) -> Vec<String> {
         })
         .collect()
 }
-fn right_click_line(
+
+pub(super) fn right_click_line(
     window: &mut TestWindow,
     inspector: &gpui::Entity<Inspector>,
     file: &Path,
@@ -146,7 +155,8 @@ fn right_click_line(
         .simulate_mouse_up(position, gpui::MouseButton::Right, gpui::Modifiers::none());
     draw(&mut window.cx);
 }
-fn write_note(
+
+pub(super) fn write_note(
     window: &mut TestWindow,
     inspector: &gpui::Entity<Inspector>,
     file: &Path,
@@ -162,7 +172,8 @@ fn write_note(
     window.cx.run_until_parked();
     draw(&mut window.cx);
 }
-fn drag_to_column(
+
+pub(super) fn drag_to_column(
     window: &mut TestWindow,
     inspector: &gpui::Entity<Inspector>,
     file: &Path,
@@ -185,14 +196,35 @@ fn drag_to_column(
     window.cx.run_until_parked();
     draw(&mut window.cx);
 }
-fn settle(window: &mut TestWindow) {
+
+pub(super) fn settle(window: &mut TestWindow) {
     window
         .cx
         .executor()
         .advance_clock(std::time::Duration::from_millis(400));
     window.draw();
 }
-fn diff_editor_is_focused(
+
+pub(super) fn note_handles(
+    inspector: &gpui::Entity<Inspector>,
+    cx: &mut gpui::VisualTestContext,
+) -> (gpui::FocusHandle, gpui::FocusHandle) {
+    inspector.read_with(cx, |i, cx| {
+        let n = i
+            .changes_view
+            .read(cx)
+            .diff_notes
+            .notes
+            .first()
+            .expect("a note");
+        (
+            n.edit_handle.clone().expect("Edit"),
+            n.delete_handle.clone().expect("Delete"),
+        )
+    })
+}
+
+pub(super) fn diff_editor_is_focused(
     inspector: &gpui::Entity<Inspector>,
     cx: &mut gpui::VisualTestContext,
 ) -> bool {
@@ -206,7 +238,8 @@ fn diff_editor_is_focused(
     });
     cx.update(|window, _| focus.is_focused(window))
 }
-fn thread_of(window: &TestWindow) -> gpui::Entity<crate::thread::AgentThread> {
+
+pub(super) fn thread_of(window: &TestWindow) -> gpui::Entity<crate::thread::AgentThread> {
     window.view.read_with(&window.cx, |this, _| {
         this.active_session()
             .expect("the session is active")
@@ -214,7 +247,8 @@ fn thread_of(window: &TestWindow) -> gpui::Entity<crate::thread::AgentThread> {
             .clone()
     })
 }
-fn set_changes(window: &mut TestWindow, changes: &[(&str, Option<&str>, &str)]) {
+
+pub(super) fn set_changes(window: &mut TestWindow, changes: &[(&str, Option<&str>, &str)]) {
     let thread = thread_of(window);
     thread.update(&mut window.cx, |thread, cx| {
         thread.set_changed_texts(changes, cx);
@@ -223,8 +257,12 @@ fn set_changes(window: &mut TestWindow, changes: &[(&str, Option<&str>, &str)]) 
     draw(&mut window.cx);
     draw(&mut window.cx);
 }
+
 #[gpui::test]
-async fn notes_on_two_files_are_sent_together_in_diff_order(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn notes_on_two_files_are_sent_together_in_diff_order(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -275,8 +313,12 @@ async fn notes_on_two_files_are_sent_together_in_diff_order(cx: &mut gpui::TestA
         "the text in the message field is untouched"
     );
 }
+
 #[gpui::test]
-async fn notes_sent_while_the_agent_works_wait_in_the_queue(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn notes_sent_while_the_agent_works_wait_in_the_queue(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, false, tree, &changes).await;
@@ -327,8 +369,10 @@ async fn notes_sent_while_the_agent_works_wait_in_the_queue(cx: &mut gpui::TestA
         "the queue is empty once the agent has the notes"
     );
 }
+
 #[gpui::test]
-async fn a_cancelled_note_is_not_kept_and_notes_stay_with_their_session(
+
+pub(super) async fn a_cancelled_note_is_not_kept_and_notes_stay_with_their_session(
     cx: &mut gpui::TestAppContext,
 ) {
     let (tree, changes) = two_file_diff();
@@ -394,8 +438,10 @@ async fn a_cancelled_note_is_not_kept_and_notes_stay_with_their_session(
     assert_bounds(&mut window.cx, "inspector-send-notes");
     assert_bounds(&mut window.cx, "inspector-diff-note");
 }
+
 #[gpui::test]
-async fn the_add_note_action_writes_a_note_at_the_cursor(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn the_add_note_action_writes_a_note_at_the_cursor(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -424,8 +470,12 @@ async fn the_add_note_action_writes_a_note_at_the_cursor(cx: &mut gpui::TestAppC
     assert!(sent.contains("BETA"), "{sent}");
     assert!(sent.contains("at cursor"), "{sent}");
 }
+
 #[gpui::test]
-async fn a_note_saved_with_a_selection_and_empty_note_ignored(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_note_saved_with_a_selection_and_empty_note_ignored(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -469,8 +519,12 @@ async fn a_note_saved_with_a_selection_and_empty_note_ignored(cx: &mut gpui::Tes
     let note = sent.find("selected").expect("the note");
     assert!(place < beta && beta < gamma && gamma < note, "{sent}");
 }
+
 #[gpui::test]
-async fn a_note_stays_under_its_line_when_lines_are_added_above(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_note_stays_under_its_line_when_lines_are_added_above(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -518,7 +572,8 @@ async fn a_note_stays_under_its_line_when_lines_are_added_above(cx: &mut gpui::T
 }
 
 #[gpui::test]
-async fn the_left_column_in_split_offers_no_note(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn the_left_column_in_split_offers_no_note(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
@@ -562,7 +617,10 @@ async fn the_left_column_in_split_offers_no_note(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
-async fn a_note_survives_switching_between_split_and_unified(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_note_survives_switching_between_split_and_unified(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
@@ -625,7 +683,10 @@ async fn a_note_survives_switching_between_split_and_unified(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-async fn sending_notes_keeps_the_draft_picture_with_the_draft(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn sending_notes_keeps_the_draft_picture_with_the_draft(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -691,7 +752,10 @@ async fn sending_notes_keeps_the_draft_picture_with_the_draft(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
-async fn sending_notes_with_a_field_open_sends_its_text_too(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn sending_notes_with_a_field_open_sends_its_text_too(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -729,7 +793,10 @@ async fn sending_notes_with_a_field_open_sends_its_text_too(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-async fn add_note_at_another_line_saves_the_open_field_first(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn add_note_at_another_line_saves_the_open_field_first(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -773,7 +840,10 @@ async fn add_note_at_another_line_saves_the_open_field_first(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-async fn notes_stay_when_the_session_cannot_take_a_message(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn notes_stay_when_the_session_cannot_take_a_message(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -809,7 +879,8 @@ async fn notes_stay_when_the_session_cannot_take_a_message(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-async fn a_note_stays_hidden_when_its_line_changes_while_the_file_is_gone(
+
+pub(super) async fn a_note_stays_hidden_when_its_line_changes_while_the_file_is_gone(
     cx: &mut gpui::TestAppContext,
 ) {
     let (tree, changes) = two_file_diff();
@@ -861,7 +932,8 @@ async fn a_note_stays_hidden_when_its_line_changes_while_the_file_is_gone(
 }
 
 #[gpui::test]
-async fn a_note_is_shown_again_when_its_file_comes_back(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_note_is_shown_again_when_its_file_comes_back(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -903,7 +975,10 @@ async fn a_note_is_shown_again_when_its_file_comes_back(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
-async fn a_selected_note_stays_hidden_when_its_end_line_changes(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_selected_note_stays_hidden_when_its_end_line_changes(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -962,7 +1037,8 @@ async fn a_selected_note_stays_hidden_when_its_end_line_changes(cx: &mut gpui::T
 }
 
 #[gpui::test]
-async fn a_selected_note_from_the_menu_stays_hidden_when_its_end_line_changes(
+
+pub(super) async fn a_selected_note_from_the_menu_stays_hidden_when_its_end_line_changes(
     cx: &mut gpui::TestAppContext,
 ) {
     let (tree, changes) = two_file_diff();
@@ -1016,7 +1092,8 @@ async fn a_selected_note_from_the_menu_stays_hidden_when_its_end_line_changes(
 }
 
 #[gpui::test]
-async fn a_note_comes_back_after_the_working_folder_switches_away_and_back(
+
+pub(super) async fn a_note_comes_back_after_the_working_folder_switches_away_and_back(
     cx: &mut gpui::TestAppContext,
 ) {
     let (tree, changes) = two_file_diff();
@@ -1069,7 +1146,7 @@ async fn a_note_comes_back_after_the_working_folder_switches_away_and_back(
     assert!(sent.contains("BETA"), "{sent}");
 }
 
-fn double_click_selector(window: &mut TestWindow, selector: &str) {
+pub(super) fn double_click_selector(window: &mut TestWindow, selector: &str) {
     draw(&mut window.cx);
     let position = assert_bounds(&mut window.cx, selector).center();
     for click_count in [1, 2] {
@@ -1091,7 +1168,8 @@ fn double_click_selector(window: &mut TestWindow, selector: &str) {
     window.cx.run_until_parked();
     draw(&mut window.cx);
 }
-fn press_enter_key(window: &mut TestWindow) {
+
+pub(super) fn press_enter_key(window: &mut TestWindow) {
     window.cx.simulate_keystrokes("enter");
     window.cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").expect("enter"),
@@ -1100,7 +1178,7 @@ fn press_enter_key(window: &mut TestWindow) {
     draw(&mut window.cx);
 }
 
-fn hover_note(window: &mut TestWindow) {
+pub(super) fn hover_note(window: &mut TestWindow) {
     draw(&mut window.cx);
     let note = assert_bounds(&mut window.cx, "inspector-diff-note");
     window
@@ -1111,7 +1189,8 @@ fn hover_note(window: &mut TestWindow) {
 }
 
 #[gpui::test]
-async fn a_saved_note_is_edited_and_the_new_text_is_sent(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_saved_note_is_edited_and_the_new_text_is_sent(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -1147,7 +1226,10 @@ async fn a_saved_note_is_edited_and_the_new_text_is_sent(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-async fn cancelling_an_edit_gives_back_the_text_from_before(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn cancelling_an_edit_gives_back_the_text_from_before(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -1178,7 +1260,8 @@ async fn cancelling_an_edit_gives_back_the_text_from_before(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-async fn saving_an_edit_empty_deletes_the_note(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn saving_an_edit_empty_deletes_the_note(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -1206,7 +1289,8 @@ async fn saving_an_edit_empty_deletes_the_note(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_saved_note_is_deleted_at_once(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_saved_note_is_deleted_at_once(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -1233,7 +1317,8 @@ async fn a_saved_note_is_deleted_at_once(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_double_click_on_a_note_edits_it(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn a_double_click_on_a_note_edits_it(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -1258,7 +1343,8 @@ async fn a_double_click_on_a_note_edits_it(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-async fn add_note_at_a_noted_line_opens_that_note(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn add_note_at_a_noted_line_opens_that_note(cx: &mut gpui::TestAppContext) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, true, tree, &changes).await;
@@ -1290,25 +1376,15 @@ async fn add_note_at_a_noted_line_opens_that_note(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-async fn editing_and_deleting_work_with_the_keyboard_only(cx: &mut gpui::TestAppContext) {
+
+pub(super) async fn editing_and_deleting_work_with_the_keyboard_only(
+    cx: &mut gpui::TestAppContext,
+) {
     let (tree, changes) = two_file_diff();
     let (mut window, inspector, _view, _first) =
         open_diff_with_notes(cx, false, tree, &changes).await;
     let main = path("src/main.rs");
     write_note(&mut window, &inspector, &main, 1, "keyboard note");
-    let (edit_handle, delete_handle) = inspector.read_with(&mut window.cx, |i, cx| {
-        let n = i
-            .changes_view
-            .read(cx)
-            .diff_notes
-            .notes
-            .first()
-            .expect("a note");
-        (
-            n.edit_handle.clone().expect("Edit"),
-            n.delete_handle.clone().expect("Delete"),
-        )
-    });
     hover_note(&mut window);
     click_line(&inspector, &main, 1, 0, &mut window.cx);
     let mut opened = false;
@@ -1316,12 +1392,7 @@ async fn editing_and_deleting_work_with_the_keyboard_only(cx: &mut gpui::TestApp
         window.cx.simulate_keystrokes("tab");
         window.cx.run_until_parked();
         draw(&mut window.cx);
-        eprintln!(
-            "KB11 focused={:?} edit={:?} del={:?}",
-            window.cx.update(|w, cx| w.focused(cx)),
-            edit_handle,
-            delete_handle
-        );
+        let edit_handle = note_handles(&inspector, &mut window.cx).0;
         if window.cx.update(|w, _| edit_handle.is_focused(w)) {
             press_enter_key(&mut window);
         }
@@ -1346,6 +1417,7 @@ async fn editing_and_deleting_work_with_the_keyboard_only(cx: &mut gpui::TestApp
         window.cx.simulate_keystrokes("tab");
         window.cx.run_until_parked();
         draw(&mut window.cx);
+        let delete_handle = note_handles(&inspector, &mut window.cx).1;
         if window.cx.update(|w, _| delete_handle.is_focused(w)) {
             press_enter_key(&mut window);
         }
@@ -1365,110 +1437,4 @@ async fn editing_and_deleting_work_with_the_keyboard_only(cx: &mut gpui::TestApp
         "the deleted note is not sent"
     );
     assert!(diff_editor_is_focused(&inspector, &mut window.cx));
-}
-
-#[gpui::test]
-async fn a_note_whose_line_is_gone_is_listed_as_outdated_and_sent(cx: &mut gpui::TestAppContext) {
-    let (tree, changes) = two_file_diff();
-    let (mut window, inspector, _view, _first) =
-        open_diff_with_notes(cx, true, tree, &changes).await;
-    let main = path("src/main.rs");
-    write_note(&mut window, &inspector, &main, 1, "remember me");
-    assert_bounds(&mut window.cx, "inspector-diff-note");
-
-    // The noted line changes while the file is gone.
-    set_changes(
-        &mut window,
-        &[("/code/app/znotes.md", None, "# Notes\nnew\ntail\n")],
-    );
-    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
-    set_changes(
-        &mut window,
-        &[
-            (
-                "/code/app/src/main.rs",
-                Some("alpha\nbeta\ngamma\ndelta\n"),
-                "zero\nalpha\nBETA\ngamma\ndelta\n",
-            ),
-            ("/code/app/znotes.md", None, "# Notes\nnew\ntail\n"),
-        ],
-    );
-    draw(&mut window.cx);
-
-    assert!(
-        !has_bounds(&mut window.cx, "inspector-diff-note"),
-        "the note is not below a different line"
-    );
-    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
-    assert_bounds(&mut window.cx, "inspector-outdated-notes");
-    assert_bounds(&mut window.cx, "inspector-send-notes");
-
-    // It is sent with the text it was written for.
-    click_at(&mut window.cx, "inspector-send-notes");
-    window.cx.run_until_parked();
-    draw(&mut window.cx);
-    window.finish_turn(0);
-    let prompts = sent_prompt_texts(&window);
-    let sent = prompts.last().expect("the note was sent");
-    assert!(sent.contains("remember me"), "{sent}");
-    assert!(sent.contains("src/main.rs:2"), "{sent}");
-    assert!(sent.contains("BETA"), "{sent}");
-}
-
-#[gpui::test]
-async fn an_outdated_note_can_be_deleted_from_the_list(cx: &mut gpui::TestAppContext) {
-    let (tree, changes) = two_file_diff();
-    let (mut window, inspector, _view, _first) =
-        open_diff_with_notes(cx, true, tree, &changes).await;
-    let main = path("src/main.rs");
-    write_note(&mut window, &inspector, &main, 1, "remember me");
-
-    set_changes(
-        &mut window,
-        &[("/code/app/znotes.md", None, "# Notes\nnew\ntail\n")],
-    );
-    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
-
-    click_at(&mut window.cx, "inspector-outdated-note-delete-0");
-    window.cx.run_until_parked();
-    draw(&mut window.cx);
-    assert!(
-        !has_bounds(&mut window.cx, "inspector-outdated-note-0"),
-        "deleted from the list"
-    );
-    assert!(
-        !has_bounds(&mut window.cx, "inspector-send-notes"),
-        "with the last note gone, Send goes away"
-    );
-}
-
-#[gpui::test]
-async fn a_note_comes_back_when_its_line_comes_back(cx: &mut gpui::TestAppContext) {
-    let (tree, changes) = two_file_diff();
-    let (mut window, inspector, _view, _first) =
-        open_diff_with_notes(cx, true, tree, &changes).await;
-    let main = path("src/main.rs");
-    write_note(&mut window, &inspector, &main, 1, "remember me");
-
-    set_changes(
-        &mut window,
-        &[("/code/app/znotes.md", None, "# Notes\nnew\ntail\n")],
-    );
-    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
-
-    // The file comes back with its line: the note leaves the list and is
-    // below its line again.
-    set_changes(&mut window, &changes);
-    draw(&mut window.cx);
-    assert!(
-        !has_bounds(&mut window.cx, "inspector-outdated-note-0"),
-        "the note leaves the outdated list when its line comes back"
-    );
-    assert_bounds(&mut window.cx, "inspector-diff-note");
-    let note_bounds = assert_bounds(&mut window.cx, "inspector-diff-note");
-    let line = position_of(&inspector, &main, 1, 0, &mut window.cx);
-    assert!(
-        note_bounds.top() >= line.y,
-        "the note is below its line again: {note_bounds:?} vs {line:?}"
-    );
 }

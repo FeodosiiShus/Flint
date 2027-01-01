@@ -9,6 +9,7 @@ use settings::Settings as _;
 
 mod add_to_message;
 mod diff_notes;
+mod outdated_notes;
 
 fn init_with_keymap(cx: &mut TestAppContext) {
     init(cx);

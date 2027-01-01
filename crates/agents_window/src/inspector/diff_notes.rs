@@ -459,8 +459,8 @@ impl DiffNotes {
         Option<FocusHandle>,
     ) {
         let text = text.to_string();
-        let edit_handle = cx.focus_handle().tab_index(0).tab_stop(true);
-        let delete_handle = cx.focus_handle().tab_index(0).tab_stop(true);
+        let edit_handle = cx.focus_handle().tab_index(-1isize).tab_stop(true);
+        let delete_handle = cx.focus_handle().tab_index(-1isize).tab_stop(true);
         let text_for_block = text;
         let view_for_block = view.clone();
         let edit_for_block = edit_handle.clone();
@@ -863,6 +863,8 @@ fn saved_note_block(
     let double_view = view.clone();
     let double_index = index;
     let edit_button = Button::new(("inspector-diff-note-edit", index), "Edit")
+        .track_focus(edit_handle)
+        .tab_index(-1isize)
         .style(ButtonStyle::Ghost)
         .size(ButtonSize::Compact)
         .on_click(move |_, window, cx| {
@@ -871,6 +873,8 @@ fn saved_note_block(
                 .log_err();
         });
     let delete_button = Button::new(("inspector-diff-note-delete", index), "Delete")
+        .track_focus(delete_handle)
+        .tab_index(-1isize)
         .style(ButtonStyle::Ghost)
         .size(ButtonSize::Compact)
         .on_click(move |_, window, cx| {
@@ -919,8 +923,6 @@ fn saved_note_block(
         .child(
             div()
                 .flex_none()
-                .tab_index(0)
-                .track_focus(edit_handle)
                 .when(!keyboard_visible, |this| {
                     this.opacity(0.)
                         .group_hover(group.clone(), |style| style.opacity(1.))
@@ -933,8 +935,6 @@ fn saved_note_block(
         .child(
             div()
                 .flex_none()
-                .tab_index(0)
-                .track_focus(edit_handle)
                 .when(!keyboard_visible, |this| {
                     this.opacity(0.)
                         .group_hover(group.clone(), |style| style.opacity(1.))
