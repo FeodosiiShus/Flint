@@ -10,7 +10,7 @@ Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere e
 The workflow "Agent task" takes an issue from its text to the merge without you:
 
 1. One session writes the tests and the code.
-2. Two others, which only read, look for what must not be merged: one compares it with the task, one goes through it as a user. Taste and small things don't stop a change. The linters, Clippy, the tests of the changed crates and the whole CI run at the same time.
+2. Two others, which only read, look for what must not be merged: one compares it with the task, one goes through it as a user. Taste and small things don't stop a change. The linters, Clippy, the tests of the changed crates and the whole CI run at the same time. What Clippy can correct by itself, such as a clone too many, is corrected without a session.
 3. The first one fixes what they found, and another one judges only the fix. A fix that breaks tests which passed before it is taken back, and a fresh session tries again. This happens three times at most. If something is still open then, a second round goes on once more on a new machine.
 4. When the review and CI find nothing in the same commit, the run opens the pull request, merges it and closes the issue. A bug fix also needs a test that failed before the fix and passes with it, or the run ends red and says what is missing.
 

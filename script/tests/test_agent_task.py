@@ -185,6 +185,25 @@ FAKE_LINTER = WITNESS + """echo "a linter says something"
 if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding of the linter"; exit 1; fi
 """
 
+# Stands in for Clippy and for cargo-fixit, which corrects the clone and not the name.
+FAKE_CARGO = WITNESS + """says() { printf '\\033[1;31merror%s\\n  --> code:1\\n\\n' "$1"; failed=101; }
+case "$1" in
+  clippy)
+    echo "$*" >> "$FAKE_STAGES.clippy"
+    if grep -q "a clone" code; then says "\\033[0m: redundant clone"; fi
+    if grep -q "a bad name" code; then says "\\033[0m: the finding about the name"; fi
+    if grep -q "a hole" code; then says "[E0425]\\033[0m: cannot find the hole"; fi
+    exit "${failed:-0}"
+    ;;
+  install)
+    while [ "$1" != --root ]; do shift; done
+    mkdir -p "$2/bin"
+    printf '#!/usr/bin/env bash\\n"$CARGO" clippy --fixit || true\\nsed -i "s/a clone/%s/" code\\n' "${FAKE_CORRECTION:-меню 🙂}" > "$2/bin/cargo-fixit"
+    chmod +x "$2/bin/cargo-fixit"
+    ;;
+esac
+"""
+
 # Stands in for script/local-ci-tests.
 FAKE_TESTS = WITNESS + """if [ "$1" != nextest ]; then
   echo "$*" >> "$FAKE_BUILT"
@@ -295,7 +314,7 @@ class AgentTaskTest(unittest.TestCase):
         # What runs the tests of a session, so that its runs are recorded as they are.
         for name in ("agent-test", "agent-test.toml", "agent-when-green"):
             shutil.copy(SCRIPT_DIRECTORY / name, repository / "script" / name)
-        (tools / "cargo").write_text(WITNESS)
+        (tools / "cargo").write_text(FAKE_CARGO)
         (tools / "cargo").chmod(0o755)
         # Git starts hooks and filters, and the script starts git all the time.
         if "WITNESS_GIT" in settings:
@@ -430,6 +449,27 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(self.built, ["--no-run -p editor"] * builds)
                 self.assertEqual(self.started & started, started, "each of them ran")
                 self.assertEqual(self.leaks, set())
+
+    def test_what_clippy_can_correct_by_itself_costs_no_session(self):
+        cases = [
+            ("only that", "a clone", {}, f"write {WHOLE} review", "меню 🙂", None, "PASS"),
+            ("CI says the same", "a clone", {"FAKE_CI": "lint success"}, f"write {WHOLE} review", "меню 🙂", None, "PASS"),
+            ("and a mistake that a session has to fix", "a clone, a bad name", {}, f"write {WHOLE} fix review", "fixed", "the finding about the name", "PASS"),
+            ("and a finding of a reviewer", "a clone", {"review": "FAIL"}, f"write {WHOLE} fix review", "fixed", "the finding of task", "PASS"),
+            ("the code doesn't compile", "a clone, a hole", {}, f"write {WHOLE} fix review", "fixed", "redundant clone", "PASS"),
+            ("the correction doesn't compile", "a clone", {"FAKE_CORRECTION": "a hole", "MOST_FIXES": "0"}, f"write {WHOLE}", "a clone", None, "FAIL"),
+        ]
+        for name, written, arguments, expected, code, told, verdict in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(written=written, CLIPPY_BUILD="a build", **arguments)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(self.left["verdict"], f"{verdict}\n")
+                self.assertIn(f"\n+{code}\n", patch)
+                if told:
+                    self.assertIn(told, self.prompts["fix"])
+                    self.assertEqual("redundant clone" in self.prompts["fix"], "redundant clone" in told)
+                if "fix" not in stages and verdict == "PASS":
+                    self.assertIn("-a clone\n+меню 🙂", self.prompts["reviewfixes"], "a reviewer sees the correction")
 
     def test_the_next_round_goes_on_with_what_is_left(self):
         red = {"Clippy": "error[E0425]: cannot find `a`\n"}

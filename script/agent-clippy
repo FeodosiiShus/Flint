@@ -5,6 +5,8 @@
 # Works in a copy of the repository with a build of its own, the one that the job "Clippy" of CI goes on
 # with. The tests are built with other features, so with their build Clippy would start from nothing.
 #
+# What Clippy can correct by itself is not named but left as a patch in clippy.patch of the folder for the log.
+#
 # Usage: script/agent-clippy <folder with that build in "target"> <folder for the log>
 set -euo pipefail
 
@@ -26,7 +28,55 @@ git checkout --quiet --detach "$commit"
 
 # The job sets these for the tests.
 unset CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION GPUI_LEAK_DETECTION RUSTC RUSTDOC RUSTUP_TOOLCHAIN
-if ! cargo clippy --workspace --all-targets -- --deny warnings > "$log" 2>&1; then
+passes() {
+    cargo clippy --workspace --all-targets -- --deny warnings > "$log" 2>&1
+}
+
+# The code doesn't compile. The log of a runner has colors.
+broken() {
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^error\[E[0-9]+\]' > /dev/null
+}
+
+# What Clippy can correct by itself, in eight of twelve tasks a clone or an import too many, cost a session and
+# a whole round each time. cargo-fixit goes on with the build of the check. "cargo clippy --fix" would check the
+# whole workspace again. Most changes need neither, so it is installed here and only now.
+# Ends with an error if nothing was corrected.
+correct() {
+    local tools="$1/cargo-fixit" cargo="$1/cargo-fixit/cargo"
+    # Code that doesn't compile may mean something else when it does.
+    if broken; then return 1; fi
+    if [ ! -x "${tools}/bin/cargo-fixit" ]; then
+        CARGO_TARGET_DIR="${tools}/build" cargo install --quiet --locked cargo-fixit@0.1.17 --root "$tools" || return 1
+    fi
+    # It can't hand arguments on to Clippy, and without these the check would have to build everything again.
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'if [ "$1" = clippy ]; then exec cargo "$@" -- --deny warnings; fi' 'exec cargo "$@"' > "$cargo"
+    chmod +x "$cargo"
+    CARGO="$cargo" "${tools}/bin/cargo-fixit" fixit --clippy --broken-code --allow-dirty --workspace --all-targets \
+        > "$2/clippy-fix.log" 2>&1 || true
+    ! git diff --quiet
+}
+
+rm -f "$2/clippy.patch"
+if passes; then exit; fi
+clean=""
+if correct "$1" "$2"; then
+    # In the form that script/agent-checks gives the code.
+    git diff --name-only -- '*.rs' | while IFS= read -r file; do
+        if rustfmt --config-path rustfmt.toml < "$file" > "$1/formatted"; then cat "$1/formatted" > "$file"; fi
+    done
+    if passes; then clean=1; fi
+    if ! broken; then
+        git diff > "$1/clippy.patch"
+        mv "$1/clippy.patch" "$2/clippy.patch"
+    else
+        # A correction that doesn't compile is none.
+        git restore .
+        passes || true
+    fi
+    git restore .
+fi
+if [ -z "$clean" ]; then
     echo "Clippy says:"
     # Each error comes for the crate and once more for its tests.
     sed 's/\x1b\[[0-9;]*m//g' "$log" | awk '

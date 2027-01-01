@@ -587,6 +587,7 @@ red_beyond_linters() {
 check() {
     local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes
     found="$(quick_checks)"
+    rm -f "$corrected"
     # Also shows the reviewers and the build the files that are new.
     add_all
     found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
@@ -644,17 +645,26 @@ $(suspicious)"
     if ! grep -q '^ *Starting ' "${AGENT_TASK_WORK}/suite.log" 2> /dev/null; then kill "$testing" 2> /dev/null || true; fi
     wait "$testing" || true
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
-    if [ -z "$found" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then ci="$(ci_says "${CI_LIMIT:-1500}")"; else ci="$(ci_says 0)"; fi
+    # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
+    # CI says about the lints of the old one is out of date.
+    if [ -s "$corrected" ]; then rm -f "${AGENT_TASK_WORK}/ci/${offered}/Checks - Clippy"*; fi
+    if [ -z "$found" ] && [ ! -s "$corrected" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then
+        ci="$(ci_says "${CI_LIMIT:-1500}")"
+    else
+        ci="$(ci_says 0)"
+    fi
     if [ -n "$ci" ]; then found+=$'\n\n'"$ci"; fi
     only_linters=""
     if [ "$(head -n 1 "$review")" = "PASS" ] && [ ! -s "${AGENT_TASK_WORK}/failed-tests" ] && ! red_beyond_linters; then only_linters=1; fi
-    if [ -n "$found" ]; then
+    if [ -n "$found" ] || [ -s "$corrected" ]; then
         { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
     fi
     printf '\n### Review: %s\n\nProof: %s\n' "$(cat "$review")" "$judged" >> "$history"
 }
 
+# Written by script/agent-clippy.
+corrected="${AGENT_TASK_WORK}/clippy.patch"
 judged=""
 wrong=""
 unknown=""
@@ -770,13 +780,25 @@ ${conflicts}"
 fi
 fixes=0
 not_counted=0
+corrections=0
 only_linters=""
 taken_back=""
 while true; do
-    if [ -n "$wrong" ]; then
-        fixes=$((fixes + 1))
+    if [ -s "$corrected" ]; then
         add_all
         before="$(git write-tree)"
+        git apply --index "$corrected"
+        printf '\n### Corrected by Clippy itself\n\n```diff\n%s\n```\n' "$(head -c 20000 "$corrected")" >> "$history"
+    fi
+    if [ -z "$wrong" ] && [ -s "$corrected" ]; then
+        # Nothing is left for a session.
+        echo "=== Clippy has corrected the rest by itself"
+        corrections=$((corrections + 1))
+        echo "Nobody wrote this fix. It is what Clippy itself suggests and can apply." > "$answers"
+    elif [ -n "$wrong" ]; then
+        fixes=$((fixes + 1))
+        add_all
+        if [ ! -s "$corrected" ]; then before="$(git write-tree)"; fi
         began="$(mktemp)"
         feature=""
         if taken_for_a_feature; then feature=1; fi
@@ -802,13 +824,18 @@ ${wrong}${taken_back}"
         fi
         taken_back=""
     fi
-    check "$before" "$wrong"
+    check "$before" "${wrong:-${before:+Clippy rejected the lines that this replaces.}}"
     if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
     # The change is right and a lint is left over. Five second rounds ended there after 8 to 21 minutes, and the
     # next run began with the whole change again. Three times at most, for a lint that the model can't solve.
     if [ "$fixes" -gt 0 ] && [ -n "$only_linters" ] && [ "$not_counted" -lt 3 ]; then not_counted=$((not_counted + 1)); fi
+    wrong="$(tail -n +2 "$review" | sed '/./,$!d')"
+    # A correction without a session costs no fix, but it can't go on without end.
+    if [ -z "$wrong" ]; then
+        if [ "$corrections" -ge 3 ]; then still_not_right; fi
+        continue
+    fi
     if no_more_fixes; then still_not_right; fi
-    wrong="$(tail -n +2 "$review")"
     # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
     if [ "$fixes" = 2 ]; then writer=""; fi
 done
