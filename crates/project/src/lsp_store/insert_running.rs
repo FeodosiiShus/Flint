@@ -23,17 +23,20 @@ impl LspStore {
         let Some(local) = self.as_local_mut() else {
             return;
         };
-        // Store the server only if its key is still registered for this id.
-        // A missing key means the server was already removed while it was
-        // starting (stopped, paused, or its worktree was closed): resurrecting
-        // it would leave a ghost `Running` entry after `LanguageServerRemoved`
-        // was emitted. Returning drops our clone of the server, and whoever
-        // awaits the startup task shuts the process down.
-        if local
+        // Store the server only if some worktree's seed still maps to this id.
+        // Seeds are per worktree, and a starting server can be shared: closing
+        // the worktree that started it removes its seed but keeps the server
+        // for the worktrees that joined it, so a missing `key` alone does not
+        // mean the server was removed. Only when no seed maps to `server_id`
+        // was it removed while starting (stopped, paused, or every worktree
+        // using it closed): resurrecting it would leave a ghost `Running`
+        // entry after `LanguageServerRemoved` was emitted. Returning drops
+        // our clone of the server, and whoever awaits the startup task
+        // shuts the process down.
+        if !local
             .language_server_ids
-            .get(&key)
-            .map(|state| state.id != server_id)
-            .unwrap_or(true)
+            .values()
+            .any(|state| state.id == server_id)
         {
             return;
         }

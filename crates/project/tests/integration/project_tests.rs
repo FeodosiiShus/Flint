@@ -22,6 +22,7 @@ mod project_search;
 mod remote_reset;
 mod search;
 mod search_history;
+mod shared_starting_server;
 mod signature_help;
 mod trusted_worktrees;
 mod user_restart_clears_exits;

@@ -2150,52 +2150,60 @@ mod tests {
         fake.receive_notification::<notification::Exit>().await;
     }
 
-    /// Regression test for the reported bug: a server started through the public
-    /// `LanguageServer::new` whose process exits by itself must be reaped (its
-    /// handle dropped), instead of staying a zombie that keeps answering. Uses
-    /// only API that existed before the fix, so it fails without the watcher.
-    #[gpui::test]
-    async fn test_started_server_reaps_its_process_when_it_exits(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-        });
-        let mut cx_async = cx.to_async();
-        let server = LanguageServer::new(
-            Arc::new(parking_lot::Mutex::new(None)),
-            LanguageServerId(0),
-            LanguageServerName::from("exits-at-startup"),
-            LanguageServerBinary {
-                path: PathBuf::from("sleep"),
-                arguments: vec![OsString::from("30")],
-                env: None,
-            },
-            Path::new("/tmp"),
-            None,
-            None,
-            &mut cx_async,
-        )
-        .expect("sleep must spawn as the server process");
+    /// Regression test for the reported bug: a started server whose process
+    /// exits by itself must be reaped (its handle dropped), instead of staying
+    /// a zombie. This polls the same `poll_exit_once` step the spawned watcher
+    /// calls (see `spawn_exit_watcher`) instead of spawning a real server:
+    /// `smol::process::Child` runs its own `async-process`/`async-io` threads,
+    /// which the `#[gpui::test]` scheduler reports as activity on a foreign
+    /// thread, so a deterministically scheduled test cannot own a real child.
+    /// The plain watcher test below covers the reporting half.
+    #[test]
+    fn test_started_server_reaps_its_process_when_it_exits() {
+        let mut command = util::command::new_command("sleep");
+        command
+            .arg("30")
+            .stdin(util::command::Stdio::piped())
+            .stdout(util::command::Stdio::piped())
+            .stderr(util::command::Stdio::piped())
+            .kill_on_drop(true);
+        let child = command.spawn().expect("sleep must spawn");
+        let pid = child.id();
+        let child = Arc::new(parking_lot::Mutex::new(Some(child)));
+        let exit_reason = Arc::new(parking_lot::Mutex::new(None));
+        let watchers: Arc<parking_lot::Mutex<Vec<async_channel::Sender<String>>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let name = LanguageServerName::from("exits-at-startup");
 
-        let pid = server
-            .process_id()
-            .expect("a started server must report its process id");
-        assert!(server.is_connected(), "the server starts out connected");
-
-        // End the process the way a crash at startup looks from outside.
-        server
-            .server
+        child
             .lock()
             .as_mut()
             .expect("the running server keeps its process")
             .kill()
             .expect("the test process must be killable");
 
-        // Give the watcher (polling every 200ms of scheduler time) its chance.
-        cx.background_executor.timer(Duration::from_secs(2)).await;
-        cx.run_until_parked();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if LanguageServer::poll_exit_once(
+                &child,
+                &exit_reason,
+                &watchers,
+                &name,
+                LanguageServerId(0),
+            )
+            .is_some()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher must notice the exited process {pid}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
 
         assert!(
-            server.process_id().is_none(),
+            child.lock().is_none(),
             "an exited server process must be reaped and its handle dropped, \
              not left as a zombie of Flint (pid {pid})"
         );
