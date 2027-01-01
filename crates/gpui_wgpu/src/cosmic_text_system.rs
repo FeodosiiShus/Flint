@@ -1623,3 +1623,7 @@ mod tests {
 #[cfg(test)]
 #[path = "cosmic_text_system/direction_tests.rs"]
 mod direction_tests;
+
+#[cfg(test)]
+#[path = "cosmic_text_system/rtl_selection_tests.rs"]
+mod rtl_selection_tests;

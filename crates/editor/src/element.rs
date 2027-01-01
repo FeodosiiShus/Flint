@@ -6339,6 +6339,11 @@ impl EditorElement {
                                 range.start.column() as usize,
                                 range.end.column() as usize,
                             )
+                        } else if row == range.start.row() {
+                            line_layout
+                                .covered_x_interval(range.start.column() as usize, line_layout.len)
+                        } else if row == range.end.row() {
+                            line_layout.covered_x_interval(0, range.end.column() as usize)
                         } else {
                             None
                         };
