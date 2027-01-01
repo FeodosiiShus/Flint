@@ -81,7 +81,7 @@ class AgentPublishTest(unittest.TestCase):
         self.git("commit", "--quiet", "--message", f"{name} is {text.strip()}")
         return self.git("rev-parse", "HEAD")
 
-    def artifact(self, name, code=None, start=None, merged=None, verdict=None):
+    def artifact(self, name, code=None, start=None, merged=None, verdict=None, history=None):
         """What the session left: the code as a patch on top of the commits it names."""
         start = start or self.start
         folder = self.root / "artifacts" / str(len(self.artifacts))
@@ -90,6 +90,8 @@ class AgentPublishTest(unittest.TestCase):
         (folder / "start").write_text(f"{start}\n")
         if verdict:
             (folder / "verdict").write_text(f"{verdict}\n")
+        if history:
+            (folder / "history.md").write_text(history)
         patch = ""
         if code is not None:
             self.git("checkout", "--quiet", "--detach", start)
@@ -102,7 +104,7 @@ class AgentPublishTest(unittest.TestCase):
             self.git("checkout", "--quiet", "main")
         (folder / "agent-task.patch").write_text(patch)
 
-    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None):
+    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None, push_errors=()):
         self.git("checkout", "--quiet", "--detach")
         clone = self.root / "clone"
         self.git("clone", "--quiet", str(self.origin), str(clone), cwd=self.root)
@@ -110,12 +112,22 @@ class AgentPublishTest(unittest.TestCase):
         programs.mkdir()
         (programs / "gh").write_text(FAKE_GH)
         (programs / "gh").chmod(0o755)
-        # Stands in for a remote that doesn't answer the first fetches.
+        for number, error in enumerate(push_errors):
+            (self.root / f"push-error-{number}").write_text(error)
+        # Stands in for a remote that doesn't answer the first fetches, or takes no push as often as there are errors.
         (programs / "git").write_text(f"""#!/usr/bin/env bash
 if [ "$1" = fetch ] && [ "$(cat "{self.root}/fetches" 2> /dev/null | wc -l)" -lt {fetch_failures} ]; then
     echo failed >> "{self.root}/fetches"
     echo "fatal: unable to access the remote" >&2
     exit 128
+fi
+if [ "$1" = push ]; then
+    echo >> "{self.root}/pushes"
+    error="{self.root}/push-error-$(($(wc -l < "{self.root}/pushes") - 1))"
+    if [ -f "$error" ]; then
+        cat "$error" >&2
+        exit 1
+    fi
 fi
 exec "{shutil.which('git')}" "$@"
 """)
@@ -137,10 +149,15 @@ exec "{shutil.which('git')}" "$@"
         result = subprocess.run([str(SCRIPT), str(self.root / "downloads")], cwd=clone, env=environment, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         self.said = result.stdout
+        self.stderr = result.stderr
         self.asked = {name: len(asked.read_text().splitlines()) if asked.exists() else 0
                       for name in ("artifacts", "jobs", "checks") for asked in [self.root / f"asked-{name}"]}
         slept = self.root / "slept"
         self.slept = [float(line) for line in slept.read_text().split()] if slept.exists() else []
+        pushes = self.root / "pushes"
+        self.pushes = len(pushes.read_text().splitlines()) if pushes.exists() else 0
+        summary = self.root / "summary"
+        self.summary = summary.read_text() if summary.exists() else ""
         checked = self.root / "checked"
         self.checked = checked.read_text().split() if checked.exists() else []
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -308,6 +325,114 @@ exec "{shutil.which('git')}" "$@"
         self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
         self.assertEqual(self.publish(fetch_failures=9, status=1), {})
         self.assertIn("::error::GitHub or the remote didn't answer", self.said)
+
+    def errors(self):
+        return [line for line in self.said.splitlines() if line.startswith("::error::")]
+
+    def test_a_push_that_the_remote_refuses_is_made_once_and_says_why(self):
+        # Runs 53135220803 and 53132505836 were made a second time, which took 50 minutes and failed the same way.
+        refusal = ("To https://github.com/o/r\n ! [remote rejected] HEAD -> agent/issue-1-7 (refusing to allow a GitHub App to "
+                   "create or update workflow `.github/workflows/checks.yml` without `workflows` permission)\n"
+                   "error: failed to push some refs to 'https://github.com/o/r'\n")
+        rule = ("remote: error: GH013: Repository rule violations found for refs/heads/agent/issue-1-7. 🙂\n"
+                " ! [remote rejected] HEAD -> agent/issue-1-7 (push declined due to repository rule violations)\n")
+        for name, error, words in (("workflows", refusal, ".github/workflows/checks.yml"), ("a rule", rule, "GH013")):
+            with self.subTest(name):
+                self.finished()
+                self.assertEqual(self.publish(push_errors=[error] * 9, status=1), {})
+                self.assertEqual(self.pushes, 1)
+                self.assertEqual(len(self.errors()), 1, self.said)
+                for where in (self.errors()[0], self.summary):
+                    # script/agent-judge knows it by these words.
+                    self.assertIn("The remote refuses the push: ", where)
+                    self.assertIn(words, where)
+                    self.assertEqual("agent-task-issue-1-1" in where and "git am" in where, name == "workflows", where)
+                self.assertNotIn("didn't answer", self.said)
+        with self.subTest("a hook of a real remote"):
+            self.finished()
+            hook = self.origin / ".git" / "hooks" / "pre-receive"
+            hook.write_text("#!/bin/sh\necho 'no pushes today 🙂' >&2\nexit 1\n")
+            hook.chmod(0o755)
+            self.publish(status=1)
+            self.assertEqual(self.pushes, 1)
+            self.assertIn("no pushes today 🙂", self.errors()[0])
+
+    def test_a_push_that_the_network_stopped_is_made_again(self):
+        gone = "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com\n"
+        bad = "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: the remote end hung up unexpectedly\n"
+        failure = " ! [remote failure] HEAD -> agent/issue-1-7 (remote failed to report status)\n"
+        for name, error in (("network", gone), ("5xx", bad), ("no report", failure)):
+            with self.subTest(name):
+                self.finished()
+                self.assertEqual(self.publish(push_errors=[error] * 2)["result"], "success")
+                self.assertEqual(self.pushes, 3)
+                self.assertIn(error.splitlines()[0], self.stderr)
+        self.finished()
+        self.publish(push_errors=[gone] * 9, status=1)
+        self.assertEqual(self.pushes, 3)
+        self.assertIn("::error::GitHub or the remote didn't answer", self.said)
+
+    def conflict_with_main(self):
+        self.commit("main", "code", "main went on 🙂\n")
+
+    def test_a_missing_proof_stays_one_when_main_moved(self):
+        # Issue 888 got a second round, which could not find a proof either.
+        for verdict, expected in (("UNPROVEN", "unproven"), ("PASS", "failure")):
+            with self.subTest(verdict):
+                self.setUp()
+                self.artifact("agent-task-issue-1-1", "new\n", verdict=verdict)
+                self.conflict_with_main()
+                self.assertEqual(self.publish()["result"], expected)
+                self.assertEqual("conflicts with main" in self.report(), verdict == "PASS")
+
+    def report(self):
+        """The one annotation about a round that didn't pass, which the summary has too."""
+        found = [line for line in self.said.splitlines() if "The round didn't pass: " in line and line.startswith("::")]
+        self.assertEqual(len(found), 1, self.said)
+        level, text = found[0].removeprefix("::").split("::", 1)
+        # Not an error: script/agent-judge decides by those.
+        self.assertEqual(level, "warning")
+        self.assertIn(text.replace("%25", "%"), self.summary)
+        return text
+
+    def test_a_round_that_does_not_pass_says_why(self):
+        history = ("\n### Review: PASS\n\nProof: no bug\n\n### Answer\n\nfixed 100%\n\n"
+                   "### Review: FAIL\nThe caret jumps 🙂\nin `editor.rs`.\n\nProof: none\n")
+        # The reviewers began on it, so its checks ran, and nobody waits for those of a change that failed.
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="FAIL", history=history)
+        self.publish("failure")
+        said = self.report()
+        self.assertIn("verdict FAIL", said)
+        self.assertIn("### Review: FAIL The caret jumps 🙂 in `editor.rs`. Proof: none", said)
+        self.assertNotIn("Answer", said)
+        self.assertIn("https://github.com/o/r/actions/runs/1", said)
+
+        self.setUp()
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS", history="\n### Answer\n\n" + "Ж" * 900 + " 100%\n")
+        self.publish("failure")
+        said = self.report()
+        self.assertIn("verdict PASS", said)
+        self.assertIn("checks ended with failure: https://github.com/o/r/actions/runs/1", said)
+        self.assertNotIn("conflicts with main", said)
+        self.assertEqual(said.partition("### ")[2], "Answer " + "Ж" * 289)
+
+    def test_a_round_that_pushes_nothing_says_why_too(self):
+        stopped = "\n### The task has to change first\n\nWhich key? 🙂\n"
+        cases = [("STOPPED", stopped, "verdict STOPPED", "### The task has to change first Which key? 🙂"),
+                 (None, None, "the session left no verdict", "nothing was pushed")]
+        for verdict, history, first, then in cases:
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.artifact("agent-task-issue-1-1", verdict=verdict, history=history)
+                self.assertEqual(self.publish(), {})
+                said = self.report()
+                self.assertIn(first, said)
+                self.assertIn(then, said)
+        self.setUp()
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.publish()
+        self.assertNotIn("didn't pass", self.said)
 
     def finished(self):
         self.setUp()

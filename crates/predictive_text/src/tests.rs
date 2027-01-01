@@ -559,8 +559,8 @@ fn corrupt_tables_do_not_panic() {
     predictor.learn("please check the function works 🚀");
     let model = &mut predictor.model;
     // Pair indexes past the totals, as a corrupt snapshot could carry.
-    model.pair_total.clear();
-    model.pair_types.clear();
+    model.trigrams.pair_total.clear();
+    model.trigrams.pair_types.clear();
     model.prune_trigrams();
     model.forget("привіт");
     // Overflow words fold into the sorted base on compaction.
