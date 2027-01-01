@@ -3,7 +3,8 @@
 
 A failure is retried only if it is known to be one of a runner, a fetch or a service: a lost runner, a step
 that no runner ended, a step that failed before the model started, or the annotation of a script whose request
-wasn't answered. All else that left a job red is left to the rounds, or stops the task.
+wasn't answered. All else that left a job red is left to the rounds, or stops the task. What a remote or the
+model's service refuses stops it at once, with their words.
 
 Reads the jobs, annotations and artifacts of the run with gh. JOB is the name of the job that ran, such as
 "Round 1", NAME the name of its artifacts, RESULT what it said, REF, TASK and GO_ON are what it got, and
@@ -22,6 +23,8 @@ WRITE, PUSH, MERGE = "Write the code", "Push it and run the checks", "Merge"
 # The first is what GitHub says about a runner that it lost. The others are written by the scripts of a round.
 TRANSIENT = re.compile("lost communication with the server|The runner has received a shutdown signal"
                        "|The model's service answered with an error|GitHub or the remote didn't answer")
+# Also written by a round, about what would be refused again: no retry and no further round helps.
+LASTING = re.compile("(The remote refuses the push|The model's service refuses the requests): ")
 # Steps in which nothing of the task runs yet, or which only move files between GitHub and the runner.
 NOT_THE_TASK = {
     WRITE: {"Set up job", "Check out repository", "Remember where the work starts and merge main", "Set up Rust",
@@ -65,6 +68,14 @@ def kind_of(job, part):
     return "task" if failed in THE_TASK[part] else "unknown"
 
 
+def refusal(job):
+    """What a failed job says was refused for good, or ""."""
+    if job is None or job["conclusion"] != "failure":
+        return ""
+    return next((note["message"] for note in gh(f"check-runs/{job['id']}/annotations")
+                 if note["annotation_level"] == "failure" and LASTING.match(note["message"])), "")
+
+
 def blocked(job):
     """Whether the search for the key of the model stopped an upload, or couldn't run."""
     if job is None:
@@ -88,6 +99,8 @@ def decide(jobs):
     # It has passed, whatever else happened.
     if os.environ["RESULT"] == "success":
         return ""
+    if refused := refusal(push) or refusal(work):
+        return refused
     written, pushed = kind_of(work, WRITE), kind_of(push, PUSH)
     if pushed in ("unknown", "task"):
         return "It isn't clear why the change wasn't pushed."

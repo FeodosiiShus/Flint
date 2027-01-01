@@ -3,14 +3,16 @@
 set -euo pipefail
 
 # Brackets are used around characters so these don't show up in normal search.
+# tooling/lints/ui is code that is wrong on purpose, for the tests of our lints, and code-rules.js names the
+# macro in the message of the rule that forbids it.
 pattern='tod[o]!|FIXM[E]'
 result=$(git grep --no-color --ignore-case --line-number --extended-regexp -e $pattern -- \
   ':(exclude)*criteria.md' \
   ':(exclude)*prompt.md' \
   ':(exclude)AGENTS.md' \
   ':(exclude)docs/development.md' \
-  ':(exclude)tooling/lints/ui/disguised_indexing.rs' \
-  ':(exclude)tooling/lints/ui/disguised_indexing.stderr' || true)
+  ':(exclude)tooling/lints/ui' \
+  ':(exclude)tooling/fast-lints/src/code-rules.js' || true)
 if [[ -n "${result}" ]]; then
   echo "${result}"
   exit 1

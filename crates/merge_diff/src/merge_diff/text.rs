@@ -13,6 +13,12 @@ pub enum ComparisonPolicy {
     IgnoreWhitespaces,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TwoTexts<'a> {
+    pub(crate) first: &'a [u8],
+    pub(crate) second: &'a [u8],
+}
+
 pub(crate) fn is_space_enter_or_tab(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n')
 }
@@ -45,7 +51,10 @@ fn is_in_ranges(code_point: u32, ranges: &[(u32, u32)]) -> bool {
     if index == 0 {
         return false;
     }
-    code_point <= ranges[index - 1].1
+    match ranges.get(index - 1) {
+        Some(&(_, end)) => code_point <= end,
+        None => false,
+    }
 }
 
 fn is_basic_plane_alphabetic(code_point: u32) -> bool {
@@ -75,25 +84,25 @@ pub(crate) fn is_continuous_script(code_point: u32) -> bool {
 }
 
 fn whitespace_stripped_bounds(bytes: &[u8]) -> (usize, usize) {
-    let mut start = 0;
-    let mut end = bytes.len();
-    while start < end && is_space_enter_or_tab(bytes[start]) {
-        start += 1;
-    }
-    while start < end && is_space_enter_or_tab(bytes[end - 1]) {
-        end -= 1;
-    }
+    let start = bytes
+        .iter()
+        .position(|&byte| !is_space_enter_or_tab(byte))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|&byte| !is_space_enter_or_tab(byte))
+        .map_or(start, |position| position + 1);
     (start, end)
 }
 
 pub(crate) fn strip_whitespace(bytes: &[u8]) -> &[u8] {
     let (start, end) = whitespace_stripped_bounds(bytes);
-    &bytes[start..end]
+    bytes.get(start..end).unwrap_or(&[])
 }
 
 pub(crate) fn strip_whitespace_str(text: &str) -> &str {
     let (start, end) = whitespace_stripped_bounds(text.as_bytes());
-    &text[start..end]
+    text.get(start..end).unwrap_or("")
 }
 
 pub(crate) fn remove_whitespace(text: &str) -> Cow<'_, str> {
@@ -108,42 +117,34 @@ pub(crate) fn remove_whitespace(text: &str) -> Cow<'_, str> {
 }
 
 pub(crate) fn equals_ignore_whitespaces(first: &[u8], second: &[u8]) -> bool {
-    let length1 = first.len();
-    let length2 = second.len();
-    let mut index1 = 0;
-    let mut index2 = 0;
-    while index1 < length1 && index2 < length2 {
-        if first[index1] == second[index2] {
-            index1 += 1;
-            index2 += 1;
+    let mut first = first.iter().copied().peekable();
+    let mut second = second.iter().copied().peekable();
+    while first.peek().is_some() && second.peek().is_some() {
+        if first.peek() == second.peek() {
+            first.next();
+            second.next();
             continue;
         }
         let mut skipped = false;
-        while index1 != length1 && is_space_enter_or_tab(first[index1]) {
+        while first
+            .peek()
+            .is_some_and(|&byte| is_space_enter_or_tab(byte))
+        {
             skipped = true;
-            index1 += 1;
+            first.next();
         }
-        while index2 != length2 && is_space_enter_or_tab(second[index2]) {
+        while second
+            .peek()
+            .is_some_and(|&byte| is_space_enter_or_tab(byte))
+        {
             skipped = true;
-            index2 += 1;
+            second.next();
         }
         if !skipped {
             return false;
         }
     }
-    while index1 != length1 {
-        if !is_space_enter_or_tab(first[index1]) {
-            return false;
-        }
-        index1 += 1;
-    }
-    while index2 != length2 {
-        if !is_space_enter_or_tab(second[index2]) {
-            return false;
-        }
-        index2 += 1;
-    }
-    true
+    first.all(is_space_enter_or_tab) && second.all(is_space_enter_or_tab)
 }
 
 fn equals_trim_whitespaces_single(first: &[u8], second: &[u8]) -> bool {
@@ -151,33 +152,41 @@ fn equals_trim_whitespaces_single(first: &[u8], second: &[u8]) -> bool {
 }
 
 fn find_newline(bytes: &[u8], from: usize) -> Option<usize> {
-    bytes[from..]
+    bytes
+        .get(from..)?
         .iter()
         .position(|&byte| byte == b'\n')
         .map(|position| from + position)
 }
 
+fn split_first_line(bytes: &[u8]) -> (&[u8], &[u8], bool) {
+    match bytes.iter().position(|&byte| byte == b'\n') {
+        Some(position) => {
+            let end = position + 1;
+            (
+                bytes.get(..end).unwrap_or(&[]),
+                bytes.get(end..).unwrap_or(&[]),
+                false,
+            )
+        }
+        None => (bytes, &[], true),
+    }
+}
+
 fn equals_trim_whitespaces_multiline(first: &[u8], second: &[u8]) -> bool {
-    let mut index1 = 0;
-    let mut index2 = 0;
+    let mut rest1 = first;
+    let mut rest2 = second;
     loop {
-        let newline1 = find_newline(first, index1);
-        let newline2 = find_newline(second, index2);
-        let last_line1 = newline1.is_none();
-        let last_line2 = newline2.is_none();
-        let end1 = newline1.map_or(first.len(), |position| position + 1);
-        let end2 = newline2.map_or(second.len(), |position| position + 1);
-        if last_line1 != last_line2 {
+        let (line1, next1, last1) = split_first_line(rest1);
+        let (line2, next2, last2) = split_first_line(rest2);
+        if last1 != last2 || !equals_trim_whitespaces_single(line1, line2) {
             return false;
         }
-        if !equals_trim_whitespaces_single(&first[index1..end1], &second[index2..end2]) {
-            return false;
-        }
-        index1 = end1;
-        index2 = end2;
-        if last_line1 {
+        if last1 {
             return true;
         }
+        rest1 = next1;
+        rest2 = next2;
     }
 }
 
@@ -212,173 +221,101 @@ pub(crate) fn trim_end(start: usize, end: usize, ignored: impl Fn(usize) -> bool
 }
 
 pub(crate) fn trim_text_range(text: &[u8], start: usize, end: usize) -> (usize, usize) {
-    let ignored = |index: usize| is_space_enter_or_tab(text[index]);
-    let trimmed_start = trim_start(start, end, ignored);
-    let trimmed_end = trim_end(trimmed_start, end, ignored);
-    (trimmed_start, trimmed_end)
+    let end = end.min(text.len());
+    let start = start.min(end);
+    let rest = text.get(start..end).unwrap_or(&[]);
+    let trimmed_start = rest
+        .iter()
+        .position(|&byte| !is_space_enter_or_tab(byte))
+        .unwrap_or(rest.len());
+    let trimmed_end = rest
+        .iter()
+        .rposition(|&byte| !is_space_enter_or_tab(byte))
+        .map_or(trimmed_start, |position| position + 1);
+    (start + trimmed_start, start + trimmed_end)
 }
 
-fn expand_ignored_forward(
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-    equals: impl Fn(usize, usize) -> bool,
-    ignored1: impl Fn(usize) -> bool,
-) -> usize {
-    let old_start1 = start1;
-    let mut start1 = start1;
-    let mut start2 = start2;
-    while start1 < end1 && start2 < end2 {
-        if !equals(start1, start2) {
-            break;
-        }
-        if !ignored1(start1) {
-            break;
-        }
-        start1 += 1;
-        start2 += 1;
-    }
-    start1 - old_start1
+fn equal_ignored_forward(first: &[u8], second: &[u8]) -> usize {
+    first
+        .iter()
+        .zip(second.iter())
+        .take_while(|(first_byte, second_byte)| {
+            first_byte == second_byte && is_space_enter_or_tab(**first_byte)
+        })
+        .count()
 }
 
-fn expand_ignored_backward(
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-    equals: impl Fn(usize, usize) -> bool,
-    ignored1: impl Fn(usize) -> bool,
-) -> usize {
-    let old_end1 = end1;
-    let mut end1 = end1;
-    let mut end2 = end2;
-    while start1 < end1 && start2 < end2 {
-        if !equals(end1 - 1, end2 - 1) {
-            break;
-        }
-        if !ignored1(end1 - 1) {
-            break;
-        }
-        end1 -= 1;
-        end2 -= 1;
-    }
-    old_end1 - end1
+fn equal_ignored_backward(first: &[u8], second: &[u8]) -> usize {
+    first
+        .iter()
+        .rev()
+        .zip(second.iter().rev())
+        .take_while(|(first_byte, second_byte)| {
+            first_byte == second_byte && is_space_enter_or_tab(**first_byte)
+        })
+        .count()
 }
 
-pub(crate) fn expand_whitespaces_forward(
-    text1: &[u8],
-    text2: &[u8],
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-) -> usize {
-    expand_ignored_forward(
-        start1,
-        start2,
-        end1,
-        end2,
-        |index1, index2| text1[index1] == text2[index2],
-        |index| is_space_enter_or_tab(text1[index]),
+pub(crate) fn expand_whitespaces_forward(texts: TwoTexts<'_>, range: &DiffRange) -> usize {
+    let first = texts.first.get(range.start1..range.end1).unwrap_or(&[]);
+    let second = texts.second.get(range.start2..range.end2).unwrap_or(&[]);
+    equal_ignored_forward(first, second)
+}
+
+pub(crate) fn expand_whitespaces_backward(texts: TwoTexts<'_>, range: &DiffRange) -> usize {
+    let first = texts.first.get(range.start1..range.end1).unwrap_or(&[]);
+    let second = texts.second.get(range.start2..range.end2).unwrap_or(&[]);
+    equal_ignored_backward(first, second)
+}
+
+pub(crate) fn expand_whitespaces(texts: TwoTexts<'_>, range: &DiffRange) -> DiffRange {
+    let count1 = expand_whitespaces_forward(texts, range);
+    let adjusted = DiffRange::new(
+        range.start1 + count1,
+        range.end1,
+        range.start2 + count1,
+        range.end2,
+    );
+    let count2 = expand_whitespaces_backward(texts, &adjusted);
+    DiffRange::new(
+        adjusted.start1,
+        range.end1 - count2,
+        adjusted.start2,
+        range.end2 - count2,
     )
 }
 
-pub(crate) fn expand_whitespaces_backward(
-    text1: &[u8],
-    text2: &[u8],
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-) -> usize {
-    expand_ignored_backward(
-        start1,
-        start2,
-        end1,
-        end2,
-        |index1, index2| text1[index1] == text2[index2],
-        |index| is_space_enter_or_tab(text1[index]),
-    )
+fn equal_ignored_forward3(texts: [&[u8]; 3]) -> usize {
+    let [first, second, third] = texts;
+    first
+        .iter()
+        .zip(second.iter())
+        .zip(third.iter())
+        .take_while(|((first_byte, second_byte), third_byte)| {
+            first_byte == second_byte
+                && first_byte == third_byte
+                && is_space_enter_or_tab(**first_byte)
+        })
+        .count()
 }
 
-pub(crate) fn expand_whitespaces(
-    text1: &[u8],
-    text2: &[u8],
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-) -> DiffRange {
-    let count1 = expand_whitespaces_forward(text1, text2, start1, start2, end1, end2);
-    let start1 = start1 + count1;
-    let start2 = start2 + count1;
-    let count2 = expand_whitespaces_backward(text1, text2, start1, start2, end1, end2);
-    DiffRange::new(start1, end1 - count2, start2, end2 - count2)
+fn equal_ignored_backward3(texts: [&[u8]; 3]) -> usize {
+    let [first, second, third] = texts;
+    first
+        .iter()
+        .rev()
+        .zip(second.iter().rev())
+        .zip(third.iter().rev())
+        .take_while(|((first_byte, second_byte), third_byte)| {
+            first_byte == second_byte
+                && first_byte == third_byte
+                && is_space_enter_or_tab(**first_byte)
+        })
+        .count()
 }
 
-fn expand_ignored_forward3(
-    start1: usize,
-    start2: usize,
-    start3: usize,
-    end1: usize,
-    end2: usize,
-    end3: usize,
-    equals12: impl Fn(usize, usize) -> bool,
-    equals13: impl Fn(usize, usize) -> bool,
-    ignored1: impl Fn(usize) -> bool,
-) -> usize {
-    let old_start1 = start1;
-    let mut start1 = start1;
-    let mut start2 = start2;
-    let mut start3 = start3;
-    while start1 < end1 && start2 < end2 && start3 < end3 {
-        if !equals12(start1, start2) {
-            break;
-        }
-        if !equals13(start1, start3) {
-            break;
-        }
-        if !ignored1(start1) {
-            break;
-        }
-        start1 += 1;
-        start2 += 1;
-        start3 += 1;
-    }
-    start1 - old_start1
-}
-
-fn expand_ignored_backward3(
-    start1: usize,
-    start2: usize,
-    start3: usize,
-    end1: usize,
-    end2: usize,
-    end3: usize,
-    equals12: impl Fn(usize, usize) -> bool,
-    equals13: impl Fn(usize, usize) -> bool,
-    ignored1: impl Fn(usize) -> bool,
-) -> usize {
-    let old_end1 = end1;
-    let mut end1 = end1;
-    let mut end2 = end2;
-    let mut end3 = end3;
-    while start1 < end1 && start2 < end2 && start3 < end3 {
-        if !equals12(end1 - 1, end2 - 1) {
-            break;
-        }
-        if !equals13(end1 - 1, end3 - 1) {
-            break;
-        }
-        if !ignored1(end1 - 1) {
-            break;
-        }
-        end1 -= 1;
-        end2 -= 1;
-        end3 -= 1;
-    }
-    old_end1 - end1
+fn texts_slice<'a>(text: &'a [u8], range: &std::ops::Range<usize>) -> &'a [u8] {
+    text.get(range.clone()).unwrap_or(&[])
 }
 
 pub(crate) fn expand_whitespaces_forward3(
@@ -387,55 +324,41 @@ pub(crate) fn expand_whitespaces_forward3(
     end_cut: usize,
 ) -> usize {
     let [text1, text2, text3] = texts;
-    expand_ignored_forward3(
-        range.left.start,
-        range.base.start,
-        range.right.start,
-        range.left.end - end_cut,
-        range.base.end - end_cut,
-        range.right.end - end_cut,
-        |index1, index2| text1[index1] == text2[index2],
-        |index1, index3| text1[index1] == text3[index3],
-        |index| is_space_enter_or_tab(text1[index]),
-    )
+    let first = texts_slice(
+        text1,
+        &(range.left.start..range.left.end.saturating_sub(end_cut)),
+    );
+    let second = texts_slice(
+        text2,
+        &(range.base.start..range.base.end.saturating_sub(end_cut)),
+    );
+    let third = texts_slice(
+        text3,
+        &(range.right.start..range.right.end.saturating_sub(end_cut)),
+    );
+    equal_ignored_forward3([first, second, third])
 }
 
 pub(crate) fn expand_whitespaces_backward3(texts: [&[u8]; 3], range: &MergeRange) -> usize {
     let [text1, text2, text3] = texts;
-    expand_ignored_backward3(
-        range.left.start,
-        range.base.start,
-        range.right.start,
-        range.left.end,
-        range.base.end,
-        range.right.end,
-        |index1, index2| text1[index1] == text2[index2],
-        |index1, index3| text1[index1] == text3[index3],
-        |index| is_space_enter_or_tab(text1[index]),
-    )
+    let first = texts_slice(text1, &range.left);
+    let second = texts_slice(text2, &range.base);
+    let third = texts_slice(text3, &range.right);
+    equal_ignored_backward3([first, second, third])
 }
 
 pub(crate) fn expand_whitespaces3(texts: [&[u8]; 3], range: &MergeRange) -> MergeRange {
-    let [text1, text2, text3] = texts;
     let count1 = expand_whitespaces_forward3(texts, range, 0);
-    let start1 = range.left.start + count1;
-    let start2 = range.base.start + count1;
-    let start3 = range.right.start + count1;
-    let count2 = expand_ignored_backward3(
-        start1,
-        start2,
-        start3,
-        range.left.end,
-        range.base.end,
-        range.right.end,
-        |index1, index2| text1[index1] == text2[index2],
-        |index1, index3| text1[index1] == text3[index3],
-        |index| is_space_enter_or_tab(text1[index]),
+    let adjusted = MergeRange::new(
+        range.left.start + count1..range.left.end,
+        range.base.start + count1..range.base.end,
+        range.right.start + count1..range.right.end,
     );
+    let count2 = expand_whitespaces_backward3(texts, &adjusted);
     MergeRange::new(
-        start1..range.left.end - count2,
-        start2..range.base.end - count2,
-        start3..range.right.end - count2,
+        adjusted.left.start..range.left.end - count2,
+        adjusted.base.start..range.base.end - count2,
+        adjusted.right.start..range.right.end - count2,
     )
 }
 
@@ -448,16 +371,17 @@ pub(crate) fn trim3(texts: [&[u8]; 3], range: &MergeRange) -> MergeRange {
 }
 
 pub(crate) fn is_range_equals(
-    text1: &[u8],
-    text2: &[u8],
+    texts: TwoTexts<'_>,
     range: &DiffRange,
     policy: ComparisonPolicy,
 ) -> bool {
-    is_equal_texts(
-        &text1[range.start1..range.end1],
-        &text2[range.start2..range.end2],
-        policy,
-    )
+    let Some(first) = texts.first.get(range.start1..range.end1) else {
+        return false;
+    };
+    let Some(second) = texts.second.get(range.start2..range.end2) else {
+        return false;
+    };
+    is_equal_texts(first, second, policy)
 }
 
 pub(crate) fn is_range_equals3(
@@ -466,9 +390,15 @@ pub(crate) fn is_range_equals3(
     policy: ComparisonPolicy,
 ) -> bool {
     let [text1, text2, text3] = texts;
-    let sequence1 = &text1[range.left.clone()];
-    let sequence2 = &text2[range.base.clone()];
-    let sequence3 = &text3[range.right.clone()];
+    let Some(sequence1) = text1.get(range.left.clone()) else {
+        return false;
+    };
+    let Some(sequence2) = text2.get(range.base.clone()) else {
+        return false;
+    };
+    let Some(sequence3) = text3.get(range.right.clone()) else {
+        return false;
+    };
     is_equal_texts(sequence2, sequence1, policy) && is_equal_texts(sequence2, sequence3, policy)
 }
 
@@ -511,15 +441,24 @@ impl LineOffsets {
 
     pub fn line_start(&self, line: usize) -> usize {
         if line == 0 {
-            0
-        } else {
-            self.line_ends[line - 1] + 1
+            return 0;
         }
+        self.line_ends
+            .get(line - 1)
+            .copied()
+            .map_or(self.text_length, |end| (end + 1).min(self.text_length))
     }
 
     pub fn line_end(&self, line: usize, include_newline: bool) -> usize {
-        let end = self.line_ends[line];
-        if include_newline && line != self.line_ends.len() - 1 {
+        let end = self
+            .line_ends
+            .get(line)
+            .copied()
+            .unwrap_or(self.text_length);
+        if include_newline
+            && end < self.text_length
+            && line < self.line_ends.len().saturating_sub(1)
+        {
             end + 1
         } else {
             end
@@ -532,26 +471,30 @@ impl LineOffsets {
         last_line: usize,
         include_newline: bool,
     ) -> (usize, usize) {
-        if first_line == last_line {
-            let line_start_offset = if first_line < self.line_count() {
+        if first_line >= last_line || first_line >= self.line_count() {
+            let offset = if first_line < self.line_count() {
                 self.line_start(first_line)
             } else {
                 self.text_length
             };
-            return (line_start_offset, line_start_offset);
+            return (offset, offset);
         }
         let start_offset = self.line_start(first_line);
         let mut end_offset = self.line_end(last_line - 1, false);
         if include_newline && end_offset < self.text_length {
             end_offset += 1;
         }
-        (start_offset, end_offset)
+        (start_offset, end_offset.max(start_offset))
     }
 }
 
 pub(crate) fn get_line_contents<'a>(text: &'a str, offsets: &LineOffsets) -> Vec<&'a str> {
     (0..offsets.line_count())
-        .map(|line| &text[offsets.line_start(line)..offsets.line_end(line, false)])
+        .map(|line| {
+            let start = offsets.line_start(line);
+            let end = offsets.line_end(line, false);
+            text.get(start..end).unwrap_or("")
+        })
         .collect()
 }
 
@@ -592,7 +535,8 @@ impl Utf16Offsets {
         self.boundaries
             .binary_search_by_key(&byte_offset, |&(byte, _)| byte)
             .ok()
-            .map(|index| self.boundaries[index].1)
+            .and_then(|index| self.boundaries.get(index).copied())
+            .map(|(_, utf16_offset)| utf16_offset)
     }
 
     pub fn to_byte(&self, utf16_offset: usize) -> Option<usize> {
@@ -602,6 +546,7 @@ impl Utf16Offsets {
         self.boundaries
             .binary_search_by_key(&utf16_offset, |&(_, utf16)| utf16)
             .ok()
-            .map(|index| self.boundaries[index].0)
+            .and_then(|index| self.boundaries.get(index).copied())
+            .map(|(byte_offset, _)| byte_offset)
     }
 }

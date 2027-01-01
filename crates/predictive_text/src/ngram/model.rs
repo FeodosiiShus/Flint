@@ -19,15 +19,21 @@
     reason = "`mul_add` is a slow libm call on x86-64 without FMA"
 )]
 
+pub use super::case_tails::{CaseInput, plain_suffix};
+pub use super::flags::FORGOTTEN;
+pub use super::model_tables::Counts;
 use super::{
-    hygiene::{Edits, for_each_neighbour, for_each_slip},
+    case_tails::{CaseProb, CaseTails, SuffixQuery},
+    flags::{Flags, PROFANE, SHADOWED, TRUSTED},
+    learn,
+    model_tables::Trigrams,
     session::Session,
-    structures::{FastMap, Fenwick, Followers, IdTable, MaxTree},
-    text::{BOS, Slot, case_tail_into, context_before, lowercase_into},
+    structures::Followers,
+    text::{BOS, Slot},
     vocab::Vocab,
     web::{NO_SLOT, WebPrior},
 };
-use crate::{profanity, prose};
+use crate::profanity;
 use std::collections::BTreeSet;
 
 /// Tuning knobs of the n-gram engine. [`Params::default`] is the operating
@@ -109,53 +115,37 @@ impl Default for Params {
     }
 }
 
-/// Flag: a real spelling (dictionary or frequent web word).
-const TRUSTED: u8 = 1;
-/// Flag: a habitual slip of a real word the user types; never suggested.
-const SHADOWED: u8 = 2;
-/// Flag: some misspelling in the vocabulary is one slip away from this word.
-const WATCH: u8 = 4;
-/// Flag: the user asked never to be offered this word.
-pub const FORGOTTEN: u8 = 8;
-/// Flag: an obscenity; only offered once the user has typed it.
-const PROFANE: u8 = 16;
-
 /// No id / no slot.
 pub const NONE: u32 = u32::MAX;
 /// Words shorter than this (in characters) are never folded or shadowed.
-const HYGIENE_MIN_CHARS: usize = 5;
+pub(super) const HYGIENE_MIN_CHARS: usize = 5;
 /// Overflow size that triggers folding new words into the sorted base.
-const COMPACT_AT: usize = 4096;
+pub(super) const COMPACT_AT: usize = 4096;
+
+/// One counted trigram occurrence.
+pub(super) struct PairEvent {
+    pub(super) u: u32,
+    pub(super) v: u32,
+    pub(super) w: u32,
+    pub(super) weight: f32,
+}
+
+/// Learning scratch and seen case tails, kept together off `Model`.
+#[derive(Default)]
+pub(super) struct LearnState {
+    /// Non-plain case tails (`aPI`, `pRs`) per id with counts.
+    pub(super) tails: CaseTails,
+    pub(super) scratch: LearnScratch,
+}
 
 /// The learned model plus its static web prior.
 pub struct Model {
     pub params: Params,
     pub web: &'static WebPrior,
     pub vocab: Vocab,
-    /// Weighted history count per id.
-    pub count: Vec<f32>,
-    /// Occurrences of the spelling in typed prompts (hygiene).
-    pub raw: Vec<u32>,
-    /// Web id per id (`NONE` outside the web vocabulary).
-    pub web_id: Vec<u32>,
-    pub(super) flags: Vec<u8>,
-    /// Follower-list index per context id (`NONE` = no followers).
-    pub ctx_slot: Vec<u32>,
-    pub followers: Vec<Followers>,
-    /// Sum of weighted counts.
-    pub total: f64,
-    /// Vocabulary id per web id.
-    pub web_to_id: Vec<u32>,
-    fen: Fenwick,
-    tree: MaxTree,
-    /// Trigram contexts: `u << 32 | v` → pair index.
-    pub pairs: IdTable<u32>,
-    pub pair_total: Vec<f32>,
-    pub pair_types: Vec<u32>,
-    /// Trigram counts keyed `pair << 32 | w`.
-    pub tri: IdTable<f32>,
-    /// Non-plain case tails (`aPI`, `pRs`) per id with counts.
-    pub tails: FastMap<u32, Vec<(Box<str>, f32)>>,
+    pub counts: Counts,
+    pub(crate) trigrams: Trigrams,
+    pub(super) learn_state: LearnState,
     pub session: Session,
     /// Id of the sentence-start pseudo-word.
     pub bos: u32,
@@ -163,137 +153,56 @@ pub struct Model {
     pub forgotten: BTreeSet<String>,
     /// Bumped by every learned-state change (invalidates query memos).
     pub version: u64,
-    scratch: LearnScratch,
 }
 
-/// Whether one learned word is typed, and what it weighs.
-#[derive(Clone, Copy)]
-struct LearnWord {
-    learnable: bool,
-    weight: f32,
+/// Merge the web words with `extra` into the sorted base.
+fn merged_vocab(web: &'static WebPrior, mut extra: Vec<&str>) -> Vocab {
+    extra.push(BOS);
+    extra.retain(|word| web.words.find(word).is_none());
+    extra.sort_unstable();
+    extra.dedup();
+    let mut web_words = (0..web.len()).map(|i| web.words.get(i)).peekable();
+    let mut extra_words = extra.into_iter().peekable();
+    let merged = std::iter::from_fn(|| match (web_words.peek(), extra_words.peek()) {
+        (Some(a), Some(b)) if b < a => extra_words.next(),
+        (Some(_), _) => web_words.next(),
+        (None, _) => extra_words.next(),
+    });
+    Vocab::from_sorted(merged)
 }
 
-impl LearnWord {
-    fn new(learnable: bool, weight: f32) -> Self {
-        Self { learnable, weight }
+/// What [`mark_flags`] needs about the base being built.
+struct FlagMark<'a> {
+    vocab: &'a Vocab,
+    web: &'a WebPrior,
+    web_id: &'a [u32],
+}
+
+/// Hygiene flags per base id: trusted spellings and obscenities.
+fn mark_flags(mark: &FlagMark<'_>, flags: &mut [u8]) {
+    for ((id, &wid), flag) in (0u32..).zip(mark.web_id.iter()).zip(flags.iter_mut()) {
+        let word = mark.vocab.word(id);
+        let web_ref = (wid != NONE).then_some(wid as usize);
+        if mark.web.trusted(word, web_ref) {
+            *flag = TRUSTED;
+        }
+        if profanity::is_profane(word) {
+            *flag |= PROFANE;
+        }
     }
 }
 
 #[derive(Default)]
-struct LearnScratch {
-    chars: Vec<char>,
-    buf: String,
-    found: Vec<u32>,
-    u: String,
-    v: String,
-    word: String,
-    tail: String,
+pub(super) struct LearnScratch {
+    pub(super) chars: Vec<char>,
+    pub(super) buf: String,
+    pub(super) found: Vec<u32>,
+    pub(super) u: String,
+    pub(super) v: String,
+    pub(super) word: String,
+    pub(super) tail: String,
     /// Spellings folded in the current prompt: original id → canonical id.
-    folds: Vec<(u32, u32)>,
-}
-
-/// Whether a prompt is learned from, and what its words weigh.
-fn learn_flags(paste_weight: f32, prompt: &str, safe: &str) -> Option<LearnWord> {
-    if prose::prose_words(safe).is_empty() {
-        return None;
-    }
-    let typed = prose::is_typed_like(prompt);
-    let weight = if typed { 1.0 } else { paste_weight };
-    if weight <= 0.0 {
-        return None;
-    }
-    Some(LearnWord::new(typed || prose::is_learnable(prompt), weight))
-}
-
-/// Remember one prompt's words in the session cache.
-fn remember_session(model: &mut Model, session: Vec<u32>) {
-    let capacity = model.params.session_prompts;
-    let mut current = std::mem::take(&mut model.session);
-    current.push(session, capacity, &model.vocab);
-    model.session = current;
-}
-
-/// A canonical spelling and the spelling it was typed as.
-struct TypedCount {
-    target: u32,
-    original: u32,
-}
-
-/// Count a typed word and its folded spelling, with hygiene upkeep.
-fn count_typed(model: &mut Model, count: TypedCount) {
-    bump_raw(model, count.target);
-    model.touch_hygiene(count.target);
-    if count.target != count.original {
-        bump_raw(model, count.original);
-        model.touch_hygiene(count.original);
-    }
-}
-
-fn bump_raw(model: &mut Model, id: u32) {
-    if let Ok(at) = usize::try_from(id)
-        && let Some(raw) = model.raw.get_mut(at)
-    {
-        *raw += 1;
-    }
-}
-
-/// One prose word to learn, with the prompt it came from.
-struct LearnWordInput<'a> {
-    safe: &'a str,
-    word: prose::ProseWord,
-    flags: LearnWord,
-}
-
-/// Learn one prose word of `safe`; returns its canonical id when learnable
-/// and not forgotten.
-fn learn_word(model: &mut Model, input: LearnWordInput<'_>) -> Option<u32> {
-    let safe = input.safe;
-    let word = &input.word;
-    let flags = input.flags;
-    let surface = safe.get(word.start..word.end)?;
-    let mut u = std::mem::take(&mut model.scratch.u);
-    let mut v = std::mem::take(&mut model.scratch.v);
-    let context = context_before(
-        safe,
-        word.start,
-        crate::ngram::text::ContextWords {
-            u: &mut u,
-            v: &mut v,
-        },
-    );
-    let uid = model.event_context(context.u, &u);
-    let vid = model.event_context(context.v, &v);
-    model.scratch.u = u;
-    model.scratch.v = v;
-
-    let mut lower = std::mem::take(&mut model.scratch.word);
-    lowercase_into(surface, &mut lower);
-    let original = model.intern(&lower);
-    model.scratch.word = lower;
-    if model
-        .flags
-        .get(usize::try_from(original).ok()?)
-        .copied()
-        .unwrap_or(0)
-        & FORGOTTEN
-        != 0
-    {
-        return None;
-    }
-    let target = if flags.learnable {
-        model.canonical(original)
-    } else {
-        original
-    };
-    if target != original {
-        model.scratch.folds.push((original, target));
-    }
-    model.add(uid, vid, surface, target, flags.weight);
-    if flags.learnable {
-        count_typed(model, TypedCount { target, original });
-        return Some(target);
-    }
-    None
+    pub(super) folds: Vec<(u32, u32)>,
 }
 
 impl Model {
@@ -305,19 +214,8 @@ impl Model {
     /// Model with no learned state whose sorted base holds the web
     /// vocabulary, the sentence-start word, and `extra` (any order, repeats
     /// allowed).
-    pub fn with_words(params: Params, web: &'static WebPrior, mut extra: Vec<&str>) -> Self {
-        extra.push(BOS);
-        extra.retain(|word| web.words.find(word).is_none());
-        extra.sort_unstable();
-        extra.dedup();
-        let mut web_words = (0..web.len()).map(|i| web.words.get(i)).peekable();
-        let mut extra_words = extra.into_iter().peekable();
-        let merged = std::iter::from_fn(|| match (web_words.peek(), extra_words.peek()) {
-            (Some(a), Some(b)) if b < a => extra_words.next(),
-            (Some(_), _) => web_words.next(),
-            (None, _) => extra_words.next(),
-        });
-        let vocab = Vocab::from_sorted(merged);
+    pub fn with_words(params: Params, web: &'static WebPrior, extra: Vec<&str>) -> Self {
+        let vocab = merged_vocab(web, extra);
         let n = vocab.len();
         let mut web_id = vec![NONE; n];
         let mut web_to_id = vec![NONE; web.len()];
@@ -325,44 +223,34 @@ impl Model {
         for (w, slot) in web_to_id.iter_mut().enumerate() {
             if let Some(id) = vocab.find(web.words.get(w)) {
                 *slot = id;
-                web_id[id as usize] = w as u32;
+                if let Some(row) = web_id.get_mut(id as usize) {
+                    *row = w as u32;
+                }
             }
         }
-        for id in 0..n as u32 {
-            let wid = web_id[id as usize];
-            let web_ref = (wid != NONE).then_some(wid as usize);
-            if web.trusted(vocab.word(id), web_ref) {
-                flags[id as usize] = TRUSTED;
-            }
-            if profanity::is_profane(vocab.word(id)) {
-                flags[id as usize] |= PROFANE;
-            }
-        }
+        mark_flags(
+            &FlagMark {
+                vocab: &vocab,
+                web,
+                web_id: &web_id,
+            },
+            &mut flags,
+        );
         let bos = vocab.find(BOS).unwrap_or(NONE);
+        let mut counts = Counts::new(n, web.len(), Flags::new(flags));
+        counts.web_id = web_id;
+        counts.web_to_id = web_to_id;
         let mut model = Self {
             params,
             web,
             vocab,
-            count: vec![0.0; n],
-            raw: vec![0; n],
-            web_id,
-            flags,
-            ctx_slot: vec![NONE; n],
-            followers: Vec::new(),
-            total: 0.0,
-            web_to_id,
-            fen: Fenwick::default(),
-            tree: MaxTree::default(),
-            pairs: IdTable::with_capacity(1024),
-            pair_total: Vec::new(),
-            pair_types: Vec::new(),
-            tri: IdTable::with_capacity(1024),
-            tails: FastMap::default(),
+            counts,
+            trigrams: Trigrams::default(),
+            learn_state: LearnState::default(),
             session: Session::default(),
             bos,
             forgotten: BTreeSet::new(),
             version: 0,
-            scratch: LearnScratch::default(),
         };
         model.rebuild_ranges();
         model
@@ -371,54 +259,62 @@ impl Model {
     /// Web unigram share of `id`.
     #[inline]
     pub fn p0(&self, id: u32) -> f64 {
-        let wid = self.web_id[id as usize];
+        let Some(&wid) = self.counts.web_id.get(id as usize) else {
+            return 0.0;
+        };
         if wid == NONE {
             0.0
         } else {
-            f64::from(self.web.p0[wid as usize])
+            self.web
+                .p0
+                .get(wid as usize)
+                .copied()
+                .map_or(0.0, f64::from)
         }
     }
 
-    /// Rebuild the Fenwick and max trees over the sorted base.
+    /// Rebuild the range trees over the sorted base.
     pub fn rebuild_ranges(&mut self) {
         let base = self.vocab.base_len();
-        self.fen = Fenwick::new((0..base).map(|i| f64::from(self.count[i])));
         let mu1 = self.params.mu1;
-        let scores = (0..base)
-            .map(|i| (f64::from(self.count[i]) + mu1 * self.p0(i as u32)) as f32)
+        let scores = self
+            .counts
+            .count
+            .iter()
+            .take(base)
+            .enumerate()
+            .map(|(i, &count)| (f64::from(count) + mu1 * self.p0(i as u32)) as f32)
             .collect();
-        self.tree = MaxTree::new(scores);
+        let Model { counts, .. } = self;
+        let Counts { count, ranges, .. } = counts;
+        ranges.rebuild(count, scores);
     }
 
-    /// Unigram prefix sum over base ids `[lo, hi)`.
-    #[inline]
-    pub fn count_sum(&self, lo: usize, hi: usize) -> f64 {
-        self.fen.prefix(hi) - self.fen.prefix(lo)
-    }
-
-    /// Top-`k` base ids of `[lo, hi)` by `count + mu1·p0`.
-    #[inline]
-    pub fn top_k(&self, lo: usize, hi: usize, k: usize, heap: &mut Vec<u32>, out: &mut Vec<u32>) {
-        self.tree.top_k(lo, hi, k, heap, out);
-    }
-
+    #[cfg(test)]
     #[inline]
     pub fn trusted(&self, id: u32) -> bool {
-        self.flags[id as usize] & TRUSTED != 0
+        self.counts.flags.has(id, TRUSTED)
     }
 
     /// May `id` be suggested? Real spellings always; habitual slips never;
     /// words unknown to the web need `min_count` typed occurrences.
     #[inline]
     pub fn eligible(&self, id: u32) -> bool {
-        let flags = self.flags[id as usize];
-        if flags & FORGOTTEN != 0 || (flags & PROFANE != 0 && self.raw[id as usize] == 0) {
+        let Some(flags) = self.counts.flags.get(id) else {
+            return false;
+        };
+        let raw = self.counts.raw.get(id as usize).copied().unwrap_or(0);
+        if flags & FORGOTTEN != 0 || (flags & PROFANE != 0 && raw == 0) {
             return false;
         }
         flags & TRUSTED != 0
             || (flags & SHADOWED == 0
-                && (self.web_id[id as usize] != NONE
-                    || self.raw[id as usize] >= self.params.min_count))
+                && (self
+                    .counts
+                    .web_id
+                    .get(id as usize)
+                    .is_some_and(|&wid| wid != NONE)
+                    || raw >= self.params.min_count))
     }
 
     /// Resolve a context slot to an id (words must already be known).
@@ -430,27 +326,6 @@ impl Model {
         }
     }
 
-    fn intern(&mut self, word: &str) -> u32 {
-        let (id, fresh) = self.vocab.intern(word);
-        if fresh {
-            let trusted = self.web.trusted(word, None);
-            let mut flags = if trusted { TRUSTED } else { 0 };
-            if profanity::is_profane(word) {
-                flags |= PROFANE;
-            }
-            if self.forgotten.contains(word) {
-                flags |= FORGOTTEN;
-            }
-            self.count.push(0.0);
-            self.raw.push(0);
-            self.web_id.push(NONE);
-            self.flags.push(flags);
-            self.ctx_slot.push(NONE);
-            self.link_slips(id);
-        }
-        id
-    }
-
     /// Refill the session cache from restored prompts (oldest first).
     pub fn restore_session(&mut self, prompts: Vec<Vec<u32>>) {
         let mut session = Session::default();
@@ -460,469 +335,79 @@ impl Model {
         self.session = session;
     }
 
-    /// Maintain [`WATCH`] for a new word: a misspelling marks the real words
-    /// one slip away; a real word marks itself when a misspelling is.
-    fn link_slips(&mut self, id: u32) {
-        let word_chars = self.vocab.word(id).chars().count();
-        if word_chars + 1 < HYGIENE_MIN_CHARS {
-            return;
-        }
-        let trusted = self.trusted(id);
-        if !trusted && word_chars < HYGIENE_MIN_CHARS {
-            return;
-        }
-        let mut found = std::mem::take(&mut self.scratch.found);
-        found.clear();
-        self.collect_slips(id, &mut found);
-        for &other in &found {
-            if trusted {
-                if !self.trusted(other)
-                    && self.vocab.word(other).chars().count() >= HYGIENE_MIN_CHARS
-                {
-                    self.flags[id as usize] |= WATCH;
-                }
-            } else if self.trusted(other) {
-                self.flags[other as usize] |= WATCH;
-            }
-        }
-        self.scratch.found = found;
-    }
-
-    /// Ids of the vocabulary words one slip away from `id`.
-    fn collect_slips(&mut self, id: u32, out: &mut Vec<u32>) {
-        let LearnScratch {
-            chars, buf, word, ..
-        } = &mut self.scratch;
-        word.clear();
-        word.push_str(self.vocab.word(id));
-        let vocab = &self.vocab;
-        for_each_slip(Edits { word, chars, buf }, |candidate| {
-            if let Some(other) = vocab.find(candidate)
-                && !out.contains(&other)
-            {
-                out.push(other);
-            }
-        });
-    }
-
-    /// Recompute [`SHADOWED`] for the misspelling `id`: one slip away from a
-    /// real word the user types at least 3 times and at least a third as often.
-    fn refresh_shadow(&mut self, id: u32) {
-        let mut found = std::mem::take(&mut self.scratch.found);
-        found.clear();
-        self.collect_slips(id, &mut found);
-        let floor = (f64::from(self.raw[id as usize]) / 3.0).max(3.0);
-        let hit = found
-            .iter()
-            .any(|&other| self.trusted(other) && f64::from(self.raw[other as usize]) >= floor);
-        for &other in &found {
-            if self.trusted(other) {
-                self.flags[other as usize] |= WATCH;
-            }
-        }
-        self.scratch.found = found;
-        if hit {
-            self.flags[id as usize] |= SHADOWED;
-        } else {
-            self.flags[id as usize] &= !SHADOWED;
-        }
-    }
-
-    /// Hygiene upkeep after `id`'s typed count changed.
-    fn touch_hygiene(&mut self, id: u32) {
-        if !self.params.canonicalize {
-            return;
-        }
-        let flags = self.flags[id as usize];
-        if flags & TRUSTED == 0 {
-            if self.vocab.word(id).chars().count() >= HYGIENE_MIN_CHARS {
-                self.refresh_shadow(id);
-            }
-            return;
-        }
-        if flags & WATCH == 0 {
-            return;
-        }
-        let mut found = std::mem::take(&mut self.scratch.found);
-        found.clear();
-        self.collect_slips(id, &mut found);
-        let neighbours: Vec<u32> = found
-            .iter()
-            .copied()
-            .filter(|&other| {
-                !self.trusted(other)
-                    && self.raw[other as usize] > 0
-                    && self.vocab.word(other).chars().count() >= HYGIENE_MIN_CHARS
-            })
-            .collect();
-        self.scratch.found = found;
-        for other in neighbours {
-            self.refresh_shadow(other);
-        }
+    /// Learn one submitted prompt. `safe` is `prompt` with everything that
+    /// must not be stored blanked out, byte for byte (see `secrets::redact`).
+    pub fn learn(&mut self, prompt: &str, safe: &str) {
+        learn::learn_inner(self, prompt, safe);
     }
 
     /// Recompute every hygiene flag (after a restore).
     pub fn sweep_hygiene(&mut self) {
-        for id in 0..self.vocab.len() as u32 {
-            self.flags[id as usize] &= TRUSTED | PROFANE | FORGOTTEN;
-        }
-        if !self.params.canonicalize {
-            return;
-        }
-        for id in 0..self.vocab.len() as u32 {
-            if !self.trusted(id)
-                && self.raw[id as usize] > 0
-                && self.vocab.word(id).chars().count() >= HYGIENE_MIN_CHARS
-            {
-                self.refresh_shadow(id);
-            }
-        }
+        learn::sweep_hygiene_inner(self);
     }
 
-    /// The real spelling a rare misspelling should count toward: a personal
-    /// word typed `canon_ratio`× as often (and trusted or typed ≥ 10×), or,
-    /// while the spelling is still rare, a trusted web word.
-    fn canonical(&mut self, id: u32) -> u32 {
-        if !folds(self, id) {
-            return id;
-        }
-        let typed = match self.raw.get(id as usize) {
-            Some(&count) => count,
-            None => 0,
-        };
-        let max_count = self.params.canon_max_count;
-        let ratio = self.params.canon_ratio;
-        let mut fold = FoldCandidate {
-            model: self,
-            id,
-            raw: typed + 1,
-            allow_web: typed < max_count,
-            ratio,
-            slips: Vec::new(),
-            best: id,
-            best_score: 0.0,
-        };
-        fold.prepare_slips();
-        fold.choose();
-        fold.best
-    }
-}
-
-/// Whether `id` may fold into a real spelling at all.
-fn folds(model: &Model, id: u32) -> bool {
-    model.params.canonicalize
-        && !model.trusted(id)
-        && model.vocab.word(id).chars().count() >= HYGIENE_MIN_CHARS
-}
-
-/// One spelling-fold decision: `id` against its neighbours.
-struct FoldCandidate<'a> {
-    model: &'a mut Model,
-    id: u32,
-    raw: u32,
-    allow_web: bool,
-    ratio: u32,
-    slips: Vec<u32>,
-    best: u32,
-    best_score: f64,
-}
-
-impl FoldCandidate<'_> {
-    /// A spelling the web knows is real more often than not (`refactor` is one
-    /// letter from `reactor`), so only an unmistakable slip folds into a word
-    /// the user never typed.
-    fn prepare_slips(&mut self) {
-        if self.known_to_web() {
-            self.model.collect_slips(self.id, &mut self.slips);
-        }
+    /// Remove everything learned about `word` (lowercase) and never offer it
+    /// again.
+    pub fn forget(&mut self, word: &str) {
+        super::maintenance::forget_model(self, word);
     }
 
-    /// Whether the web knows `id`.
-    fn known_to_web(&self) -> bool {
-        self.model
-            .web_id
-            .get(self.id as usize)
-            .copied()
-            .is_some_and(|wid| wid != NONE)
+    /// Words forgotten in an earlier run; their counts were already removed.
+    pub fn restore_forgotten(&mut self, words: &[&str]) {
+        super::maintenance::restore_forgotten_model(self, words);
     }
 
-    /// Walk every neighbour and keep the best-scoring fold.
-    fn choose(&mut self) {
-        let word = self.model.vocab.word(self.id).to_owned();
-        let mut chars = std::mem::take(&mut self.model.scratch.chars);
-        let mut buf = std::mem::take(&mut self.model.scratch.buf);
-        for_each_neighbour(
-            Edits {
-                word: &word,
-                chars: &mut chars,
-                buf: &mut buf,
-            },
-            |candidate| {
-                self.consider(candidate);
-            },
-        );
-        self.model.scratch.chars = chars;
-        self.model.scratch.buf = buf;
-    }
-
-    /// Score one candidate neighbour.
-    fn consider(&mut self, candidate: &str) {
-        let Some(other) = self.model.vocab.find(candidate) else {
-            return;
-        };
-        let Some(&other_raw) = self.model.raw.get(other as usize) else {
-            return;
-        };
-        let trusted = self.trusted(other);
-        let wid = self
-            .model
-            .web_id
-            .get(other as usize)
-            .copied()
-            .unwrap_or(NONE);
-        let web_count = self.web_count(wid);
-        let score = Score {
-            other,
-            other_raw,
-            trusted,
-            wid,
-            web_count,
-        };
-        if let Some(score) = self.score(score)
-            && score > self.best_score
-        {
-            self.best_score = score;
-            self.best = other;
-        }
-    }
-
-    /// Whether `other` carries the trusted flag.
-    fn trusted(&self, other: u32) -> bool {
-        self.model
-            .flags
-            .get(other as usize)
-            .is_some_and(|&flag| flag & TRUSTED != 0)
-    }
-
-    /// Web count of `wid` (0 outside the web vocabulary).
-    fn web_count(&self, wid: u32) -> f64 {
-        match wid {
-            NONE => 0.0,
-            _ => self
-                .model
-                .web
-                .count
-                .get(wid as usize)
-                .map_or(0.0, |&count| f64::from(count)),
-        }
-    }
-
-    /// Score of folding into `score.other`, or `None` when it does not qualify.
-    fn score(&self, score: Score) -> Option<f64> {
-        if score.other_raw > 0 {
-            return self.typed_score(&score);
-        }
-        self.web_score(&score)
-    }
-
-    /// Score for a neighbour the user also types.
-    fn typed_score(&self, score: &Score) -> Option<f64> {
-        if score.other_raw < self.ratio * self.raw || (!score.trusted && score.other_raw < 10) {
-            return None;
-        }
-        Some(f64::from(score.other_raw) * 1e12 + score.web_count)
-    }
-
-    /// Score for a neighbour the user never typed (a trusted web word).
-    fn web_score(&self, score: &Score) -> Option<f64> {
-        let profane = self
-            .model
-            .flags
-            .get(score.other as usize)
-            .is_some_and(|&flag| flag & PROFANE != 0);
-        if !self.allow_web || score.wid == NONE || !score.trusted || profane {
-            return None;
-        }
-        if self.known_to_web() && !self.slips.contains(&score.other) {
-            return None;
-        }
-        Some(score.web_count)
-    }
-}
-
-/// One neighbour's fold score inputs.
-struct Score {
-    other: u32,
-    other_raw: u32,
-    trusted: bool,
-    wid: u32,
-    web_count: f64,
-}
-
-impl Model {
-    /// Learn one submitted prompt. `safe` is `prompt` with everything that
-    /// must not be stored blanked out, byte for byte (see `secrets::redact`).
-    pub fn learn(&mut self, prompt: &str, safe: &str) {
-        self.version += 1;
-        let Some(flags) = learn_flags(self.params.paste_weight, prompt, safe) else {
-            return;
-        };
-        self.scratch.folds.clear();
-        let mut session = Vec::new();
-        for word in &prose::prose_words(safe) {
-            if let Some(target) = learn_word(
-                self,
-                LearnWordInput {
-                    safe,
-                    word: *word,
-                    flags,
-                },
-            ) {
-                session.push(target);
-            }
-        }
-        if flags.learnable {
-            remember_session(self, session);
-        }
-        if self.vocab.overflow_len() >= COMPACT_AT {
-            self.compact();
-        }
-    }
-
-    /// Context id for a learning event; words folded earlier in this prompt
-    /// map to their canonical spelling.
-    fn event_context(&mut self, slot: Slot, word: &str) -> Option<u32> {
-        match slot {
-            Slot::None => None,
-            Slot::Bos => Some(self.bos),
-            Slot::Word => {
-                let id = self.intern(word);
-                Some(
-                    self.scratch
-                        .folds
-                        .iter()
-                        .find(|&&(from, _)| from == id)
-                        .map_or(id, |&(_, to)| to),
-                )
-            }
-        }
-    }
-
-    /// Count one word with its left context.
-    fn add(&mut self, u: Option<u32>, v: Option<u32>, surface: &str, w: u32, weight: f32) {
-        self.count[w as usize] += weight;
-        self.total += f64::from(weight);
-        if (w as usize) < self.vocab.base_len() {
-            self.fen.add(w as usize, f64::from(weight));
-            let score = f64::from(self.count[w as usize]) + self.params.mu1 * self.p0(w);
-            self.tree.set(w as usize, score as f32);
-        }
-        self.add_tail(w, surface, weight);
-        let Some(v) = v else { return };
-        let mut slot = self.ctx_slot[v as usize];
-        if slot == NONE {
-            slot = self.followers.len() as u32;
-            self.followers.push(Followers::default());
-            self.ctx_slot[v as usize] = slot;
-        }
-        self.followers[slot as usize].add(w, weight);
-        let Some(u) = u else { return };
-        let (pair_slot, fresh) = self.pairs.entry(u64::from(u) << 32 | u64::from(v));
-        if fresh {
-            *pair_slot = self.pair_total.len() as u32;
-            self.pair_total.push(0.0);
-            self.pair_types.push(0);
-        }
-        let pair = *pair_slot as usize;
-        let (count, fresh) = self.tri.entry((pair as u64) << 32 | u64::from(w));
-        *count += weight;
-        if fresh {
-            self.pair_types[pair] += 1;
-        }
-        self.pair_total[pair] += weight;
-    }
-
-    /// Record the casing of `surface` when it is a non-plain form of `w`.
-    fn add_tail(&mut self, w: u32, surface: &str, weight: f32) {
-        let mut tail = std::mem::take(&mut self.scratch.tail);
-        case_tail_into(surface, &mut tail);
-        let word = self.vocab.word(w);
-        if tail != word
-            && tail.chars().count() == word.chars().count()
-            && tail.to_lowercase() == word
-        {
-            let tails = self.tails.entry(w).or_default();
-            if let Some(entry) = tails.iter_mut().find(|(form, _)| **form == *tail) {
-                entry.1 += weight;
-            } else {
-                tails.push((tail.as_str().into(), weight));
-            }
-        }
-        self.scratch.tail = tail;
+    /// Drop trigrams seen only in pastes (weighted count below 1).
+    pub fn prune_trigrams(&mut self) {
+        super::maintenance::prune_trigrams_model(self);
     }
 
     /// P(typed case tail | word): share of the word's occurrences whose tail
     /// is compatible with how the prefix was typed, smoothed toward `prior`.
-    pub fn case_prob(&self, id: u32, tail_prefix: &str, plain: bool, prior: f64) -> f64 {
-        let count = f64::from(self.count[id as usize]);
-        let mut other = 0.0f64;
-        let mut compatible = 0.0f64;
-        if let Some(tails) = self.tails.get(&id) {
-            for (tail, n) in tails {
-                other += f64::from(*n);
-                if tail.starts_with(tail_prefix) {
-                    compatible += f64::from(*n);
-                }
-            }
-        }
-        if plain {
-            compatible += count - other;
-        }
-        let a = self.params.case_strength;
-        (compatible + a * prior) / (count + a)
+    pub fn case_prob(&self, id: u32, input: &CaseInput<'_>) -> f64 {
+        let count = self.counts.count.get(id as usize).copied().unwrap_or(0.0);
+        self.learn_state.tails.prob(&CaseProb {
+            id,
+            count,
+            strength: self.params.case_strength,
+            input,
+        })
     }
 
     /// Surface suffix of `id` after `typed`: the most frequent seen form
     /// compatible with the typed case, else the lowercase rest (uppercased
     /// when the prefix is ALLCAPS).
     pub fn suffix(&self, id: u32, typed: &str, tail_prefix: &str) -> String {
+        // An unknown id has no surface to finish.
+        if (id as usize) >= self.vocab.len() {
+            return String::new();
+        }
         let word = self.vocab.word(id);
-        let k = typed.chars().count();
-        let word_head_end = word.char_indices().nth(k).map_or(word.len(), |(at, _)| at);
-        let mut best: Option<&str> = (tail_prefix == &word[..word_head_end]).then_some(word);
-        let mut best_count = if best.is_some() {
-            f64::from(self.count[id as usize])
-        } else {
-            0.0
-        };
-        if let Some(tails) = self.tails.get(&id) {
-            if best.is_some() {
-                best_count -= tails.iter().map(|(_, n)| f64::from(*n)).sum::<f64>();
-            }
-            for (tail, n) in tails {
-                if f64::from(*n) > best_count && tail.starts_with(tail_prefix) {
-                    best = Some(tail);
-                    best_count = f64::from(*n);
-                }
-            }
-        }
-        if let Some(form) = best {
-            return form.chars().skip(k).collect();
-        }
-        plain_suffix(&word[word_head_end..], typed, k)
+        let count = self.counts.count.get(id as usize).copied().unwrap_or(0.0);
+        self.learn_state.tails.suffix(&SuffixQuery {
+            word,
+            id,
+            typed,
+            tail_prefix,
+            count,
+        })
     }
 
     /// Nothing has been learned yet.
     pub fn is_empty(&self) -> bool {
-        self.total <= 0.0
+        self.counts.total <= 0.0
     }
 
     /// Whether the user's own use or a dictionary makes `word` (lowercase) a
     /// word that needs no correction.
     pub fn knows(&self, word: &str) -> bool {
         let typed = self.vocab.find(word).is_some_and(|id| {
-            self.flags[id as usize] & SHADOWED == 0
-                && self.raw[id as usize] >= self.params.min_count
+            !self.counts.flags.has(id, SHADOWED)
+                && self
+                    .counts
+                    .raw
+                    .get(id as usize)
+                    .is_some_and(|&raw| raw >= self.params.min_count)
         });
         typed || self.web.is_dictionary(word)
     }
@@ -930,42 +415,17 @@ impl Model {
     /// Heap bytes held by the model (static web prior excluded).
     #[cfg(test)]
     pub fn heap_bytes(&self) -> usize {
-        let per_id = self.count.capacity() * 4
-            + self.raw.capacity() * 4
-            + self.web_id.capacity() * 4
-            + self.flags.capacity()
-            + self.ctx_slot.capacity() * 4
-            + self.web_to_id.capacity() * 4;
         let followers: usize = self
+            .counts
             .followers
             .iter()
             .map(|f| f.heap_bytes() + size_of::<Followers>())
             .sum();
-        let tails: usize = self
-            .tails
-            .values()
-            .map(|forms| forms.iter().map(|(f, _)| f.len() + 24).sum::<usize>() + 48)
-            .sum();
-        per_id
+        self.counts.heap_bytes()
             + self.vocab.heap_bytes()
             + followers
-            + self.fen.heap_bytes()
-            + self.tree.heap_bytes()
-            + self.pairs.heap_bytes()
-            + self.pair_total.capacity() * 4
-            + self.pair_types.capacity() * 4
-            + self.tri.heap_bytes()
-            + tails
-    }
-}
-
-/// Lowercase remainder `rest` of a word after `typed` (`k` characters),
-/// uppercased when the typed prefix is ALLCAPS.
-pub fn plain_suffix(rest: &str, typed: &str, k: usize) -> String {
-    if k >= 2 && typed.chars().any(char::is_alphabetic) && !typed.chars().any(char::is_lowercase) {
-        rest.to_uppercase()
-    } else {
-        rest.to_owned()
+            + self.trigrams.heap_bytes()
+            + self.learn_state.tails.heap_bytes()
     }
 }
 
@@ -974,8 +434,10 @@ impl Model {
     /// Follower list of context `v`.
     #[inline]
     pub fn followers_of(&self, v: u32) -> Option<&Followers> {
-        let slot = self.ctx_slot[v as usize];
-        (slot != NONE).then(|| &self.followers[slot as usize])
+        let slot = self.counts.ctx_slot.get(v as usize).copied()?;
+        (slot != NONE)
+            .then(|| self.counts.followers.get(slot as usize))
+            .flatten()
     }
 
     /// Web bigram slot of context `v`.
@@ -984,8 +446,10 @@ impl Model {
         if v == self.bos {
             return self.web.slot(self.web.len());
         }
-        let wid = self.web_id[v as usize];
-        if wid == NONE {
+        let Some(&wid) = self.counts.web_id.get(v as usize) else {
+            return NO_SLOT;
+        };
+        if wid == NONE || (wid as usize) >= self.web.len() {
             NO_SLOT
         } else {
             self.web.slot(wid as usize)

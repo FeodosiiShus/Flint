@@ -9,6 +9,8 @@
 .DS_Store
 .build
 .claude/settings.local.json
+# Worktrees of agent sessions: other checkouts of this repository, which the checks of this one must not read.
+.claude/worktrees/
 .envrc
 .idea
 .netrc

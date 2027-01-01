@@ -416,6 +416,22 @@ esac
                 self.run_task([Round(result="", **what)])
                 self.assertEqual((self.names(), self.stops()), (["Round 1"], 1))
 
+    def test_a_refusal_that_would_happen_again_stops_the_task_with_its_own_words(self):
+        push = "Push what the session writes and run the checks"
+        remote = ("The remote refuses the push: ! [remote rejected] (refusing to allow a GitHub App to create or update "
+                  "workflow `.github/workflows/checks.yml` without `workflows` permission) 🙂")
+        model = "The model's service refuses the requests: HTTP 429: weekly usage limit reached 🙂"
+        cases = [(remote, Round(result="", push=("failure", push), push_notes=[remote])),
+                 (model, Round(result="", work=("failure", WRITE), notes=[model])),
+                 # Something was pushed already: a second round would be refused as well.
+                 (model, Round(result="failure", work=("failure", WRITE), notes=[model]))]
+        for reason, what in cases:
+            with self.subTest(reason=reason, result=what.result):
+                self.setUp()
+                self.run_task([what])
+                self.assertEqual((self.names(), self.merged, self.stops()), (["Round 1"], [], 1))
+                self.assertIn(reason, self.summary.read_text())
+
     def test_a_change_for_a_person_goes_to_no_other_writer(self):
         policy = "Human review required: https://github.com/o/r/pull/5 touches files that check or build the code."
         self.run_task([Round()], merge_jobs=[("failure", "Merge the change", [policy])])
