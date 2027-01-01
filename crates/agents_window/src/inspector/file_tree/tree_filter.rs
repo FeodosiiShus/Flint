@@ -257,7 +257,9 @@ impl TreeFilter {
                 }
                 if !keep_selection {
                     this.file_tree.selection.clear_marks();
-                    this.file_tree.display.scroll_to_top();
+                    this.file_tree
+                        .display
+                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
                 }
                 this.file_tree.filter.finish_search(FinishedSearch {
                     results,
@@ -343,11 +345,11 @@ impl TreeFilter {
             return;
         }
         rows.extend(self.results.iter().map(|found| {
-            let (added, removed) = tree.change_counts(&found.path);
+            let (added, removed) = tree.change_stats.counts(&found.path);
             TreeRow::Match {
                 path: found.path.clone(),
                 parent: found.parent.clone(),
-                status: tree.change_status(&found.path),
+                status: tree.status_of(&found.path),
                 ignored: tree.ignored.is_ignored(&found.path),
                 name_highlights: found.name_highlights.clone(),
                 parent_highlights: found.parent_highlights.clone(),
