@@ -125,6 +125,10 @@ impl RenderOnce for ChoiceCard {
 
         raised_card(GLASS_RADIUS_LARGE, cx)
             .h_flex()
+            .debug_selector({
+                let id = self.id.clone();
+                move || format!("CHOICE_CARD-{id}")
+            })
             .id(self.id)
             .group(TOGGLE_GROUP)
             .role(role)

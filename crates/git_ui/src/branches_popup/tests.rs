@@ -755,7 +755,9 @@ async fn toggling_favorites_reorders_refs_and_records_the_change(cx: &mut TestAp
 }
 
 mod checkout_outcomes;
+mod integrate_outcomes;
 mod labels;
+mod ref_outcomes;
 
 #[gpui::test]
 async fn tags_can_be_marked_as_favorites(cx: &mut TestAppContext) {
