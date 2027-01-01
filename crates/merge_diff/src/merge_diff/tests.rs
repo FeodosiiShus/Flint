@@ -1024,3 +1024,45 @@ fn compare_threeside_inner_is_empty_when_ignoring_whitespace_and_all_chunks_matc
     );
     Ok(())
 }
+
+#[test]
+fn unicode_text_does_not_panic_in_compare_merge_and_resolve() -> Result<(), ComparisonError> {
+    let left = "Привет 🙂\nмир\n";
+    let base = "Привет 🌍\nмир\n";
+    let right = "Привет 🙂\nмир!\n";
+    let _ = compare_lines([left, right], ComparisonPolicy::Default, &NeverCanceled)?;
+    let _ = compare_lines(
+        [left, right],
+        ComparisonPolicy::IgnoreWhitespaces,
+        &NeverCanceled,
+    )?;
+    let _ = merge_lines([left, base, right], comparison(ComparisonPolicy::Default))?;
+    let _ = try_resolve(left, base, right);
+    let _ = try_greedy_resolve(left, base, right);
+    let _ = try_resolve_conflict(left, base, right);
+
+    let texts = [
+        LineTexts::new(left),
+        LineTexts::new(base),
+        LineTexts::new(right),
+    ];
+    let range = MergeRange::new(0..1, 0..1, 0..1);
+    let _ = line_merge_type(
+        &range,
+        [&texts[0], &texts[1], &texts[2]],
+        ComparisonPolicy::Default,
+    );
+    let _ = line_three_way_diff_type(
+        &range,
+        [&texts[0], &texts[1], &texts[2]],
+        ComparisonPolicy::Default,
+    );
+    Ok(())
+}
+
+#[test]
+fn line_texts_out_of_range_lines_return_empty_content() {
+    let texts = LineTexts::new("A🙂\nБ\n");
+    assert_eq!(texts.lines_content(10, 20), "");
+    assert_eq!(texts.lines_content(1, 1), "");
+}

@@ -90,74 +90,105 @@ fn compare_all_code_points(
     let iterable = diff(&code_points1, &code_points2, cancel)?;
     let mut builder = ChangeBuilder::new(text1.len(), text2.len());
     for unchanged in iterable.unchanged() {
-        builder.mark_equal_ranges(
+        builder.mark_equal_ranges(DiffRange::new(
             boundaries1[unchanged.start1],
-            boundaries2[unchanged.start2],
             boundaries1[unchanged.end1],
+            boundaries2[unchanged.start2],
             boundaries2[unchanged.end2],
-        );
+        ));
     }
     Ok(builder.finish())
 }
 
+struct MatchGapInput<'a> {
+    text1: &'a str,
+    text2: &'a str,
+    range: DiffRange,
+    cancel: &'a dyn CancellationChecker,
+}
+
 fn match_gap(
-    builder: &mut ChangeBuilder,
-    text1: &str,
-    text2: &str,
-    range: &DiffRange,
-    cancel: &dyn CancellationChecker,
+    builder: &mut ChangeBuilder<'_>,
+    input: MatchGapInput<'_>,
 ) -> Result<(), ComparisonError> {
-    let inner_changes = compare_all_code_points(
-        &text1[range.start1..range.end1],
-        &text2[range.start2..range.end2],
-        cancel,
-    )?;
+    let Some(left) = input.text1.get(input.range.start1..input.range.end1) else {
+        return Ok(());
+    };
+    let Some(right) = input.text2.get(input.range.start2..input.range.end2) else {
+        return Ok(());
+    };
+    let inner_changes = compare_all_code_points(left, right, input.cancel)?;
+    let range = input.range;
     for unchanged in inner_changes.unchanged() {
-        builder.mark_equal_ranges(
+        builder.mark_equal_ranges(DiffRange::new(
             range.start1 + unchanged.start1,
-            range.start2 + unchanged.start2,
             range.start1 + unchanged.end1,
+            range.start2 + unchanged.start2,
             range.start2 + unchanged.end2,
-        );
+        ));
     }
     Ok(())
 }
 
+struct CharCorrectorInput<'a> {
+    code_points1: &'a CodePointsOffsets,
+    code_points2: &'a CodePointsOffsets,
+    text1: &'a str,
+    text2: &'a str,
+    changes: &'a FairDiff,
+    cancel: &'a dyn CancellationChecker,
+}
+
 fn default_char_change_corrector(
-    code_points1: &CodePointsOffsets,
-    code_points2: &CodePointsOffsets,
-    text1: &str,
-    text2: &str,
-    changes: &FairDiff,
-    cancel: &dyn CancellationChecker,
+    input: CharCorrectorInput<'_>,
 ) -> Result<FairDiff, ComparisonError> {
+    let CharCorrectorInput {
+        code_points1,
+        code_points2,
+        text1,
+        text2,
+        changes,
+        cancel,
+    } = input;
     let mut builder = ChangeBuilder::new(text1.len(), text2.len());
     let mut last1 = 0;
     let mut last2 = 0;
     for unchanged in changes.unchanged() {
         for offset in 0..unchanged.end1 - unchanged.start1 {
-            let start1 = code_points1.starts[unchanged.start1 + offset];
-            let start2 = code_points2.starts[unchanged.start2 + offset];
-            let end1 = code_points1.ends[unchanged.start1 + offset];
-            let end2 = code_points2.ends[unchanged.start2 + offset];
+            let Some(&start1) = code_points1.starts.get(unchanged.start1 + offset) else {
+                continue;
+            };
+            let Some(&start2) = code_points2.starts.get(unchanged.start2 + offset) else {
+                continue;
+            };
+            let Some(&end1) = code_points1.ends.get(unchanged.start1 + offset) else {
+                continue;
+            };
+            let Some(&end2) = code_points2.ends.get(unchanged.start2 + offset) else {
+                continue;
+            };
             match_gap(
                 &mut builder,
-                text1,
-                text2,
-                &DiffRange::new(last1, start1, last2, start2),
-                cancel,
+                MatchGapInput {
+                    text1,
+                    text2,
+                    range: DiffRange::new(last1, start1, last2, start2),
+                    cancel,
+                },
             )?;
-            builder.mark_equal_ranges(start1, start2, end1, end2);
+            builder.mark_equal_ranges(DiffRange::new(start1, end1, start2, end2));
             last1 = end1;
             last2 = end2;
         }
     }
     match_gap(
         &mut builder,
-        text1,
-        text2,
-        &DiffRange::new(last1, text1.len(), last2, text2.len()),
-        cancel,
+        MatchGapInput {
+            text1,
+            text2,
+            range: DiffRange::new(last1, text1.len(), last2, text2.len()),
+            cancel,
+        },
     )?;
     Ok(builder.finish())
 }
@@ -170,14 +201,14 @@ fn compare_two_step(
     let code_points1 = non_space_code_points(text1);
     let code_points2 = non_space_code_points(text2);
     let non_space_changes = diff(&code_points1.code_points, &code_points2.code_points, cancel)?;
-    default_char_change_corrector(
-        &code_points1,
-        &code_points2,
+    default_char_change_corrector(CharCorrectorInput {
+        code_points1: &code_points1,
+        code_points2: &code_points2,
         text1,
         text2,
-        &non_space_changes,
+        changes: &non_space_changes,
         cancel,
-    )
+    })
 }
 
 struct ExpandForwardInput<'a> {

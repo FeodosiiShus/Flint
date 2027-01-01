@@ -78,67 +78,174 @@ fn enumerate_values(values: &[u32], enumerator: &mut HashMap<u32, u32>) -> Vec<u
         .collect()
 }
 
-fn increment_changed_range(
-    indices: &[usize],
-    position: usize,
-    changes: &mut Bits,
+struct RangeMark<'a> {
+    indices: &'a [usize],
+    changes: &'a mut Bits,
     length: usize,
-) -> usize {
-    if position + 1 < indices.len() {
-        changes.set_range(indices[position] + 1, indices[position + 1], true);
+}
+
+fn increment_changed_range(mark: &mut RangeMark<'_>, position: usize) -> usize {
+    let indices = mark.indices;
+    let changes = &mut *mark.changes;
+    let length = mark.length;
+    let Some(&start_index) = indices.get(position) else {
+        return position + 1;
+    };
+    if let Some(&end_index) = indices.get(position + 1) {
+        changes.set_range(start_index + 1, end_index, true);
     } else {
-        changes.set_range(indices[position] + 1, length, true);
+        changes.set_range(start_index + 1, length, true);
     }
     position + 1
 }
 
-pub(crate) fn build_changes(
-    objects1: &[u32],
-    objects2: &[u32],
-) -> Result<Vec<DiffRange>, ComparisonError> {
-    let length1 = objects1.len();
-    let length2 = objects2.len();
+fn common_prefix(objects1: &[u32], objects2: &[u32]) -> usize {
+    let shorter = objects1.len().min(objects2.len());
     let mut start = 0;
-    let shorter = length1.min(length2);
-    while start < shorter && objects1[start] == objects2[start] {
+    while start < shorter {
+        let Some(left) = objects1.get(start) else {
+            break;
+        };
+        let Some(right) = objects2.get(start) else {
+            break;
+        };
+        if left != right {
+            break;
+        }
         start += 1;
     }
+    start
+}
+
+fn common_suffix(objects1: &[u32], objects2: &[u32], start: usize) -> usize {
     let mut end = 0;
-    let remaining = length1.min(length2) - start;
-    while end < remaining && objects1[length1 - end - 1] == objects2[length2 - end - 1] {
+    let remaining = objects1.len().min(objects2.len()).saturating_sub(start);
+    while end < remaining {
+        let Some(left_index) = objects1.len().checked_sub(end + 1) else {
+            break;
+        };
+        let Some(right_index) = objects2.len().checked_sub(end + 1) else {
+            break;
+        };
+        let Some(left) = objects1.get(left_index) else {
+            break;
+        };
+        let Some(right) = objects2.get(right_index) else {
+            break;
+        };
+        if left != right {
+            break;
+        }
         end += 1;
     }
-    let trimmed1 = length1 - start - end;
-    let trimmed2 = length2 - start - end;
-    if trimmed1 == 0 || trimmed2 == 0 {
-        if trimmed1 != 0 || trimmed2 != 0 {
-            return Ok(vec![DiffRange::new(
-                start,
-                start + trimmed1,
-                start,
-                start + trimmed2,
-            )]);
+    end
+}
+
+fn mark_reindexed_change(
+    mark: &mut RangeMark<'_>,
+    old_indices: &[usize],
+    position: usize,
+) -> usize {
+    if let Some(&index) = old_indices.get(position) {
+        mark.changes.set_range(index, index + 1, true);
+    }
+    increment_changed_range(mark, position)
+}
+
+struct ReindexInput<'a> {
+    discarded1: &'a [u32],
+    discarded2: &'a [u32],
+    changes1: &'a Bits,
+    changes2: &'a Bits,
+    old_indices1: &'a [usize],
+    old_indices2: &'a [usize],
+    original_length1: usize,
+    original_length2: usize,
+}
+
+fn reindex_changes(input: ReindexInput<'_>) -> (Bits, Bits) {
+    let discarded1 = input.discarded1;
+    let discarded2 = input.discarded2;
+    let changes1 = input.changes1;
+    let changes2 = input.changes2;
+    let old_indices1 = input.old_indices1;
+    let old_indices2 = input.old_indices2;
+    let original_length1 = input.original_length1;
+    let original_length2 = input.original_length2;
+    let mut reindexed1 = Bits::default();
+    let mut reindexed2 = Bits::default();
+    let mut x = 0;
+    let mut y = 0;
+    while x < discarded1.len() || y < discarded2.len() {
+        let left_changed = x < discarded1.len() && changes1.get(x);
+        let right_changed = y < discarded2.len() && changes2.get(y);
+        if x < discarded1.len() && y < discarded2.len() && !left_changed && !right_changed {
+            x = increment_changed_range(
+                &mut RangeMark {
+                    indices: old_indices1,
+                    changes: &mut reindexed1,
+                    length: original_length1,
+                },
+                x,
+            );
+            y = increment_changed_range(
+                &mut RangeMark {
+                    indices: old_indices2,
+                    changes: &mut reindexed2,
+                    length: original_length2,
+                },
+                y,
+            );
+            continue;
         }
-        return Ok(Vec::new());
+        if left_changed {
+            x = mark_reindexed_change(
+                &mut RangeMark {
+                    indices: old_indices1,
+                    changes: &mut reindexed1,
+                    length: original_length1,
+                },
+                old_indices1,
+                x,
+            );
+            continue;
+        }
+        if right_changed {
+            y = mark_reindexed_change(
+                &mut RangeMark {
+                    indices: old_indices2,
+                    changes: &mut reindexed2,
+                    length: original_length2,
+                },
+                old_indices2,
+                y,
+            );
+            continue;
+        }
+        break;
     }
-    let mut enumerator = HashMap::new();
-    let ints1 = enumerate_values(&objects1[start..length1 - end], &mut enumerator);
-    let ints2 = enumerate_values(&objects2[start..length2 - end], &mut enumerator);
-    let (discarded1, old_indices1) = discard(&ints2, &ints1);
-    let (discarded2, old_indices2) = discard(&discarded1, &ints2);
-    if discarded1.is_empty() && discarded2.is_empty() {
-        return Ok(vec![DiffRange::new(
-            start,
-            start + ints1.len(),
-            start,
-            start + ints2.len(),
-        )]);
+    if discarded1.is_empty() {
+        reindexed1.set_range(0, original_length1, true);
+    } else if let Some(&index) = old_indices1.first() {
+        reindexed1.set_range(0, index, true);
     }
+    if discarded2.is_empty() {
+        reindexed2.set_range(0, original_length2, true);
+    } else if let Some(&index) = old_indices2.first() {
+        reindexed2.set_range(0, index, true);
+    }
+    (reindexed1, reindexed2)
+}
+
+fn compute_diff_changes(
+    discarded1: &[u32],
+    discarded2: &[u32],
+) -> Result<(Bits, Bits), ComparisonError> {
     let mut myers_changes1 = Bits::new(discarded1.len());
     let mut myers_changes2 = Bits::new(discarded2.len());
     let myers_result = Myers::new(
-        &discarded1,
-        &discarded2,
+        discarded1,
+        discarded2,
         0,
         discarded1.len(),
         0,
@@ -147,53 +254,62 @@ pub(crate) fn build_changes(
         &mut myers_changes2,
     )
     .execute_with_threshold();
-    let (changes1, changes2) = match myers_result {
-        Ok(()) => (myers_changes1, myers_changes2),
+    match myers_result {
+        Ok(()) => Ok((myers_changes1, myers_changes2)),
         Err(ComparisonError::DiffTooBig) => {
-            let mut patience = Patience::new(&discarded1, &discarded2);
+            let mut patience = Patience::new(discarded1, discarded2);
             patience.execute(true)?;
-            (patience.changes1, patience.changes2)
+            Ok((patience.changes1, patience.changes2))
         }
-        Err(error) => return Err(error),
-    };
-    let original_length1 = ints1.len();
-    let original_length2 = ints2.len();
-    let (reindexed1, reindexed2) = if discarded1.len() == original_length1
-        && discarded2.len() == original_length2
+        Err(error) => Err(error),
+    }
+}
+
+struct SkipState<'a> {
+    bits1: &'a Bits,
+    bits2: &'a Bits,
+    x: &'a mut usize,
+    y: &'a mut usize,
+    l1: usize,
+    l2: usize,
+}
+
+fn skip_equal(state: &mut SkipState<'_>) {
+    while *state.x < state.l1
+        && *state.y < state.l2
+        && !state.bits1.get(*state.x)
+        && !state.bits2.get(*state.y)
     {
-        (changes1, changes2)
-    } else {
-        let mut reindexed1 = Bits::default();
-        let mut reindexed2 = Bits::default();
-        let mut x = 0;
-        let mut y = 0;
-        while x < discarded1.len() || y < discarded2.len() {
-            if x < discarded1.len() && y < discarded2.len() && !changes1.get(x) && !changes2.get(y)
-            {
-                x = increment_changed_range(&old_indices1, x, &mut reindexed1, original_length1);
-                y = increment_changed_range(&old_indices2, y, &mut reindexed2, original_length2);
-            } else if changes1.get(x) {
-                reindexed1.set_range(old_indices1[x], old_indices1[x] + 1, true);
-                x = increment_changed_range(&old_indices1, x, &mut reindexed1, original_length1);
-            } else if changes2.get(y) {
-                reindexed2.set_range(old_indices2[y], old_indices2[y] + 1, true);
-                y = increment_changed_range(&old_indices2, y, &mut reindexed2, original_length2);
-            } else {
-                break;
-            }
-        }
-        if discarded1.is_empty() {
-            reindexed1.set_range(0, original_length1, true);
-        } else {
-            reindexed1.set_range(0, old_indices1[0], true);
-        }
-        if discarded2.is_empty() {
-            reindexed2.set_range(0, original_length2, true);
-        } else {
-            reindexed2.set_range(0, old_indices2[0], true);
-        }
-        (reindexed1, reindexed2)
-    };
+        *state.x += 1;
+        *state.y += 1;
+    }
+}
+
+fn skip_changes(bits: &Bits, index: &mut usize, limit: usize) -> usize {
+    let mut count = 0;
+    while *index < limit && bits.get(*index) {
+        count += 1;
+        *index += 1;
+    }
+    count
+}
+
+struct CollectResultInput<'a> {
+    start: usize,
+    original_length1: usize,
+    original_length2: usize,
+    reindexed1: &'a Bits,
+    reindexed2: &'a Bits,
+}
+
+fn collect_result(input: CollectResultInput<'_>) -> Vec<DiffRange> {
+    let CollectResultInput {
+        start,
+        original_length1,
+        original_length2,
+        reindexed1,
+        reindexed2,
+    } = input;
     let mut result = Vec::new();
     let mut x = 0;
     let mut y = 0;
@@ -201,28 +317,18 @@ pub(crate) fn build_changes(
     let mut shift2 = 0;
     while x < original_length1 && y < original_length2 {
         let equal_start = x;
-        while x < original_length1
-            && y < original_length2
-            && !reindexed1.get(x)
-            && !reindexed2.get(y)
-        {
-            x += 1;
-            y += 1;
-        }
-        if x > equal_start {
-            shift1 += x - equal_start;
-            shift2 += x - equal_start;
-        }
-        let mut deleted = 0;
-        let mut inserted = 0;
-        while x < original_length1 && reindexed1.get(x) {
-            deleted += 1;
-            x += 1;
-        }
-        while y < original_length2 && reindexed2.get(y) {
-            inserted += 1;
-            y += 1;
-        }
+        skip_equal(&mut SkipState {
+            bits1: reindexed1,
+            bits2: reindexed2,
+            x: &mut x,
+            y: &mut y,
+            l1: original_length1,
+            l2: original_length2,
+        });
+        shift1 += x - equal_start;
+        shift2 += x - equal_start;
+        let deleted = skip_changes(reindexed1, &mut x, original_length1);
+        let inserted = skip_changes(reindexed2, &mut y, original_length2);
         if deleted != 0 || inserted != 0 {
             result.push(DiffRange::new(
                 start + shift1,
@@ -235,16 +341,79 @@ pub(crate) fn build_changes(
         }
     }
     if x != original_length1 || y != original_length2 {
-        let deleted = original_length1 - x;
-        let inserted = original_length2 - y;
         result.push(DiffRange::new(
             start + shift1,
-            start + shift1 + deleted,
+            start + original_length1,
             start + shift2,
-            start + shift2 + inserted,
+            start + original_length2,
         ));
     }
-    Ok(result)
+    result
+}
+
+pub(crate) fn build_changes(
+    objects1: &[u32],
+    objects2: &[u32],
+) -> Result<Vec<DiffRange>, ComparisonError> {
+    let start = common_prefix(objects1, objects2);
+    let end = common_suffix(objects1, objects2, start);
+    let trimmed1 = objects1.len() - start - end;
+    let trimmed2 = objects2.len() - start - end;
+    if trimmed1 == 0 || trimmed2 == 0 {
+        if trimmed1 != 0 || trimmed2 != 0 {
+            return Ok(vec![DiffRange::new(
+                start,
+                start + trimmed1,
+                start,
+                start + trimmed2,
+            )]);
+        }
+        return Ok(Vec::new());
+    }
+    let mut enumerator = HashMap::new();
+    let Some(slice1) = objects1.get(start..objects1.len() - end) else {
+        return Err(ComparisonError::DiffTooBig);
+    };
+    let Some(slice2) = objects2.get(start..objects2.len() - end) else {
+        return Err(ComparisonError::DiffTooBig);
+    };
+    let ints1 = enumerate_values(slice1, &mut enumerator);
+    let ints2 = enumerate_values(slice2, &mut enumerator);
+    let (discarded1, old_indices1) = discard(&ints2, &ints1);
+    let (discarded2, old_indices2) = discard(&discarded1, &ints2);
+    if discarded1.is_empty() && discarded2.is_empty() {
+        return Ok(vec![DiffRange::new(
+            start,
+            start + ints1.len(),
+            start,
+            start + ints2.len(),
+        )]);
+    }
+    let (changes1, changes2) = compute_diff_changes(&discarded1, &discarded2)?;
+    let original_length1 = ints1.len();
+    let original_length2 = ints2.len();
+    let (reindexed1, reindexed2) =
+        if discarded1.len() == original_length1 && discarded2.len() == original_length2 {
+            (changes1, changes2)
+        } else {
+            reindex_changes(ReindexInput {
+                discarded1: &discarded1,
+                discarded2: &discarded2,
+                changes1: &changes1,
+                changes2: &changes2,
+                old_indices1: &old_indices1,
+                old_indices2: &old_indices2,
+                original_length1,
+                original_length2,
+            })
+        };
+    Ok(collect_result(CollectResultInput {
+        start,
+        original_length1,
+        original_length2,
+        reindexed1: &reindexed1,
+        reindexed2: &reindexed2,
+    }))
 }
 
 pub(crate) fn diff(
@@ -260,23 +429,60 @@ pub(crate) fn diff(
     ))
 }
 
-pub(crate) fn expand(
-    sequence1: &[u32],
-    sequence2: &[u32],
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-) -> DiffRange {
-    let mut start1 = start1;
-    let mut start2 = start2;
-    let mut end1 = end1;
-    let mut end2 = end2;
-    while start1 < end1 && start2 < end2 && sequence1[start1] == sequence2[start2] {
+pub(crate) struct ExpandInput<'a> {
+    pub(crate) sequence1: &'a [u32],
+    pub(crate) sequence2: &'a [u32],
+    pub(crate) start1: usize,
+    pub(crate) start2: usize,
+    pub(crate) end1: usize,
+    pub(crate) end2: usize,
+}
+
+struct SameValue<'a> {
+    seq1: &'a [u32],
+    seq2: &'a [u32],
+}
+
+fn same_value(input: SameValue<'_>, indices: (usize, usize)) -> bool {
+    matches!((input.seq1.get(indices.0), input.seq2.get(indices.1)), (Some(left), Some(right)) if left == right)
+}
+
+pub(crate) fn expand(input: ExpandInput<'_>) -> DiffRange {
+    let ExpandInput {
+        sequence1,
+        sequence2,
+        mut start1,
+        mut start2,
+        mut end1,
+        mut end2,
+    } = input;
+    while start1 < end1
+        && start2 < end2
+        && same_value(
+            SameValue {
+                seq1: sequence1,
+                seq2: sequence2,
+            },
+            (start1, start2),
+        )
+    {
         start1 += 1;
         start2 += 1;
     }
-    while start1 < end1 && start2 < end2 && sequence1[end1 - 1] == sequence2[end2 - 1] {
+    while start1 < end1 && start2 < end2 {
+        let (Some(left_index), Some(right_index)) = (end1.checked_sub(1), end2.checked_sub(1))
+        else {
+            break;
+        };
+        if !same_value(
+            SameValue {
+                seq1: sequence1,
+                seq2: sequence2,
+            },
+            (left_index, right_index),
+        ) {
+            break;
+        }
         end1 -= 1;
         end2 -= 1;
     }
@@ -324,10 +530,17 @@ impl<'a> ChangeBuilder<'a> {
         self.index2
     }
 
-    fn add(&mut self, start1: usize, start2: usize, end1: usize, end2: usize) {
-        let mut range = DiffRange::new(start1, end1, start2, end2);
+    fn add(&mut self, range: DiffRange) {
+        let mut range = range;
         if let Some((sequence1, sequence2)) = self.expand_over {
-            range = expand(sequence1, sequence2, start1, start2, end1, end2);
+            range = expand(ExpandInput {
+                sequence1,
+                sequence2,
+                start1: range.start1,
+                start2: range.start2,
+                end1: range.end1,
+                end2: range.end2,
+            });
             if range.is_empty() {
                 return;
             }
@@ -336,22 +549,22 @@ impl<'a> ChangeBuilder<'a> {
     }
 
     pub(crate) fn mark_equal(&mut self, index1: usize, index2: usize, count: usize) {
-        self.mark_equal_ranges(index1, index2, index1 + count, index2 + count);
+        self.mark_equal_ranges(DiffRange::new(
+            index1,
+            index1 + count,
+            index2,
+            index2 + count,
+        ));
     }
 
-    pub(crate) fn mark_equal_ranges(
-        &mut self,
-        index1: usize,
-        index2: usize,
-        end1: usize,
-        end2: usize,
-    ) {
+    pub(crate) fn mark_equal_ranges(&mut self, range: DiffRange) {
+        let (index1, index2, end1, end2) = (range.start1, range.start2, range.end1, range.end2);
         if index1 == end1 && index2 == end2 {
             return;
         }
         debug_assert!(self.index1 <= index1 && self.index2 <= index2);
         if self.index1 != index1 || self.index2 != index2 {
-            self.add(self.index1, self.index2, index1, index2);
+            self.add(DiffRange::new(self.index1, index1, self.index2, index2));
         }
         self.index1 = end1;
         self.index2 = end2;
@@ -359,7 +572,12 @@ impl<'a> ChangeBuilder<'a> {
 
     pub(crate) fn finish(mut self) -> FairDiff {
         if self.length1 != self.index1 || self.length2 != self.index2 {
-            self.add(self.index1, self.index2, self.length1, self.length2);
+            self.add(DiffRange::new(
+                self.index1,
+                self.length1,
+                self.index2,
+                self.length2,
+            ));
             self.index1 = self.length1;
             self.index2 = self.length2;
         }

@@ -148,22 +148,45 @@ pub(crate) fn get_word_merge_type(
     get_merge_type(
         &|side: ThreeSide| range.side(side).is_empty(),
         &|side1: ThreeSide, side2: ThreeSide| {
-            compare_word_merge_contents(range, texts, policy, side1, side2)
+            compare_word_merge_contents(
+                MergeContentCompare {
+                    range,
+                    policy,
+                    sides: (side1, side2),
+                },
+                texts,
+            )
         },
         None,
         &|| false,
     )
 }
 
+pub(crate) struct MergeContentCompare<'a> {
+    pub(crate) range: &'a MergeRange,
+    pub(crate) policy: ComparisonPolicy,
+    pub(crate) sides: (ThreeSide, ThreeSide),
+}
+
 pub(crate) fn compare_word_merge_contents(
-    range: &MergeRange,
+    compare: MergeContentCompare<'_>,
     texts: [&[u8]; 3],
-    policy: ComparisonPolicy,
-    side1: ThreeSide,
-    side2: ThreeSide,
 ) -> bool {
-    let content1 = &texts[side1.index()][range.side(side1)];
-    let content2 = &texts[side2.index()][range.side(side2)];
+    let (side1, side2) = compare.sides;
+    let range = compare.range;
+    let policy = compare.policy;
+    let Some(text1) = texts.get(side1.index()) else {
+        return false;
+    };
+    let Some(text2) = texts.get(side2.index()) else {
+        return false;
+    };
+    let Some(content1) = text1.get(range.side(side1)) else {
+        return false;
+    };
+    let Some(content2) = text2.get(range.side(side2)) else {
+        return false;
+    };
     is_equal_texts(content1, content2, policy)
 }
 
@@ -195,20 +218,21 @@ impl<'a> LineTexts<'a> {
     }
 }
 
-fn compare_line_merge_contents(
-    range: &MergeRange,
-    texts: [&LineTexts; 3],
-    policy: ComparisonPolicy,
-    side1: ThreeSide,
-    side2: ThreeSide,
-) -> bool {
+fn compare_line_merge_contents(compare: MergeContentCompare<'_>, texts: [&LineTexts; 3]) -> bool {
+    let (side1, side2) = compare.sides;
+    let range = compare.range;
+    let policy = compare.policy;
     let lines1 = range.side(side1);
     let lines2 = range.side(side2);
     if lines1.len() != lines2.len() {
         return false;
     }
-    let texts1 = texts[side1.index()];
-    let texts2 = texts[side2.index()];
+    let Some(texts1) = texts.get(side1.index()) else {
+        return false;
+    };
+    let Some(texts2) = texts.get(side2.index()) else {
+        return false;
+    };
     lines1.zip(lines2).all(|(line1, line2)| {
         is_equal_texts(
             texts1.lines_content(line1, line1 + 1).as_bytes(),
@@ -221,7 +245,10 @@ fn compare_line_merge_contents(
 fn can_resolve_line_conflict(range: &MergeRange, texts: [&LineTexts; 3]) -> bool {
     let content = |side: ThreeSide| {
         let lines = range.side(side);
-        texts[side.index()].lines_content(lines.start, lines.end)
+        texts
+            .get(side.index())
+            .map(|text| text.lines_content(lines.start, lines.end))
+            .unwrap_or("")
     };
     try_resolve_conflict(
         content(ThreeSide::Left),
@@ -239,7 +266,14 @@ pub fn line_three_way_diff_type(
     get_merge_type(
         &|side: ThreeSide| range.side(side).is_empty(),
         &|side1: ThreeSide, side2: ThreeSide| {
-            compare_line_merge_contents(range, texts, policy, side1, side2)
+            compare_line_merge_contents(
+                MergeContentCompare {
+                    range,
+                    policy,
+                    sides: (side1, side2),
+                },
+                texts,
+            )
         },
         None,
         &|| can_resolve_line_conflict(range, texts),
@@ -254,10 +288,24 @@ pub fn line_merge_type(
     get_merge_type(
         &|side: ThreeSide| range.side(side).is_empty(),
         &|side1: ThreeSide, side2: ThreeSide| {
-            compare_line_merge_contents(range, texts, policy, side1, side2)
+            compare_line_merge_contents(
+                MergeContentCompare {
+                    range,
+                    policy,
+                    sides: (side1, side2),
+                },
+                texts,
+            )
         },
         Some(&|side1: ThreeSide, side2: ThreeSide| {
-            compare_line_merge_contents(range, texts, ComparisonPolicy::Default, side1, side2)
+            compare_line_merge_contents(
+                MergeContentCompare {
+                    range,
+                    policy: ComparisonPolicy::Default,
+                    sides: (side1, side2),
+                },
+                texts,
+            )
         }),
         &|| can_resolve_line_conflict(range, texts),
     )

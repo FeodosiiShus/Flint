@@ -129,7 +129,12 @@ pub fn compare_lines(
     let mut interner = LineInterner::new(policy);
     let lines1 = interner.lines(get_line_contents(text1, &line_offsets1));
     let lines2 = interner.lines(get_line_contents(text2, &line_offsets2));
-    let changes = compare_lines_two_way(&lines1, &lines2, policy, cancel)?;
+    let changes = compare_lines_two_way(crate::by_line::TwoWayCompareInput {
+        lines1: &lines1,
+        lines2: &lines2,
+        policy,
+        cancel,
+    })?;
     Ok(changes
         .changes
         .iter()
@@ -188,14 +193,18 @@ fn create_inner_fragments(
     input: InnerFragmentInput<'_>,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
     let fragment = input.fragment;
-    let sub_sequence1 = input
+    let Some(sub_sequence1) = input
         .text1
         .get(fragment.start_offset1..fragment.end_offset1)
-        .unwrap_or("");
-    let sub_sequence2 = input
+    else {
+        return Ok(vec![fragment.clone()]);
+    };
+    let Some(sub_sequence2) = input
         .text2
         .get(fragment.start_offset2..fragment.end_offset2)
-        .unwrap_or("");
+    else {
+        return Ok(vec![fragment.clone()]);
+    };
     if fragment.start_line1 == fragment.end_line1 || fragment.start_line2 == fragment.end_line2 {
         if is_equal_texts(
             sub_sequence1.as_bytes(),

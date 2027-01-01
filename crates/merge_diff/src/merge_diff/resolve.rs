@@ -75,19 +75,19 @@ impl<'a> SimpleHelper<'a> {
             return Some(());
         }
         let policy = ComparisonPolicy::Default;
-        if self.is_unchanged_range(range, policy) {
-            self.append(range, ThreeSide::Base);
+        let side = if self.is_unchanged_range(range, policy) {
+            ThreeSide::Base
         } else {
             let conflict_type = get_word_merge_type(range, self.text_bytes(), policy)?;
             if conflict_type.is_change(ThreeSide::Left) {
-                self.append(range, ThreeSide::Left);
+                ThreeSide::Left
             } else if conflict_type.is_change(ThreeSide::Right) {
-                self.append(range, ThreeSide::Right);
+                ThreeSide::Right
             } else {
-                self.append(range, ThreeSide::Base);
+                ThreeSide::Base
             }
-        }
-        Some(())
+        };
+        self.append(range, side)
     }
 
     fn append_conflict(&mut self, range: &MergeRange, policy: ComparisonPolicy) -> Option<bool> {
@@ -96,22 +96,38 @@ impl<'a> SimpleHelper<'a> {
             return Some(false);
         }
         if conflict_type.is_change(ThreeSide::Left) {
-            self.append(range, ThreeSide::Left);
+            self.append(range, ThreeSide::Left)?;
         } else {
-            self.append(range, ThreeSide::Right);
+            self.append(range, ThreeSide::Right)?;
         }
         Some(true)
     }
 
-    fn append(&mut self, range: &MergeRange, side: ThreeSide) {
-        let text = self.texts[side.index()].as_bytes();
-        self.new_content.extend_from_slice(&text[range.side(side)]);
+    fn append(&mut self, range: &MergeRange, side: ThreeSide) -> Option<()> {
+        let text = self.texts.get(side.index())?;
+        let bytes = text.as_bytes();
+        let slice = bytes.get(range.side(side))?;
+        self.new_content.extend_from_slice(slice);
+        Some(())
     }
 
     fn is_unchanged_range(&self, range: &MergeRange, policy: ComparisonPolicy) -> bool {
         let texts = self.text_bytes();
-        compare_word_merge_contents(range, texts, policy, ThreeSide::Base, ThreeSide::Left)
-            && compare_word_merge_contents(range, texts, policy, ThreeSide::Base, ThreeSide::Right)
+        compare_word_merge_contents(
+            crate::merge_type::MergeContentCompare {
+                range,
+                policy,
+                sides: (ThreeSide::Base, ThreeSide::Left),
+            },
+            texts,
+        ) && compare_word_merge_contents(
+            crate::merge_type::MergeContentCompare {
+                range,
+                policy,
+                sides: (ThreeSide::Base, ThreeSide::Right),
+            },
+            texts,
+        )
     }
 }
 
@@ -200,8 +216,18 @@ impl<'a> GreedyHelper<'a> {
             self.append_base(next_start);
             let (base_offset_end, end1, end2) = self.next_change_end(&fragments1, &fragments2);
             debug_assert!(self.index1 != end1 || self.index2 != end2);
-            let inserted1 = inserted_content(&fragments1[self.index1..end1], self.left_text);
-            let inserted2 = inserted_content(&fragments2[self.index2..end2], self.right_text);
+            let Some(inserted1) = fragments1
+                .get(self.index1..end1)
+                .and_then(|fragments| inserted_content(fragments, self.left_text))
+            else {
+                return Ok(None);
+            };
+            let Some(inserted2) = fragments2
+                .get(self.index2..end2)
+                .and_then(|fragments| inserted_content(fragments, self.right_text))
+            else {
+                return Ok(None);
+            };
             self.index1 = end1;
             self.index2 = end2;
             self.last_base_offset = base_offset_end;
@@ -221,9 +247,13 @@ impl<'a> GreedyHelper<'a> {
         if self.last_base_offset == end_offset {
             return;
         }
-        if end_offset > self.last_base_offset {
-            self.new_content
-                .extend_from_slice(&self.base_text.as_bytes()[self.last_base_offset..end_offset]);
+        if end_offset > self.last_base_offset
+            && let Some(slice) = self
+                .base_text
+                .as_bytes()
+                .get(self.last_base_offset..end_offset)
+        {
+            self.new_content.extend_from_slice(slice);
         }
         self.last_base_offset = end_offset;
     }
@@ -264,12 +294,14 @@ fn append_inserted(content: &mut Vec<u8>, input: AppendInsertedInput<'_>) -> boo
     false
 }
 
-fn inserted_content(fragments: &[DiffRange], text: &str) -> Vec<u8> {
+fn inserted_content(fragments: &[DiffRange], text: &str) -> Option<Vec<u8>> {
     let mut content = Vec::new();
+    let bytes = text.as_bytes();
     for fragment in fragments {
-        content.extend_from_slice(&text.as_bytes()[fragment.start2..fragment.end2]);
+        let slice = bytes.get(fragment.start2..fragment.end2)?;
+        content.extend_from_slice(slice);
     }
-    content
+    Some(content)
 }
 
 pub fn try_resolve(left: &str, base: &str, right: &str) -> Option<String> {

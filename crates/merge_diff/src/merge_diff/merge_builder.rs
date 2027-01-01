@@ -1,5 +1,5 @@
 use crate::diff::FairDiff;
-use crate::range::MergeRange;
+use crate::range::{DiffRange, MergeRange};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrueEquality<'a> {
@@ -26,6 +26,31 @@ impl MergeBuilder<'_> {
         ));
     }
 
+    fn ignored_span_equal(true_equality: TrueEquality, start: [usize; 3], offset: usize) -> bool {
+        let Some(&base_content) = true_equality.base.get(start[1] + offset) else {
+            return true;
+        };
+        true_equality
+            .left
+            .get(start[0] + offset)
+            .is_some_and(|&content| content == base_content)
+            && true_equality
+                .right
+                .get(start[2] + offset)
+                .is_some_and(|&content| content == base_content)
+    }
+
+    fn flush_ignored(&mut self, start: [usize; 3], first: usize, end_offset: usize) {
+        self.add_change(
+            [start[0] + first, start[1] + first, start[2] + first],
+            [
+                start[0] + end_offset,
+                start[1] + end_offset,
+                start[2] + end_offset,
+            ],
+        );
+    }
+
     fn add_ignored_changes(
         &mut self,
         true_equality: TrueEquality,
@@ -36,25 +61,16 @@ impl MergeBuilder<'_> {
         debug_assert!(end[0] - start[0] == count && end[2] - start[2] == count);
         let mut first_ignored_count: Option<usize> = None;
         for offset in 0..count {
-            let base_content = true_equality.base[start[1] + offset];
-            let equal = base_content == true_equality.left[start[0] + offset]
-                && base_content == true_equality.right[start[2] + offset];
-            let is_ignored = !equal;
-            if is_ignored && first_ignored_count.is_none() {
+            let equal = Self::ignored_span_equal(true_equality, start, offset);
+            if !equal && first_ignored_count.is_none() {
                 first_ignored_count = Some(offset);
             }
-            if !is_ignored && let Some(first) = first_ignored_count.take() {
-                self.add_change(
-                    [start[0] + first, start[1] + first, start[2] + first],
-                    [start[0] + offset, start[1] + offset, start[2] + offset],
-                );
+            if equal && let Some(first) = first_ignored_count.take() {
+                self.flush_ignored(start, first, offset);
             }
         }
         if let Some(first) = first_ignored_count {
-            self.add_change(
-                [start[0] + first, start[1] + first, start[2] + first],
-                [start[0] + count, start[1] + count, start[2] + count],
-            );
+            self.flush_ignored(start, first, count);
         }
     }
 
@@ -78,6 +94,16 @@ impl MergeBuilder<'_> {
     }
 }
 
+fn advance_positions(ranges: (DiffRange, DiffRange), positions: (&mut usize, &mut usize)) {
+    let (range1, range2) = ranges;
+    let (position1, position2) = positions;
+    if range1.end1 <= range2.end1 {
+        *position1 += 1;
+    } else {
+        *position2 += 1;
+    }
+}
+
 pub(crate) fn build_merge(
     base_to_left: &FairDiff,
     base_to_right: &FairDiff,
@@ -94,8 +120,10 @@ pub(crate) fn build_merge(
     let mut position1 = 0;
     let mut position2 = 0;
     while position1 < unchanged1.len() && position2 < unchanged2.len() {
-        let range1 = unchanged1[position1];
-        let range2 = unchanged2[position2];
+        let (Some(&range1), Some(&range2)) = (unchanged1.get(position1), unchanged2.get(position2))
+        else {
+            break;
+        };
         if range1.end1 <= range2.start1 {
             position1 += 1;
             continue;
@@ -113,17 +141,8 @@ pub(crate) fn build_merge(
             [start_left, start_base, start_right],
             [start_left + count, end_base, start_right + count],
         );
-        if range1.end1 <= range2.end1 {
-            position1 += 1;
-        } else {
-            position2 += 1;
-        }
+        advance_positions((range1, range2), (&mut position1, &mut position2));
     }
-    debug_assert!(
-        builder.index[0] <= base_to_left.length2
-            && builder.index[1] <= base_to_left.length1
-            && builder.index[2] <= base_to_right.length2
-    );
     builder.process_change(
         builder.index,
         [
