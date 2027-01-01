@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use futures::FutureExt as _;
 use git_ui_core::commit_window::{CommitWindowOutcome, open_commit_window};
 use gpui::{Context, FocusHandle, PromptLevel, Window};
-use ui::{Button, ButtonStyle, IconName, IconSize, Tooltip, prelude::*};
+use ui::{Button, ButtonStyle, Tooltip, prelude::*};
 
 use crate::thread::ChangesState;
 
@@ -17,17 +17,12 @@ pub(super) struct CommitButton;
 
 impl CommitButton {
     pub(super) fn render(&self, inspector: &Inspector, cx: &mut Context<Inspector>) -> AnyElement {
-        let (directory, state, is_running, has_uncommitted) = {
+        let (state, is_running, has_uncommitted) = {
             let thread = inspector.thread.read(cx);
-            let has_uncommitted = match thread.changes_range() {
-                crate::thread::ChangesRange::Uncommitted => !thread.changed_diffs().is_empty(),
-                crate::thread::ChangesRange::Branch => !thread.changed_diffs().is_empty(),
-            };
             (
-                thread.working_directory().to_path_buf(),
                 thread.changes_state().clone(),
                 thread.status.is_running(),
-                has_uncommitted,
+                !thread.changed_diffs().is_empty(),
             )
         };
         let disabled_reason = disabled_reason(&state, has_uncommitted);
@@ -44,7 +39,6 @@ impl CommitButton {
         }
 
         let reason = disabled_reason;
-        let directory_for_click = directory;
         button = button.on_click(cx.listener(move |this, _, window, cx| {
             if reason.is_some() {
                 return;
@@ -125,7 +119,7 @@ async fn open_after_confirm(
 
 async fn finish_commit(
     this: gpui::WeakEntity<Inspector>,
-    mut closed: futures::channel::oneshot::Receiver<CommitWindowOutcome>,
+    closed: futures::channel::oneshot::Receiver<CommitWindowOutcome>,
     focus: Option<FocusHandle>,
     cx: &mut gpui::AsyncWindowContext,
 ) {
