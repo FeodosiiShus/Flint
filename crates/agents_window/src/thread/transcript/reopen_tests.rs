@@ -167,6 +167,13 @@ async fn an_answered_codex_question_stays_in_the_transcript(cx: &mut TestAppCont
         let request = thread.elicitations[0].request_id.clone();
         let content = [("colour".to_string(), json!("b"))].into_iter().collect();
         thread.answer_elicitation(&request, ElicitationResponse::Accept(content), cx);
+        // The agent ends the turn it asked in, as a real one does.
+        thread.finish_turn(
+            Ok(agent_client_protocol_schema::v1::PromptResponse::new(
+                agent_client_protocol_schema::v1::StopReason::EndTurn,
+            )),
+            cx,
+        );
     });
     cx.run_until_parked();
     let expected = [
@@ -253,6 +260,8 @@ async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_n
             text: "Still broken.".into(),
             markdown: answers.1,
         });
+        // The turn the setup faked is over, as a real one's end would leave it.
+        thread.turn = None;
     });
     cx.run_until_parked();
     let expected = thread.read_with(cx, |thread, _| shown(thread));
@@ -373,6 +382,7 @@ async fn a_turn_older_than_the_kept_tail_has_no_numbers_line(cx: &mut TestAppCon
             text: "Still broken.".into(),
             markdown: answers.1,
         });
+        thread.turn = None;
     });
     cx.run_until_parked();
     let expected = thread.read_with(cx, |thread, _| shown(thread));
@@ -453,5 +463,6 @@ async fn a_turn_older_than_the_kept_tail_has_no_numbers_line(cx: &mut TestAppCon
     });
 }
 
+mod partial_answer_tests;
 mod refused_replay;
 mod remote_control_notice_tests;
