@@ -1,0 +1,83 @@
+name: UI check
+
+# What the UI tests in script/ui-tests cost and find on a GitHub runner. It is started by hand, blocks
+# nothing and writes no cache. The durations of the steps are the measurement.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/ui-check-measure
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ui-check:
+    name: UI check (${{ matrix.build }} ${{ matrix.sample }})
+    # Where warm-cache.yml builds the tests, so that its build can be restored.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [cold, warm]
+        sample: [1, 2, 3]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # Without a cache-key nothing is restored.
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: ${{ matrix.build == 'warm' && 'linux-tests' || '' }}
+          test-environment: "true"
+
+      # Installs the screen, the window manager and the Python packages, and runs no test.
+      - name: Set up the UI tests
+        run: |
+          # Flint runs without network in a user namespace of its own, which Ubuntu 24.04 may forbid.
+          unshare --map-current-user --net true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          script/ui-check test --flint /bin/false --collect-only -q
+
+      - name: Build Flint
+        run: script/ui-check test --collect-only -q
+
+      - name: Show what was compiled
+        run: grep -E '^ *(Compiling|Finished)' target/ui-check/build.log
+
+      - name: Run the UI tests
+        run: script/ui-check test --flint target/debug/flint -v --durations=0
+
+      # A flaky test fails only some of the runs on one build, a broken one all of them.
+      - name: Run them nine more times
+        if: ${{ !cancelled() }}
+        run: |
+          failed=0
+          for run in 2 3 4 5 6 7 8 9 10; do
+            echo "::group::Run ${run}"
+            if ! script/ui-check test --flint target/debug/flint -v --durations=0; then
+              failed=1
+              mv target/ui-tests "target/ui-tests-of-run-${run}"
+              echo "::error::Run ${run} failed"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+      - name: Keep what Flint showed in a failed test
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-tests-${{ matrix.build }}-${{ matrix.sample }}
+          path: |
+            target/ui-tests*/
+            script/ui-tests/pictures/*.new.png
+            script/ui-tests/pictures/*.diff.png
+          retention-days: 90
