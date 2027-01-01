@@ -6,21 +6,17 @@ impl AgentThread {
     pub(in crate::thread) fn reset_transcript(&mut self) -> TranscriptState {
         self.changes.revision += 1;
         // Work started for the transcript that is leaving must not land in
-        // the one that takes its place.
+        // the one that takes its place. A closing snapshot still being
+        // taken belongs to the transcript that is leaving: dropping it lets
+        // the next session start a turn at once, and its rows are dropped
+        // with the transcript. The prompt deferred for that snapshot is
+        // not dropped here: `leave_session` carries it in
+        // `PreviousSession`, and callers that discard the transcript park
+        // it in the queue first (see `close`).
         self.turn_files_generation += 1;
         self.turn_files_tasks.clear();
         self.turn_files_pending_task = None;
         self.turn_files_snapshot_pending = false;
-        // A prompt deferred for a closing snapshot belongs to this
-        // transcript; it must not be sent into the next session.
-        self.turn_files_deferred_turn = None;
-        // A deferred switch dropped with this transcript loses its
-        // follow-up with it. A switch that starts here (through
-        // `leave_session`) has no deferred switch left to drop, and keeps
-        // its follow-up for `finish_kiro_switch`.
-        if self.turn_files_deferred_switch.take().is_some() {
-            self.switch_follow_up = None;
-        }
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();

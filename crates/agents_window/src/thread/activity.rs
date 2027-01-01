@@ -374,6 +374,9 @@ pub(super) struct PreviousSession {
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
     pub opening_prompt: Option<UserMessage>,
+    /// A shown message waiting for a closing checkpoint, carried with the
+    /// session it was shown in so a failed switch does not lose it.
+    pub turn_files_deferred_turn: Option<UserMessage>,
     pub session_is_new: bool,
     /// What it means for this session when the switch succeeds.
     pub change: SessionChange,
@@ -1255,6 +1258,9 @@ impl AgentThread {
                         self.close_session(id, cx);
                     }
                     let mut waiting = previous.queue;
+                    if let Some(message) = previous.turn_files_deferred_turn {
+                        waiting.push_front(message);
+                    }
                     if let Some(message) = previous.opening_prompt {
                         waiting.push_front(message);
                     }

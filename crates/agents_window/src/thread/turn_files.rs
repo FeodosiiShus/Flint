@@ -108,6 +108,19 @@ impl AgentThread {
         Some(TurnStart::begin(fs, folder, cx))
     }
 
+    /// Whether the closing checkpoint of the last turn is still pending.
+    #[cfg(test)]
+    pub(crate) fn turn_files_snapshot_pending_for_test(&self) -> bool {
+        self.turn_files_snapshot_pending
+    }
+
+    /// How many closing checkpoints have finished being taken (stored or
+    /// dropped), for tests that must tell delivery before one from after.
+    #[cfg(test)]
+    pub(crate) fn turn_files_snapshots_finished_for_test(&self) -> u64 {
+        self.turn_files_snapshots_finished
+    }
+
     /// Whether the opening checkpoint of the current turn has been taken.
     #[cfg(test)]
     pub(crate) fn turn_files_opening_ready_for_test(&self) -> bool {
@@ -145,7 +158,8 @@ impl AgentThread {
     /// goes on to start any waiting work: while it is pending
     /// [`Self::can_start_turn`] refuses, so the next turn's edits cannot
     /// enter this turn's snapshot (nor be missing from its own, whose opening
-    /// checkpoint is taken only afterwards). The diff itself runs in the
+    /// checkpoint is taken only afterwards). A session switch does not
+    /// wait for it. The diff itself runs in the
     /// background and may land whenever it lands; it is stored only if the
     /// transcript it belongs to is still the one shown, under the very entry
     /// it was worked out for, identified by that entry's own stamp.
@@ -213,29 +227,23 @@ impl AgentThread {
                 None => combine(reported),
             };
             this.update(cx, |this, cx| {
+                #[cfg(test)]
+                {
+                    this.turn_files_snapshots_finished += 1;
+                }
                 this.store_turn_files(generation, end, stamp, prompt, rows, cx);
-                // Only now, with the rows stored in the transcript they
-                // belong to, may the next turn start or a switch go on:
-                // starting either earlier would let its edits enter this
-                // turn's diff, or empty the transcript and cancel this task.
+                // Only now, with the rows stored, may the next turn
+                // start: starting it earlier would let its edits enter
+                // this turn's diff. A session switch does not wait: it
+                // empties the transcript (bumping the generation), so
+                // these rows are dropped with it.
                 this.turn_files_snapshot_pending = false;
-                this.release_deferred_switch(cx);
+                this.run_waiting_work(cx);
+                cx.notify();
             })
             .log_err();
         });
         self.turn_files_tasks.push(task);
-    }
-
-    /// The turn's files are stored: a session switch that waited for the
-    /// closing checkpoint goes on now (its follow-up with it), and otherwise
-    /// the waiting work runs, as it did when the turn ended above. A switch
-    /// that could not start runs no waiting work of its own: it runs it here,
-    /// so work queued behind it is not stranded in the session that stayed.
-    fn release_deferred_switch(&mut self, cx: &mut Context<Self>) {
-        if !self.run_deferred_switch(cx) {
-            self.run_waiting_work(cx);
-        }
-        cx.notify();
     }
 
     /// Stores `rows` under `end`, still the entry of the same turn in the

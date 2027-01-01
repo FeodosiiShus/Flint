@@ -1078,14 +1078,16 @@ impl AgentThread {
         if self.shows_running_session(&id, cx) {
             return;
         }
-        self.resume_session_with(
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.follow_up = Some(follow_up);
+        }
+        self.resume_session(
             PastSession {
                 id,
                 cwd: self.directory.clone(),
                 title,
                 updated_at: None,
             },
-            Some(follow_up),
             cx,
         );
     }
@@ -1098,7 +1100,7 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) {
         self.settle_kiro_checkpoints(succeeded, cx);
-        let Some(follow_up) = self.switch_follow_up.take() else {
+        let Some(follow_up) = self.kiro.as_mut().and_then(|kiro| kiro.follow_up.take()) else {
             return;
         };
         if !succeeded {
@@ -1129,14 +1131,14 @@ impl AgentThread {
                     self.push_notice("The session has not started.", true);
                     return;
                 }
-                self.new_conversation_with(
-                    Some(FollowUp {
+                if let Some(kiro) = self.kiro.as_mut() {
+                    kiro.follow_up = Some(FollowUp {
                         notice: Some("New conversation started. Use /chat to switch back.".into()),
                         prompt: (!rest.is_empty())
                             .then(|| (SharedString::from(rest.to_string()), rest.to_string())),
-                    }),
-                    cx,
-                );
+                    });
+                }
+                self.new_conversation(cx);
             }
             "save" => self.save_kiro_chat(rest, cx),
             "load" => self.load_kiro_chat(rest, cx),
@@ -1425,27 +1427,26 @@ impl AgentThread {
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::User { .. }))
         {
-            self.switch_follow_up = None;
             self.push_notice(
                 "Nothing to branch from yet — send a message first, then /tangent",
                 false,
             );
             return;
         }
-        if self.status.is_running() || self.turn_files_snapshot_pending {
-            self.switch_follow_up = None;
+        if self.status.is_running() {
             self.push_notice("Stop the running turn before switching sessions.", true);
             return;
         }
         if !self.can_resume() || self.connection.is_none() {
-            self.switch_follow_up = None;
             self.push_notice("Kiro cannot load sessions in this connection.", true);
             return;
         }
-        self.switch_follow_up = Some(FollowUp {
-            notice: Some(format!("On tangent \"{name}\"")),
-            prompt: None,
-        });
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.follow_up = Some(FollowUp {
+                notice: Some(format!("On tangent \"{name}\"")),
+                prompt: None,
+            });
+        }
         self.fork_kiro_session(
             json!({"createdReason": "tangent", "title": name}),
             name.into(),

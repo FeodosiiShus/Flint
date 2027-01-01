@@ -102,7 +102,6 @@ use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use text_search::{as_claude_shows, only_place};
 use tool_text::{images_of, line_of, output_of};
-pub(crate) use tool_text::{trim_newline, without_code_fence};
 use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
@@ -1620,17 +1619,13 @@ pub struct AgentThread {
     /// Whether the closing checkpoint of the turn that just ended is still
     /// being taken: no next turn starts until it is.
     turn_files_snapshot_pending: bool,
+    /// Closing checkpoints finished, test-only: lets a test prove a
+    /// switch happened before the checkpoint it dropped landed.
+    #[cfg(test)]
+    turn_files_snapshots_finished: u64,
     /// A turn that was asked to start while such a checkpoint was still being
     /// taken, and starts when it lands the snapshot.
     turn_files_deferred_turn: Option<UserMessage>,
-    /// A session switch asked for while such a checkpoint was still being
-    /// taken, and goes on once its files are stored. Taken out before the
-    /// switch starts, never after.
-    turn_files_deferred_switch: Option<sessions::DeferredSwitch>,
-    /// What the session switch under way does once the new session shows:
-    /// its follow-up, taken when the switch starts, so a switch that is
-    /// refused or dropped takes its follow-up with it.
-    pub(crate) switch_follow_up: Option<kiro::commands::FollowUp>,
     /// The stamp of the last entry whose files were last worked out, so a
     /// turn that ends twice over (an agent gone, then the thread closing
     /// over the same turn) is not worked out twice. A stamp names its entry
@@ -1935,9 +1930,9 @@ impl AgentThread {
             turn_files_pending_task: None,
             turn_files_start: 0,
             turn_files_snapshot_pending: false,
+            #[cfg(test)]
+            turn_files_snapshots_finished: 0,
             turn_files_deferred_turn: None,
-            turn_files_deferred_switch: None,
-            switch_follow_up: None,
             turn_files_finished_for: None,
             turn_files_generation: 0,
             turn: None,
@@ -4808,6 +4803,28 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
 }
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+fn trim_newline(text: &str) -> String {
+    text.strip_suffix('\n')
+        .map(|text| text.strip_suffix('\r').unwrap_or(text))
+        .unwrap_or(text)
+        .to_string()
+}
+
+pub(crate) fn without_code_fence(text: &str) -> &str {
+    let is_fence = |line: &str| line.starts_with("```");
+    let trimmed = text.trim();
+    let is_one_block = trimmed.lines().filter(|line| is_fence(line)).count() == 2
+        && trimmed.lines().next().is_some_and(is_fence)
+        && trimmed.lines().last().is_some_and(|line| line == "```");
+    if !is_one_block {
+        return text;
+    }
+    trimmed
+        .split_once('\n')
+        .and_then(|(_, rest)| rest.rsplit_once('\n').or(Some(("", rest))))
+        .map_or(text, |(content, _)| content)
+}
 
 #[cfg(test)]
 mod claude_codex_tests;

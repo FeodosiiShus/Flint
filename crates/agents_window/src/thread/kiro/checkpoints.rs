@@ -1099,7 +1099,8 @@ impl AgentThread {
         };
         if message == 0 {
             kiro.keep_checkpoints = true;
-            self.new_conversation_with(Some(follow_up), cx);
+            kiro.follow_up = Some(follow_up);
+            self.new_conversation(cx);
             return;
         }
         match message
@@ -1110,8 +1111,8 @@ impl AgentThread {
             Some(entry_index) if self.can_rewind_kiro(entry_index) => {
                 if let Some(kiro) = self.kiro.as_mut() {
                     kiro.keep_checkpoints = true;
+                    kiro.follow_up = Some(follow_up);
                 }
-                self.switch_follow_up = Some(follow_up);
                 self.rewind_kiro(entry_index, cx);
             }
             _ => self.push_notice(

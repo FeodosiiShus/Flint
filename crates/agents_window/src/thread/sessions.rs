@@ -29,7 +29,7 @@ use super::{
     AgentThread, OptionCategory, OptionSource, SessionChange, SlashCommand, ThreadEntry,
     ThreadEvent, ThreadOption, ThreadStatus, TitleSource, UNTITLED, UserMessage, YOLO,
     activity::{Loading, LoadingEnd, PreviousSession},
-    asking_value, kiro,
+    asking_value,
     kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
@@ -43,48 +43,16 @@ use crate::{
 };
 
 mod delete_session;
-mod flint_commands;
 mod open_session;
 mod sign_in_command;
 mod transcript_state;
 pub(super) use delete_session::request_delete;
-#[cfg(test)]
-use flint_commands::FLINT_COMMANDS;
-pub(crate) use flint_commands::{ClaudeFile, FlintCommand};
 use open_session::{request_new_session, request_stored_session};
 use sign_in_command::{SIGN_IN_FAILED, terminal_command};
 pub(crate) use sign_in_command::{is_auth_error, shell_quote};
 
 /// How many pages of `session/list` the picker reads at most.
 const MAX_LIST_PAGES: usize = 10;
-
-/// A session switch asked for while the closing checkpoint of the last turn
-/// was still being taken, to go on once the turn's files are stored. It
-/// carries the follow-up its asking caller made for it, taken when the
-/// switch starts, so a second switch asked for in the same window cannot
-/// overwrite the first one's destination or deliver its follow-up there.
-/// Only the first switch waits: a second ask is refused without touching
-/// what waits.
-#[derive(Clone)]
-pub(super) enum DeferredSwitch {
-    /// Show the stored session `id` under `title`.
-    Resume { session: PastSession },
-    /// Start a fresh conversation.
-    New,
-}
-
-impl DeferredSwitch {
-    /// Whether this switch is the one to `session`, so a repeated ask for
-    /// the same session does not refuse a switch already waiting for it.
-    fn resumes(&self, session: &PastSession) -> bool {
-        matches!(self, DeferredSwitch::Resume { session: waiting } if waiting == session)
-    }
-
-    /// Whether this switch starts a fresh conversation.
-    fn starts_new(&self) -> bool {
-        matches!(self, DeferredSwitch::New)
-    }
-}
 /// What a stored session says of [`YOLO`] beside the agent's own options.
 const APPROVALS: &str = "flint_approvals";
 const ASKS: &str = "ask";
@@ -219,7 +187,136 @@ pub struct PastSession {
     pub updated_at: Option<SharedString>,
 }
 
+/// A terminal command the adapter leaves out, which Flint runs itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlintCommand {
+    /// `/resume`: pick a past conversation.
+    Resume,
+    /// Claude Code's `/clear` and Codex's `/new`.
+    NewConversation,
+    /// `/diff`: what the session changed.
+    ShowChanges,
+    /// Claude Code's `/memory`, `/agents`, `/permissions` and `/hooks`,
+    /// whose terminal screens edit these files.
+    OpenFile(ClaudeFile),
+}
+
+/// The files Claude Code's settings screens edit, in the session's folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeFile {
+    /// `CLAUDE.md`, the project memory.
+    Memory,
+    /// `.claude/agents`, the project's subagents.
+    Agents,
+    /// `.claude/settings.json`, which holds permission rules and hooks.
+    Settings,
+}
+
+impl ClaudeFile {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Memory => "CLAUDE.md",
+            Self::Agents => ".claude/agents",
+            Self::Settings => ".claude/settings.json",
+        }
+    }
+}
+
+/// Every Flint command: its name, what it does, and for which harnesses.
+const FLINT_COMMANDS: &[(&str, &str, FlintCommand, &[Harness])] = &[
+    (
+        "clear",
+        "Clear conversation history and start fresh",
+        FlintCommand::NewConversation,
+        &[Harness::ClaudeCode, Harness::Codex],
+    ),
+    (
+        "new",
+        "Start a new chat during a conversation",
+        FlintCommand::NewConversation,
+        &[Harness::Codex],
+    ),
+    (
+        "resume",
+        "Resume a past conversation",
+        FlintCommand::Resume,
+        &[Harness::ClaudeCode, Harness::Codex, Harness::Omp],
+    ),
+    (
+        "diff",
+        "Show the changes the session made",
+        FlintCommand::ShowChanges,
+        &[Harness::ClaudeCode, Harness::Codex, Harness::Omp],
+    ),
+    (
+        "memory",
+        "Edit the project memory, CLAUDE.md",
+        FlintCommand::OpenFile(ClaudeFile::Memory),
+        &[Harness::ClaudeCode],
+    ),
+    (
+        "agents",
+        "Manage the project's subagents in .claude/agents",
+        FlintCommand::OpenFile(ClaudeFile::Agents),
+        &[Harness::ClaudeCode],
+    ),
+    (
+        "permissions",
+        "Edit permission rules in .claude/settings.json",
+        FlintCommand::OpenFile(ClaudeFile::Settings),
+        &[Harness::ClaudeCode],
+    ),
+    (
+        "hooks",
+        "Edit hooks in .claude/settings.json",
+        FlintCommand::OpenFile(ClaudeFile::Settings),
+        &[Harness::ClaudeCode],
+    ),
+];
+
 impl AgentThread {
+    /// The terminal's commands that the agent does not list itself:
+    /// claude-agent-acp hides `/clear` and the screens of the terminal UI,
+    /// and neither adapter has `/resume` or `/diff`.
+    fn flint_command_table(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str, FlintCommand)> {
+        FLINT_COMMANDS
+            .iter()
+            .filter(|(_, _, command, harnesses)| {
+                harnesses.contains(&self.harness)
+                    && (*command != FlintCommand::Resume || self.can_resume())
+            })
+            .filter(|(name, ..)| {
+                !self
+                    .agent_commands
+                    .iter()
+                    .any(|command| command.name == *name)
+            })
+            .map(|(name, description, command, _)| (*name, *description, *command))
+    }
+
+    pub(super) fn flint_commands(&self) -> Vec<SlashCommand> {
+        self.flint_command_table()
+            .map(|(name, description, _)| SlashCommand {
+                name: name.into(),
+                description: description.into(),
+                hint: None,
+            })
+            .collect()
+    }
+
+    /// The Flint command `text` runs, when it is only that command.
+    pub fn flint_command(&self, text: &str) -> Option<FlintCommand> {
+        let name = text.trim().strip_prefix('/')?;
+        if name.contains(char::is_whitespace) {
+            return None;
+        }
+        self.flint_command_table()
+            .find(|(command_name, ..)| *command_name == name)
+            .map(|(_, _, command)| command)
+    }
+
     /// Whether the agent can list its stored sessions and pick one up.
     pub fn can_resume(&self) -> bool {
         self.features.list && (self.features.load || self.features.resume)
@@ -284,21 +381,7 @@ impl AgentThread {
     /// Shows `session` instead of the current one: the agent replays its
     /// history into the transcript, the way `/resume` does in the terminal.
     pub fn resume_session(&mut self, session: PastSession, cx: &mut Context<Self>) {
-        self.resume_session_with(session, None, cx);
-    }
-
-    /// Shows `session`, then does `follow_up` there. The follow-up is taken
-    /// from [`Self::switch_follow_up`] when the switch starts, so it is
-    /// refused or dropped with the switch and cannot be overwritten by a
-    /// second switch asked for in the same waiting window.
-    pub(super) fn resume_session_with(
-        &mut self,
-        session: PastSession,
-        follow_up: Option<kiro::commands::FollowUp>,
-        cx: &mut Context<Self>,
-    ) {
         if self.status.is_running() {
-            self.switch_follow_up = None;
             self.push_notice(
                 "Stop the running turn before resuming another conversation.",
                 false,
@@ -306,38 +389,9 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        // The closing checkpoint of the turn that just ended is still being
-        // taken: switching now would cancel its snapshot and lose that
-        // turn's files. The switch waits for it, as a new turn does, and
-        // goes on once its files are stored; `follow_up` waits in the switch.
-        if self.turn_files_snapshot_pending {
-            match &self.turn_files_deferred_switch {
-                None => {
-                    self.turn_files_deferred_switch = Some(DeferredSwitch::Resume { session });
-                    self.switch_follow_up = follow_up;
-                }
-                Some(waiting) if waiting.resumes(&session) => {
-                    if self.switch_follow_up.is_none() {
-                        self.switch_follow_up = follow_up;
-                    }
-                }
-                Some(_) => {
-                    self.push_notice(
-                        "Another session switch is already waiting for this turn's files.",
-                        true,
-                    );
-                }
-            }
+        if !self.can_resume() || self.shows_running_session(&session.id, cx) {
             return;
         }
-        if !self.can_resume()
-            || self.connection.is_none()
-            || self.shows_running_session(&session.id, cx)
-        {
-            self.switch_follow_up = None;
-            return;
-        }
-        self.switch_follow_up = follow_up;
         self.load_session(session, false, SessionChange::Switched, cx);
     }
 
@@ -365,7 +419,6 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) {
         let Some(connection) = &self.connection else {
-            self.switch_follow_up = None;
             return;
         };
         let session_id = schema::SessionId::new(session.id.to_string());
@@ -476,19 +529,7 @@ impl AgentThread {
     /// Starts a fresh conversation with the same agent, as `/clear` and
     /// Codex's `/new` do in the terminal.
     pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
-        self.new_conversation_with(None, cx);
-    }
-
-    /// Starts a fresh conversation, then does `follow_up` there. As in
-    /// [`Self::resume_session_with`], the follow-up is taken when the switch
-    /// starts.
-    pub(super) fn new_conversation_with(
-        &mut self,
-        follow_up: Option<kiro::commands::FollowUp>,
-        cx: &mut Context<Self>,
-    ) {
         if self.status.is_running() {
-            self.switch_follow_up = None;
             // Typed as a command, it would otherwise vanish without a word.
             self.push_notice(
                 "Stop the running turn before starting a new conversation.",
@@ -497,34 +538,9 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        // As in [`Self::resume_session_with`]: the switch waits for the
-        // closing checkpoint of the turn that just ended instead of
-        // cancelling it, and its follow-up waits in the switch.
-        if self.turn_files_snapshot_pending {
-            match &self.turn_files_deferred_switch {
-                None => {
-                    self.turn_files_deferred_switch = Some(DeferredSwitch::New);
-                    self.switch_follow_up = follow_up;
-                }
-                Some(waiting) if waiting.starts_new() => {
-                    if self.switch_follow_up.is_none() {
-                        self.switch_follow_up = follow_up;
-                    }
-                }
-                Some(_) => {
-                    self.push_notice(
-                        "Another session switch is already waiting for this turn's files.",
-                        true,
-                    );
-                }
-            }
-            return;
-        }
         let Some(connection) = &self.connection else {
-            self.switch_follow_up = None;
             return;
         };
-        self.switch_follow_up = follow_up;
         // Kiro starts the new session with the agent, model and effort the old one ran.
         let request = request_new_session(
             self.harness,
@@ -550,39 +566,6 @@ impl AgentThread {
         );
     }
 
-    /// Goes on with a session switch that waited for the closing checkpoint
-    /// of the last turn, now that its files are stored. Returns whether a
-    /// switch started; a refused one (no connection, the session runs
-    /// elsewhere, it may not be resumed) starts none, and its follow-up is
-    /// dropped with it instead of firing at the next switch. A switch lost
-    /// to a transcript change is gone by then: [`Self::reset_transcript`]
-    /// drops it with the transcript it belonged to, follow-up included.
-    pub(super) fn run_deferred_switch(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(deferred) = self.turn_files_deferred_switch.take() else {
-            return false;
-        };
-        // Whether the switch can start at all, before its follow-up is taken:
-        // a refused switch must not consume it.
-        let refused = match &deferred {
-            DeferredSwitch::Resume { session } => {
-                !self.can_resume()
-                    || self.connection.is_none()
-                    || self.shows_running_session(&session.id, cx)
-            }
-            DeferredSwitch::New => self.connection.is_none(),
-        };
-        if refused {
-            self.switch_follow_up = None;
-            return false;
-        }
-        let follow_up = self.switch_follow_up.take();
-        match deferred {
-            DeferredSwitch::Resume { session } => self.resume_session_with(session, follow_up, cx),
-            DeferredSwitch::New => self.new_conversation_with(follow_up, cx),
-        }
-        true
-    }
-
     /// Empties the thread for another session.
     fn leave_session(&mut self, keeps_queue: bool, change: SessionChange) -> PreviousSession {
         self.lost_prompt = None;
@@ -597,6 +580,7 @@ impl AgentThread {
                 self.queue.take()
             },
             opening_prompt: self.opening_prompt.take(),
+            turn_files_deferred_turn: self.turn_files_deferred_turn.take(),
             change,
             title: self.title.clone(),
             title_source: self.title_source,
@@ -766,6 +750,9 @@ impl AgentThread {
                     // What was replayed until then is replayed again by the next
                     // attempt.
                     if this.restored_session.is_some() {
+                        if let Some(message) = this.turn_files_deferred_turn.take() {
+                            this.queue.push_front(message);
+                        }
                         drop(this.reset_transcript());
                     }
                 }
@@ -1721,6 +1708,10 @@ impl AgentThread {
         });
         self.session_is_new = false;
         if let Some(message) = self.opening_prompt.take() {
+            self.queue.push_front(message);
+            self.queue.resume();
+        }
+        if let Some(message) = self.turn_files_deferred_turn.take() {
             self.queue.push_front(message);
             self.queue.resume();
         }
