@@ -75,10 +75,13 @@ if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
     mkdir -p "$AGENT_TASK_WORK/runs"
     echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
   fi
+  # It is stopped in the middle of its work.
+  echo "$FAKE_CODE" > code
   sleep 300
 fi
 if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
   if [ -n "${FAKE_LEAVES_RED:-}" ]; then
+    echo "$FAKE_CODE" > code
     mkdir -p "$AGENT_TASK_WORK/runs"
     echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
   fi
@@ -112,11 +115,15 @@ case "$stage" in
     fi
     ;;
   fix)
+    if [ -n "${FAKE_FIXES:-}" ]; then
+      eval "$FAKE_FIXES"
+    else
     echo "the answer of the fix" > "$AGENT_TASK_WORK/answers.md"
     if [ -n "${FAKE_CAUSE_OF_THE_FIX:-}" ]; then echo "$FAKE_CAUSE_OF_THE_FIX" > "$AGENT_TASK_WORK/cause.md"; fi
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
-    if [ -n "${FAKE_EACH_FIX_IS_NEW:-}" ]; then grep -c "^fix$" "$FAKE_STAGES" > attempt; fi
+    # Each fix changes something, whether that is right or not.
+    grep -c "^fix$" "$FAKE_STAGES" > attempt
     if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
       echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
       echo worse > code
@@ -129,6 +136,7 @@ case "$stage" in
     fi
     if [ -n "${FAKE_CRATE:-}" ]; then
       if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 1 ]; then echo "${FAKE_FIX:-fixed}"; else echo fixed; fi > "crates/$FAKE_CRATE/code"
+    fi
     fi
     ;;
   review)
@@ -158,6 +166,7 @@ case "$stage" in
       if [ "$part" = fixes ]; then proof="${FAKE_PROOF_OF_THE_FIX-$proof}"; fi
       if [ "$proof" != "" ]; then echo "Proof: $proof" >> "$AGENT_TASK_WORK/review-$part.md"; fi
     fi
+    if [ -n "${FAKE_REVIEWS:-}" ]; then eval "$FAKE_REVIEWS"; fi
     ;;
 esac
 if [ -n "${FAKE_ANSWER:-}" ] && [ "${part:-}" = "${FAKE_SILENT:-}" ]; then jq --null-input --compact-output '{type: "result", result: env.FAKE_ANSWER}'; fi
@@ -366,7 +375,8 @@ class AgentTaskTest(unittest.TestCase):
             **settings,
         )
         result = subprocess.run(
-            [str(SCRIPT), str(root / "task.md"), str(work)],
+            # A test of something that could go on without end says how long that may take.
+            [*settings.get("AT_MOST", "").split(), str(SCRIPT), str(root / "task.md"), str(work)],
             cwd=repository,
             env=environment,
             capture_output=True,
@@ -424,7 +434,7 @@ class AgentTaskTest(unittest.TestCase):
                 "fixed",
                 "FAIL",
             ),
-            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1", "FAKE_EACH_FIX_IS_NEW": "yes"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
+            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
             ("CI has a red test left", {"FAKE_CI": "failure failure success", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
             ("nothing may be fixed", {"review": "FAIL", "MOST_FIXES": "0"}, f"write {WHOLE}", "broken", "FAIL"),
         ]
@@ -580,8 +590,9 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(len(self.candidates), 2)
 
     def test_a_fix_that_changes_nothing_keeps_what_ci_said_about_the_same_code(self):
-        result, stages, _ = self.run_task(written="fixed", FAKE_CI="failure success success success")
-        self.assertEqual(stages, f"write {WHOLE} fix review fix review fix review".split(), result.stderr)
+        answers = 'echo "editor.rs:1 is right" > "$AGENT_TASK_WORK/answers.md"'
+        result, stages, _ = self.run_task(FAKE_FIXES=answers, FAKE_CI="failure success success success")
+        self.assertEqual(stages, f"write {WHOLE} fix fix review fix fix review fix fix review".split(), result.stderr)
         self.assertEqual(self.left["verdict"], "FAIL\n")
         self.assertEqual(len(self.candidates), 1, "the same code isn't a new candidate")
 
@@ -615,7 +626,7 @@ class AgentTaskTest(unittest.TestCase):
         ]
         for name, steps, proof, missing in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(FAKE_WRITES=STEPS + steps, FAKE_PROOF=proof)
+                result, stages, _ = self.run_task(LAST_FIX="0", FAKE_WRITES=STEPS + steps, FAKE_PROOF=proof)
                 self.assertEqual(stages, f"write {WHOLE}".split(), "no session is added " + result.stderr)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.left["verdict"], "UNPROVEN\n" if missing else "PASS\n", self.left["history.md"])
@@ -634,7 +645,7 @@ class AgentTaskTest(unittest.TestCase):
         for name, proof, expected, verdict in cases:
             with self.subTest(name):
                 steps = STEPS + feature + 'rm "$AGENT_TASK_WORK/cause.md"\n'
-                result, stages, _ = self.run_task(FAKE_WRITES=steps, FAKE_PROOF=proof)
+                result, stages, _ = self.run_task(LAST_FIX="0", FAKE_WRITES=steps, FAKE_PROOF=proof)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
@@ -687,7 +698,7 @@ class AgentTaskTest(unittest.TestCase):
         for name, written, verdict in cases:
             for proof in ("no bug", "missing - only Rust tests are recorded"):
                 with self.subTest(name, proof=proof):
-                    result, stages, _ = self.run_task(FAKE_WRITES=STEPS + written, FAKE_REMINDED="true", FAKE_PROOF=proof)
+                    result, stages, _ = self.run_task(LAST_FIX="0", FAKE_WRITES=STEPS + written, FAKE_REMINDED="true", FAKE_PROOF=proof)
                     self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
                     self.assertEqual(self.left["verdict"], verdict, self.left["history.md"])
                     needed = verdict != "PASS\n"
@@ -709,7 +720,7 @@ class AgentTaskTest(unittest.TestCase):
         cases = [("it does", bug(RED), "PASS\n"), ("it can't", "true\n", "UNPROVEN\n")]
         for name, then, verdict in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(FAKE_WRITES=STEPS + first, FAKE_REMINDED=then, FAKE_PROOF=SHOWN)
+                result, stages, _ = self.run_task(LAST_FIX="0", FAKE_WRITES=STEPS + first, FAKE_REMINDED=then, FAKE_PROOF=SHOWN)
                 self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
                 self.assertEqual(self.received.count("doesn't show that"), 1, result.stderr)
                 self.assertNotIn("Take only the fix out", self.received)
@@ -743,7 +754,7 @@ class AgentTaskTest(unittest.TestCase):
             with self.subTest(name):
                 # This round fixes something else, so the test has to pass once more. It passes with any code.
                 result, stages, _ = self.run_task(
-                    GO_ON="true", left=left, branch=fixed, FAKE_PROOF=SHOWN, FAKE_SAYS=GREEN.replace("\\n", "\n"))
+                    GO_ON="true", LAST_FIX="0", left=left, branch=fixed, FAKE_PROOF=SHOWN, FAKE_SAYS=GREEN.replace("\\n", "\n"))
                 self.assertEqual(stages, ["fix", "review"], result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
@@ -751,7 +762,7 @@ class AgentTaskTest(unittest.TestCase):
         fixed = {"crates/editor/editor.rs": "fn open() {close();}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
                  f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
         # Also a reviewer that takes the proof for shown doesn't make one.
-        result, stages, _ = self.run_task(GO_ON="true", branch=fixed, FAKE_PROOF=SHOWN)
+        result, stages, _ = self.run_task(GO_ON="true", LAST_FIX="0", branch=fixed, FAKE_PROOF=SHOWN)
         self.assertEqual(stages, WHOLE.split(), result.stderr)
         self.assertEqual(self.left["verdict"], "UNPROVEN\n", result.stderr)
 
@@ -1068,6 +1079,138 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
         result, _, patch = self.run_task()
         self.assertIn("Subject: [PATCH] Fix the code.\n", patch, result.stderr)
         self.assertIn("\n+formatted\n", patch)
+
+    def test_a_fail_without_a_finding_is_no_answer_and_does_not_go_on_without_end(self):
+        # Nobody can fix it, and nothing counted how often it was asked for: 140 reviews in a minute.
+        says = """if [ "$part" = use ]; then echo FAIL; else printf 'FAIL\\nProof: no bug\\n'; fi > "$AGENT_TASK_WORK/review-$part.md" """
+        result, stages, _ = self.run_task(FAKE_REVIEWS=says, AT_MOST="timeout 40")
+        self.assertEqual(" ".join(stages[:12]), f"write {WHOLE} {WHOLE}", result.stderr[-2000:])
+        self.assertNotEqual(self.left.get("verdict"), "PASS\n")
+        for part, said in (("task", "FAIL\nProof: no bug\n"), ("use", "FAIL\n")):
+            with self.subTest(part):
+                self.assertIn("It says FAIL without a finding", self.prompts[f"review{part}"])
+                self.assertIn(f"It was:\n\n{said}\n", self.prompts[f"review{part}"])
+
+    def test_only_an_exact_verdict_counts_and_who_gives_another_hears_why(self):
+        finding = "\n\n- editor.rs:1 loses the text 🙂"
+        unclear = "Its first line is not exactly PASS or FAIL"
+        # What the reviewers of both parts say first. The second time they say PASS.
+        says = """said="FAKE_SAYS_$part"
+if mkdir "$FAKE_STAGES.asked-$part" 2> /dev/null; then printf '%s\\nProof: no bug\\n' "${!said}" > "$AGENT_TASK_WORK/review-$part.md"; fi"""
+        cases = [
+            ("**PASS**", "PASSPASS", None, "PASS\n"),
+            ("\n# PASS.", "`PASS`:", None, "PASS\n"),
+            ("**FAIL**" + finding, "\nFAIL" + finding, None, "FAIL\n"),
+            ("NOT PASS", "PASS/FAIL", unclear, "PASS\n"),
+            ("FAILED" + finding, "PASS with comments" + "я" * 3000, unclear, "PASS\n"),
+            ("PASS" + finding, "# PASS" + finding, "It says PASS and has a finding", "PASS\n"),
+        ]
+        for task, use, why, verdict in cases:
+            with self.subTest(task=task, use=use[:20]):
+                result, stages, _ = self.run_task(
+                    FAKE_REVIEWS=says, FAKE_SAYS_task=task, FAKE_SAYS_use=use, MOST_FIXES="0", AT_MOST="timeout 60")
+                self.assertEqual(" ".join(stages[:12]), f"write {WHOLE} {WHOLE}" if why else f"write {WHOLE}", result.stderr[-2000:])
+                self.assertEqual(self.left.get("verdict"), verdict, result.stderr[-2000:])
+                if verdict == "FAIL\n":
+                    self.assertEqual(self.left["review.md"].split(finding), ["FAIL", "", "\n"])
+                for part, said in (("task", task), ("use", use)) if why else ():
+                    self.assertIn(why, self.prompts[f"review{part}"])
+                    self.assertIn(said[:2000], self.prompts[f"review{part}"], "it sees what it has to correct")
+                    self.assertNotIn("я" * 2000, self.prompts[f"review{part}"])
+
+    def test_a_writer_that_took_its_edits_back_hears_nothing_of_their_red_tests(self):
+        took_back = STEPS + f"code '' '{ASSERTION}'; run $'{RED}'\ngit checkout --quiet -- crates\n"
+        gives_up = 'echo "Too much for one change 🙂, слишком много." > "$AGENT_TASK_WORK/stopped.md"\n'
+        writes = ('if [ "$(grep -c "^write$" "$FAKE_STAGES")" = 1 ]; then\n' + took_back + gives_up +
+                  'else echo done > code; rm "$AGENT_TASK_WORK/cause.md"; fi')
+        result, stages, patch = self.run_task(FAKE_WRITES=writes, FAKE_REMINDED="true")
+        self.assertEqual(self.received, "", "neither of red tests nor of a proof for code that isn't there")
+        self.assertEqual(stages, f"write write {WHOLE}".split(), result.stderr)
+        self.assertIn("Too much for one change 🙂, слишком много.", self.prompts["write"])
+        self.assertEqual(self.left["verdict"], "PASS\n")
+        self.assertIn("\n+done\n", patch)
+
+    def test_a_writer_that_changes_nothing_is_asked_once_more_and_nobody_reviews_it(self):
+        summary = 'echo "All of it is done 🙂, всё готово." > "$AGENT_TASK_WORK/summary.md"\n'
+        again = summary + 'if [ "$(grep -c "^write$" "$FAKE_STAGES")" = 2 ]; then '
+        cases = [
+            ("it changes nothing again", summary, "write write", "FAIL\n", "### The writer changed nothing\n\nAll of it is done 🙂, всё готово."),
+            ("it does the task then", again + "echo done > code; fi", f"write write {WHOLE}", "PASS\n", "Review: PASS"),
+            ("it says why it can't", again + 'echo "Which menu 🙂?" > "$AGENT_TASK_WORK/stopped.md"; fi', "write write", "STOPPED\n", "Which menu 🙂?"),
+        ]
+        for name, writes, expected, verdict, told in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(FAKE_WRITES=writes, FAKE_CI="success")
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.left["verdict"], verdict)
+                self.assertEqual(self.sessions[:2], ["write=new", "write=continued"])
+                self.assertIn(told, self.left["history.md"])
+                self.assertEqual([bool(self.candidates), "+done" in patch], [verdict == "PASS\n"] * 2, "CI gets nothing that is empty")
+
+    def test_a_fix_that_throws_the_change_away_is_taken_back_and_not_reviewed(self):
+        # The reviewer of a fix looks only at what was wrong before, and nothing of that was there any more.
+        fixes = """if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 1 ]; then
+  git reset --quiet --hard
+  echo "Reverted to the original 🙂" > "$AGENT_TASK_WORK/answers.md"
+else echo fixed > code; fi"""
+        result, stages, patch = self.run_task(review="FAIL", FAKE_FIXES=fixes)
+        self.assertIn("\n+formatted\n", patch, "the rest of the change is there again")
+        self.assertIn("\n+fixed\n", patch)
+        self.assertEqual(stages, f"write {WHOLE} fix fix review".split(), result.stderr)
+        self.assertEqual(self.sessions[3:5], ["fix=continued", "fix=new"])
+        for told in ("the finding of task", "Reverted to the original 🙂"):
+            self.assertIn(told, self.prompts["fix"])
+        self.assertEqual(self.left["verdict"], "PASS\n")
+
+    def test_a_fix_without_an_edit_is_asked_for_one_before_anybody_reads_the_same_code_again(self):
+        # Two fixes of seven seconds changed no file, and each was followed by a review of the same code.
+        prompt = 'echo "$prompt" >> "$FAKE_STAGES.message"\n'
+        answer = 'echo "editor.rs:1 is right 🙂, верно." > "$AGENT_TASK_WORK/answers.md"\n'
+        odd = 'if [ "$(($(grep -c "^fix$" "$FAKE_STAGES") % 2))" = 1 ]; then '
+        cases = [
+            ("it does nothing at all", "true\n", "fix fix fix fix", "FAIL\n", "fix=continued fix=continued fix=new fix=continued"),
+            ("it only says that the finding is right", odd + answer + "fi\n", "fix fix fix fix", "FAIL\n", None),
+            ("it says why the finding is wrong", answer, "fix fix review", "PASS\n", None),
+            ("it makes the edit then", odd + "true; else echo fixed > code; fi\n", "fix fix review", "PASS\n", None),
+        ]
+        for name, fixes, expected, verdict, sessions in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(review="FAIL", MOST_FIXES="2", FAKE_FIXES=prompt + fixes)
+                self.assertEqual(stages, f"write {WHOLE} {expected}".split(), result.stderr)
+                self.assertEqual(self.left["verdict"], verdict)
+                self.assertEqual(self.received.count("the finding of task"), expected.count("fix"), "each session has the findings")
+                if sessions:
+                    self.assertEqual(self.sessions[3:], sessions.split())
+                if verdict == "FAIL\n":
+                    self.assertEqual(self.left["review.md"], "FAIL\nthe finding of task\n")
+                    self.assertEqual(self.left["history.md"].count("### The fix changed nothing"), 2)
+
+    def test_a_missing_proof_goes_back_to_the_writer_once(self):
+        # Seven of 32 runs ended without a merge for a proof that the writer never heard was missing.
+        always_green = STEPS + f"code 'close();' 'assert!(true);'; run $'{GREEN}'\n"
+        breaks = """echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
+echo worse > code
+mkdir -p "$AGENT_TASK_WORK/runs"
+echo "test an_old_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+"""
+        cases = [
+            # None of them counts as one of the fixes, and there are none here.
+            ("the test qualifies then", STEPS + bug(RED), "fix review", "PASS\n"),
+            ("it still passes with the code of main", STEPS + f"code 'close();' '{ASSERTION}'; run $'{GREEN}'\n", "fix review", "UNPROVEN\n"),
+            ("no test can show it", 'echo "No test here shows it 🙂" > "$AGENT_TASK_WORK/cause.md"\n', "fix fix", "UNPROVEN\n"),
+            ("the fix breaks another test", breaks, "fix", "UNPROVEN\n"),
+        ]
+        for name, fixes, expected, verdict in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(
+                    FAKE_WRITES=always_green, FAKE_FIXES='echo "$prompt" >> "$FAKE_STAGES.message"\n' + fixes, MOST_FIXES="0",
+                    FAKE_PROOF="missing - the test shows nothing 🙂", FAKE_PROOF_OF_THE_FIX=SHOWN)
+                self.assertEqual(stages, f"write {WHOLE} {expected}".split(), result.stderr)
+                self.assertEqual(self.left["verdict"], verdict, self.left["history.md"])
+                for told in ("a bug fix isn't merged without one test that fails", "the test shows nothing 🙂", "it never failed"):
+                    self.assertIn(told, self.received.partition("The task:")[0])
+                self.assertNotIn("worse", patch)
 
 
 if __name__ == "__main__":
