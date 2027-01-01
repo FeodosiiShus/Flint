@@ -1,6 +1,7 @@
 use super::*;
 use gpui::TestAppContext;
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 fn commit_button_bounds(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
