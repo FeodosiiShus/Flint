@@ -163,6 +163,26 @@ class AgentOutcomesTests(unittest.TestCase):
         self.assertIn("watch-silence 🙂", report.split("## No issue known")[1].split("##")[0])
         self.assertIn("Agent task: 999", report.split("## No job of a task ran")[1])
 
+    def test_runs_that_picked_up_issues_by_themselves_count(self):
+        def job(number, name, conclusion="success"):
+            return {"id": number, "name": name, "conclusion": conclusion, "run_attempt": 1, "steps": [],
+                    "started_at": "2026-12-31T19:00:00Z", "completed_at": "2026-12-31T19:10:00Z"}
+
+        swept = [job(60, "Pick up"), job(61, "Plan"), job(62, "issue-901 / Look for a merge"),
+                 job(63, "issue-902 / Look for a merge")]
+        labeled = [job(64, "Pick up"), job(65, "Plan"), job(66, "issue-903 / Look for a merge")]
+        waiting = [job(67, "Pick up"), job(68, "Plan", "skipped")]
+        report = self.report(
+            runs=RECORDED["runs"] + [
+                run(7, "Agent task: pickup"), run(8, "Agent task: 903"), run(9, "Agent task: 904"),
+                run(10, "Agent task: label bug", "skipped")],
+            jobs=RECORDED["jobs"] | {"7": swept, "8": labeled, "9": waiting})
+        rows = self.rows(report)
+        self.assertEqual([rows[issue][0] for issue in ("#901", "#902", "#903")], [1, 1, 1])
+        self.assertNotIn("#904", rows)
+        self.assertIn("Agent task: 904", report.split("## No job of a task ran")[1])
+        self.assertNotIn("label bug", report)
+
     def test_failed_call_stops_the_report(self):
         for broken in ("run list", "pr list", "/jobs?", "/annotations"):
             with self.subTest(broken=broken):

@@ -86,7 +86,7 @@ def attempts_of(run, jobs, issues, until):
     for job in sorted(jobs, key=lambda job: job["run_attempt"]):
         # A later attempt repeats the jobs that weren't run again, with their old times.
         times = (job["name"], job["started_at"], job["completed_at"])
-        if job["name"] == "Plan" or job["conclusion"] == "skipped" or times in seen:
+        if job["name"] in ("Pick up", "Plan") or job["conclusion"] == "skipped" or times in seen:
             continue
         seen.add(times)
         if time(job["started_at"]) <= until:
@@ -132,6 +132,9 @@ def collect(runs, pulls, until):
     """The attempts that count by issue, and the lines of what doesn't count by group."""
     issues, apart = {}, {"Cancelled": [], "Trials": [], "Pull requests only": [], "No issue known": [], "No job of a task ran": []}
     for run in sorted(runs, key=lambda run: run["createdAt"]):
+        # Such as the run that any other label starts.
+        if run["conclusion"] == "skipped":
+            continue
         line = f"- [{run['databaseId']}]({run['url']}) {run['displayTitle']}: {run['conclusion'] or run['status']}, {run['headSha'][:10]}"
         if group := group_of(run):
             apart[group].append(line)
@@ -141,10 +144,15 @@ def collect(runs, pulls, until):
             # A run with a free name says its issue only through its pull request.
             named = sorted({str(closed["number"]) for pull in pulls for closed in pull["closingIssuesReferences"]
                             if links(pull, str(closed["number"]), run)})
+        jobs = None
+        if not named and run["displayTitle"] == "Agent task: pickup":
+            # A sweep chooses its issues while it runs, so only its jobs say them.
+            jobs = jobs_of(run)
+            named = sorted({found[1] for job in jobs if (found := re.match(r"issue-(\d+) / ", job["name"]))})
         if not named:
-            apart["No issue known"].append(line)
+            apart["No issue known" if jobs is None else "No job of a task ran"].append(line)
             continue
-        attempts = list(attempts_of(run, jobs_of(run), named, until))
+        attempts = list(attempts_of(run, jobs_of(run) if jobs is None else jobs, named, until))
         if not attempts:
             apart["No job of a task ran"].append(line)
         for attempt in attempts:

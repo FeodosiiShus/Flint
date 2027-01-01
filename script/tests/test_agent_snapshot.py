@@ -93,8 +93,9 @@ class AgentSnapshotTest(unittest.TestCase):
     def plan(self, issues="", ref="main", label=""):
         """The job "Plan": what it did, and its outputs."""
         ran = self.run_step(self.task, "plan", "List the tasks", {
-            "${{ inputs.issue }}": issues, "${{ inputs.label }}": label, "${{ inputs.ref }}": ref,
-            "${{ github.token }}": "token",
+            "${{ needs.pick.outputs.issues || inputs.issue }}": issues, "${{ inputs.label }}": label,
+            "${{ inputs.ref || 'main' }}": ref, "${{ github.token }}": "token",
+            "${{ github.event_name == 'issues' || inputs.pickup }}": "false", "${{ needs.pick.outputs.texts }}": "",
         }, RUNNER_TEMP=str(self.root))
         lines = (self.root / "output").read_text().split("\n")
         return ran, dict(line.split("=", 1) for line in lines if line)
