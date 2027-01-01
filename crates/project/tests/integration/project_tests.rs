@@ -24,6 +24,7 @@ mod search;
 mod search_history;
 mod signature_help;
 mod trusted_worktrees;
+mod user_restart_clears_exits;
 mod worktree_removal;
 mod yarn;
 
