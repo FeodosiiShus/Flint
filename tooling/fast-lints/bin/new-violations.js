@@ -10,8 +10,9 @@ import {
   repositoryRoot,
 } from "../src/git.js";
 import { CODE_RULES, ruleForCode } from "../src/code-rules.js";
-import { findItems, smallestItemContaining } from "../src/rust/items.js";
+import { findItems, implMatchesDeclaration, parseTypeModules, smallestItemContaining } from "../src/rust/items.js";
 import { createModuleTestResolver } from "../src/rust/test-modules.js";
+import { createTypeResolver } from "../src/rust/type-resolution.js";
 import { lineInRanges, testLineRanges } from "../src/rust/test-code.js";
 
 // Reads the JSON messages of cargo and fails if a rule has a finding on a line, or in an item,
@@ -111,8 +112,10 @@ async function main() {
   const isChangedLine = createLineFilter(root, base);
   const renamed = await renamedFiles(root, base);
   const testResolver = createModuleTestResolver(root);
+  const typeResolver = createTypeResolver(root);
   const sourceCache = new Map();
   const rangesCache = new Map();
+  const parsedCache = new Map();
 
   async function sourceOf(file) {
     if (!sourceCache.has(file)) {
@@ -149,6 +152,131 @@ async function main() {
       return false;
     }
     return lineInRanges(testLineRanges(source), place.line);
+  }
+
+  async function rangesOfChanged(place) {
+    return (await rangesOf(place.file)) ?? [];
+  }
+
+  // The parsed types, impls and imports of a changed file, with the file's own
+  // module placed in its crate, so an `impl` path can be resolved against the
+  // module its type was declared in. Null when the file cannot be placed.
+  async function parsedChangedFile(file) {
+    if (!parsedCache.has(file)) {
+      const source = await sourceOf(file);
+      const parsed = source === null ? null : parseTypeModules(source);
+      const full = parsed === null ? null : resolveParsedFile(file, parsed);
+      parsedCache.set(file, full);
+    }
+    return parsedCache.get(file);
+  }
+
+  function resolveParsedFile(file, parsed) {
+    const fileModule = typeResolver.moduleOfFile(file);
+    // A file the module graph cannot place keeps its inline modules only; the
+    // caller then falls back to the unique-name check for its impls. The
+    // impl's own module stays file-local: `super::` in its path climbs from
+    // the file, and only a plain leading segment is tried from the crate
+    // root, so prepending the file's module here would climb too far.
+    const base = fileModule ?? [];
+    const placed = (entry) => [...base, ...entry.module];
+    return {
+      placed: fileModule !== null,
+      fileModule: base,
+      declarations: parsed.declarations.map((entry) => ({
+        name: entry.name,
+        line: entry.line,
+        module: placed(entry),
+      })),
+      impls: parsed.impls,
+      uses: parsed.uses,
+    };
+  }
+
+  // Whether this `impl` is for the type `name` declared in `declarationModule`:
+  // its path resolves to that module. Where either file cannot be placed in
+  // the module graph at all, a bare name counts only when the crate declares
+  // that name once, so two types of the same name anywhere in the crate
+  // refute it. `impl_` is in the declaration's own file when the module is
+  // unavailable, so a sibling impl in that file still counts.
+  function implMatches(impl_, uses, name, declarationModule, declarationFile, implFile, fileModule, placed) {
+    if (declarationModule !== null && placed) {
+      const placedImpl = { ...impl_, module: [...fileModule, ...impl_.module] };
+      const placedUses = uses.map((entry) => ({ ...entry, module: [...fileModule, ...entry.module] }));
+      return implMatchesDeclaration(placedImpl, declarationModule, placedUses);
+    }
+    return implFile === declarationFile || typeResolver.declaredOnceInCrate(declarationFile, name);
+  }
+
+  // A changed file counts for this type only when it belongs to the same
+  // crate: files under `crates/<name>/` share a crate, anything else (a
+  // test file at the repo root, a fixture crate) is its own. Bare names
+  // collide across crates, so a method added to `Other::Many` must not make
+  // `crates/a`'s `Many` look new.
+  function crateOf(file) {
+    const parts = file.split(path.sep);
+    return parts[0] === "crates" && parts.length > 1 ? `crates/${parts[1]}` : file;
+  }
+
+  // For `too_many_methods` the finding stands at the type, but the methods
+  // that make it new stand in its inherent `impl` blocks, possibly in
+  // other files. A changed line inside any of those blocks, in any changed
+  // file, makes the finding new.
+  async function isNewMethodsPlace(place) {
+    const source = await sourceOf(place.file);
+    if (source === null) {
+      return true;
+    }
+    const declaration = parseTypeModules(source).declarations.find((entry) => entry.line === place.line);
+    const name = declaration?.name;
+    if (name === undefined) {
+      return isNewItemPlace(place);
+    }
+    // A new type with over-limit methods in its own impls is new too, even
+    // when only the declaration file changed in a way the impl scan misses.
+    if (await isNewItemPlace(place)) {
+      return true;
+    }
+    const declarationCrate = crateOf(place.file);
+    const declarationModule = typeResolver.declarationModuleOf(place.file, name, place.line);
+    for (const file of files) {
+      if (crateOf(file) !== declarationCrate) {
+        continue;
+      }
+      const parsed = await parsedChangedFile(file);
+      if (parsed === null) {
+        continue;
+      }
+      const fileImpls = parsed.impls.filter(
+        (impl_) =>
+          impl_.name === name &&
+          implMatches(
+            impl_,
+            parsed.uses,
+            name,
+            declarationModule,
+            place.file,
+            file,
+            parsed.fileModule,
+            parsed.placed,
+          ),
+      );
+      if (fileImpls.length === 0) {
+        continue;
+      }
+      const ranges = await rangesOfChanged({ file });
+      const changed = fileImpls.some((impl_) =>
+        ranges.some(
+          (range) =>
+            (range.added > 0 && range.start <= impl_.endLine && range.end >= impl_.startLine) ||
+            (range.removed > 0 && range.oldStart <= impl_.endLine && range.oldEnd >= impl_.startLine),
+        ),
+      );
+      if (changed) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async function isNewItemPlace(place) {
@@ -190,14 +318,20 @@ async function main() {
   const counts = new Map();
   let total = 0;
   for (const { message, rule } of violations.values()) {
-    const candidates = places(root, message).filter(({ file }) => files.has(file));
+    const candidates = places(root, message).filter(
+      ({ file }) => files.has(file) || rule.name === "too_many_methods",
+    );
     let triggeringPlace = null;
     for (const place of candidates) {
       if (!rule.tests && (await isTestCode(place))) {
         continue;
       }
       const changed =
-        rule.scope === "item" ? await isNewItemPlace(place) : await isChangedLine(place);
+        rule.name === "too_many_methods"
+          ? await isNewMethodsPlace(place)
+          : rule.scope === "item"
+            ? await isNewItemPlace(place)
+            : await isChangedLine(place);
       if (changed) {
         triggeringPlace = place;
         break;

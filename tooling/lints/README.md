@@ -15,7 +15,9 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | `owned_string_into_shared`       | A string literal turned into a `String` first, on its way to a `SharedString`, `Arc<str>`, `Rc<str>` or `Cow<str>` |
 | `shared_string_from_str_literal` | `SharedString::new` or `from` on a literal over 23 bytes, which is copied to the heap on every call                |
 | `too_many_fields`                | A struct, tuple struct or enum variant with more than 10 fields                                                        |
+| `too_many_methods`               | A type with more than 20 methods, or a trait with more than 10                                                         |
 | `too_many_optional_fields`       | A struct, tuple struct or enum variant with more than 3 `Option` fields, aliases included                            |
+| `too_many_parameters`            | A function, method, trait method or named closure with more than 3 parameters, GPUI contexts excluded               |
 
 ## Install
 
@@ -44,4 +46,4 @@ The first run builds the lints and takes a while. `script/clippy` also runs them
 
 In CI, the job "Dylint" checks every crate with [`script/lint-own-rules`](../../script/lint-own-rules), and any finding fails it. There are two exceptions. `entity_update_in_render` is left out, because some views update an entity in `render` on purpose. `disguised_indexing` fails only for lines that the pull request adds or changes, and no attribute hides it there. Its name and fix come from `tooling/fast-lints/src/code-rules.js`, which `script/lint-own-rules` reads through `bin/rule-arguments.js`. The tests of the lints run when something in this folder changed.
 
-`too_many_fields` and `too_many_optional_fields` are registered at `Allow`, like restriction lints: hundreds of existing types are over their limits, so a plain `cargo dylint --all` (for example from `script/clippy`, and with `--deny warnings`) would report old code the reader did not touch. They run only through the filtered path in `script/lint-own-rules`, which forces them on with `--force-warn` from `code-rules.js` and fails only for new or changed items; `tooling/lints/single-lint <lint>` forces one on the same way.
+`too_many_fields`, `too_many_optional_fields`, `too_many_parameters` and `too_many_methods` are registered at `Allow`, like restriction lints: hundreds of existing types are over their limits, so a plain `cargo dylint --all` (for example from `script/clippy`, and with `--deny warnings`) would report old code the reader did not touch. They run only through the filtered path in `script/lint-own-rules`, which forces them on with `--force-warn` from `code-rules.js` and fails only for new or changed items — for `too_many_methods`, when a method was added to one of the type's inherent `impl` blocks, in any file; `tooling/lints/single-lint <lint>` forces one on the same way.

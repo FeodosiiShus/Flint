@@ -1,0 +1,76 @@
+warning: function `four_parameters` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:18:4
+   |
+LL | fn four_parameters(a: u8, b: u8, c: u8, d: u8) {}
+   |    ^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn too-many-parameters`
+
+warning: method `four_method_parameters` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:28:8
+   |
+LL |     fn four_method_parameters(&self, a: u8, b: u8, c: u8, d: u8) {}
+   |        ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `four_associated_parameters` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:29:8
+   |
+LL |     fn four_associated_parameters(a: u8, b: u8, c: u8, d: u8) {}
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: trait method `many_trait_parameters` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:33:8
+   |
+LL |     fn many_trait_parameters(&self, a: u8, b: u8, c: u8, d: u8);
+   |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `tuple_parameter` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:37:4
+   |
+LL | fn tuple_parameter((a, b, c, d): (u8, u8, u8, u8)) {}
+   |    ^^^^^^^^^^^^^^^
+
+warning: function `tuple_plus_one` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:39:4
+   |
+LL | fn tuple_plus_one((a, b): (u8, u8), c: u8, d: u8) {}
+   |    ^^^^^^^^^^^^^^
+
+warning: function `contexts_plus_four` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:43:4
+   |
+LL | fn contexts_plus_four(a: u8, b: u8, c: u8, d: u8, _cx: &mut Context<()>) {}
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: closure has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:47:14
+   |
+LL |     let _f = |a: u8, b: u8, c: u8, d: u8| {};
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: closure has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:52:41
+   |
+LL |     let _f: unsafe fn(u8, u8, u8, u8) = |a: u8, b: u8, c: u8, d: u8| {};
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `fake_contexts_too` has 5 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:56:4
+   |
+LL | fn fake_contexts_too(a: u8, b: u8, c: u8, _w: &fake::Window, _x: &fake::Context<()>) {}
+   |    ^^^^^^^^^^^^^^^^^
+
+warning: function `nested_tuple` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:59:4
+   |
+LL | fn nested_tuple(((a, b), c, d): ((u8, u8), u8, u8)) {}
+   |    ^^^^^^^^^^^^
+
+warning: function `fake_contexts` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:152:4
+   |
+LL | fn fake_contexts(a: u8, b: u8, _w: & fake::Window, _x: &fake::Context<()>) {}
+   |    ^^^^^^^^^^^^^
+
+warning: 12 warnings emitted
+

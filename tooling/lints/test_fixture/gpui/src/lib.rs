@@ -52,6 +52,36 @@ impl<T> Context<'_, T> {
 
 pub struct Window;
 
+// --- Async contexts ---
+
+pub struct AsyncApp;
+
+pub struct AsyncWindowContext;
+
+pub struct TestApp;
+
+pub struct TestAppContext;
+
+pub struct VisualTestContext;
+
+pub struct VisualTestAppContext;
+
+pub struct BenchAppContext<'a, 'measurement> {
+    _marker: PhantomData<(&'a (), &'measurement ())>,
+}
+
+pub struct BenchWindowContext<'a, 'measurement> {
+    _marker: PhantomData<(&'a (), &'measurement ())>,
+}
+
+pub struct HeadlessAppContext;
+
+impl AppContext for HeadlessAppContext {
+    fn as_app_mut(&mut self) -> &mut App {
+        unimplemented!()
+    }
+}
+
 // --- Entity ---
 
 pub struct Entity<T> {
