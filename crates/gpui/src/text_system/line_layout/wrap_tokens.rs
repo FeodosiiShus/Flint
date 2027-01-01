@@ -267,6 +267,7 @@ mod tests {
                 position: point(px(10. * column as f32), px(0.)),
                 index,
                 is_emoji: false,
+                is_rtl: false,
             })
             .collect();
         LineLayout {
