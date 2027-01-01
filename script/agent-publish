@@ -34,10 +34,45 @@ retried() {
     return 1
 }
 
-# script/agent-judge reads this from the job, and runs it once more.
+# unreachable [<what was asked>]: script/agent-judge reads this from the job, and runs it once more.
 unreachable() {
-    echo "::error::GitHub or the remote didn't answer, also when asked again."
+    echo "::error::GitHub or the remote didn't answer, also when asked again.${1:+ $1}"
     exit 1
+}
+
+# look <what it asks for> <arguments of gh api>: one request of a loop that asks again and again. The answer is in
+# "answer", which can be empty. Fails if there was none, so that nobody takes that for an empty one. The third
+# failure in a row of the same lookup ends the job. What GitHub refuses ends it too, but isn't tried once more.
+declare -A failures=()
+answer=""
+look() {
+    local what="$1" said
+    shift
+    if answer="$(gh api "$@" 2> "${folder}.error")"; then
+        failures[$what]=0
+        return
+    fi
+    answer=""
+    said="$(tail -n 1 "${folder}.error")"
+    failures[$what]=$((${failures[$what]:-0} + 1))
+    if grep -qiE 'rate limit|HTTP 429' <<< "$said"; then
+        if [ "${failures[$what]}" -lt 3 ]; then wait_for_the_limit; fi
+    # A run that was started a moment ago may not be known yet.
+    elif grep -qE 'HTTP 4[0-9]{2}' <<< "$said" && ! grep -qF 'HTTP 408' <<< "$said" &&
+        { [ "${failures[$what]}" -ge 3 ] || ! grep -qF 'HTTP 404' <<< "$said"; }; then
+        echo "::error::GitHub refuses to say ${what}: ${said}"
+        exit 1
+    fi
+    if [ "${failures[$what]}" -ge 3 ]; then unreachable "Three requests in a row for ${what}: ${said}"; fi
+    return 1
+}
+
+# The limit of an hour says when it ends. The other one wants at least a minute without requests:
+# https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api
+wait_for_the_limit() {
+    local seconds
+    seconds="$(gh api rate_limit --jq '.resources.core | if .remaining == 0 then .reset - now | ceil else 0 end' || true)"
+    sleep "$((${seconds:-0} > 60 ? seconds : 60))"
 }
 
 # The commit that this pushed last. Only that one is replaced, never one of somebody else.
@@ -181,8 +216,12 @@ ended=""
 result=""
 while true; do
     # One request for everything: a repository has 1000 an hour. The newest artifact comes first.
-    artifacts="$(gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
-        --jq '.artifacts[] | "\(.name) \(.id)"' || true)"
+    if ! look "what the session has uploaded" "${repository}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+        --jq '.artifacts[] | "\(.name) \(.id)"'; then
+        sleep "${LOOK_SECONDS:-30}"
+        continue
+    fi
+    artifacts="$answer"
     # The job above found the key of the model in what it was about to upload, or couldn't look.
     id="$(awk -v name="blocked-${names}" '$1 == name { print $2; exit }' <<< "$artifacts")"
     if [ -n "$id" ]; then
@@ -205,12 +244,16 @@ while true; do
     result="$(awk -v name="agent-task-${LABEL}-${ROUND}" '$1 == name { print $2; exit }' <<< "$artifacts")"
     if [ -n "$result" ] || [ -n "$ended" ]; then break; fi
     # A session that was stopped leaves no result. What it left before it ended is found by one more look.
-    if [ $((looks % 10)) = 9 ] && [ "$(gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
-        --jq ".jobs[] | select(.name == \"${work}\") | .status" || true)" = "completed" ]; then
-        ended=yes
-        continue
+    if [ $((looks % 10)) != 9 ]; then
+        looks=$((looks + 1))
+    elif look "whether the session still works" "${repository}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+        --jq ".jobs[] | select(.name == \"${work}\") | .status"; then
+        if [ "$answer" = "completed" ]; then
+            ended=yes
+            continue
+        fi
+        looks=$((looks + 1))
     fi
-    looks=$((looks + 1))
     sleep "${LOOK_SECONDS:-30}"
 done
 
@@ -243,7 +286,7 @@ if [ "$verdict" = "PASS" ] || [ "$verdict" = "UNPROVEN" ]; then
     if [ "$checked" != "$pushed" ]; then start_checks; fi
     conclusion=""
     while [ -z "$conclusion" ]; do
-        conclusion="$(gh api "${repository}/actions/runs/${run}" --jq '.conclusion // empty' || true)"
+        if look "how the checks ended" "${repository}/actions/runs/${run}" --jq '.conclusion // empty'; then conclusion="$answer"; fi
         if [ -z "$conclusion" ]; then sleep "${LOOK_SECONDS:-30}"; fi
     done
     # Another change may have been merged meanwhile. Then the next round resolves the conflict.

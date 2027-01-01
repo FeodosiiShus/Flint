@@ -94,7 +94,7 @@ Nothing was merged. The summary of the run lists what each review said and what 
 - **The task was unclear or too large**, or the run ended after a few minutes with "The task has to change first": write the decision into the issue, or split it, and hand it out again with `ref`.
 - **"No proof of the bug fix"**: the change passed review and checks, but no new test failed at an assertion with the code of `main` and passed with the change. The workflow runs them on both by itself, and the summary says what it found. Often the test uses a name that the fix adds, so it doesn't compile on `main`, or the bug only exists on macOS. For the first, hand it out again with `issue`, `ref` and a `task` that says how to change the test. Otherwise reproduce it yourself, or merge the branch only if the user accepts that.
 - **The change is nearly right**: hand it out once more with `issue` and `ref`.
-- **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
+- **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: the run ends with "Human review required" and the link of its pull request. Nothing failed, so don't hand it out again. Read the diff of the pull request and merge it as `ship-change` says.
 - **The machine or the service failed**: hand it out again.
 - **The second run is red too**: the task or the workflow is the reason. Make the task smaller, or find the step that wastes the time, see the next section.
 
