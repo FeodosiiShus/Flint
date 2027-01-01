@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = os.environ["STANDIN_KEY"]
 BASE = "/inference/go/anthropic"
-LOCK = threading.Lock()
+LOCK = threading.RLock()
 FAILED = {}
 RUNNING = {"now": 0}
 PROBE = os.environ.get("STANDIN_PROBE", "bash probe.sh")

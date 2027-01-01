@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the jobs: a synthetic key, the stand-in for the provider and the adapter, all owned by the
 # user of the job, whom the writer is not.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,3 +36,8 @@ TOKEN="$("${here}/token.sh" 7200)"
 echo "setup: configure and start the adapter, make a token $(($(milliseconds) - begin)) ms"
 DIRECT=https://provider.test:8443/inference/go/anthropic
 ADAPTER=http://127.0.0.1:8766
+# A broken setup ends here and says why, not after the timeouts of the client.
+if ! curl --silent --fail --max-time 20 --header "authorization: Bearer ${TOKEN}" --data '{"model":"m","messages":[{"role":"user","content":"hi"}]}' "${ADAPTER}/v1/messages" > /dev/null; then
+    tail -n 20 "${out}/provider.out" "${adapter}/error.log" "${out}/provider.log"
+    exit 1
+fi
