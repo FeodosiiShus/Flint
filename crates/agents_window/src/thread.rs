@@ -66,6 +66,7 @@ mod text_search;
 mod tool_text;
 mod transcript;
 pub(crate) mod transcript_tail;
+mod turn_files;
 pub(crate) mod working_folder;
 use changed_files::FileChanges;
 pub(crate) use changed_files::{BranchChangeSet, ChangesRange, ChangesState, FolderChangeSet};
@@ -1556,6 +1557,7 @@ pub(in crate::thread) struct TranscriptState {
     user_images: HashMap<usize, Vec<NamedImage>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     attachments: transcript::AnswerAttachments,
+    turn_files: HashMap<usize, Vec<ComputedDiff>>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -1637,6 +1639,25 @@ pub struct AgentThread {
     quota_unsupported: bool,
     /// The prompt the agent works on.
     turn: Option<RunningTurn>,
+    /// Works out the files of turns that ended, one task per turn, until each
+    /// has stored its rows under its own last entry.
+    turn_files_tasks: Vec<Task<()>>,
+    /// The opening checkpoint of the turn now running, taken in the
+    /// background; taken out again when the turn ends.
+    turn_files_pending_task: Option<Task<Option<turn_files::TurnStart>>>,
+    /// Where the entries of the turn now running start, for a turn the agent
+    /// began without a prompt of the user.
+    turn_files_start: usize,
+    /// Whether the closing checkpoint of the turn that just ended is still
+    /// being taken: no next turn starts until it is.
+    turn_files_snapshot_pending: bool,
+    /// The prompt and last entry of the turn whose files were last worked
+    /// out, so a turn that ends twice over (an agent gone, then the thread
+    /// closing over the same turn) is not worked out twice.
+    turn_files_finished_for: Option<(usize, usize)>,
+    /// Bumped whenever the transcript is emptied or restored, so work that
+    /// was started for the transcript before can tell it is no longer shown.
+    turn_files_generation: u64,
     /// The session being opened, if one is.
     loading: Option<Loading>,
     /// Tells the answer to an abandoned request for a session from the one
@@ -1913,6 +1934,12 @@ impl AgentThread {
             title_source,
             title_asked: false,
             quota_unsupported: false,
+            turn_files_tasks: Vec::new(),
+            turn_files_pending_task: None,
+            turn_files_start: 0,
+            turn_files_snapshot_pending: false,
+            turn_files_finished_for: None,
+            turn_files_generation: 0,
             turn: None,
             loading: Some(if has_restored_session {
                 Loading::Restored
@@ -2508,6 +2535,11 @@ impl AgentThread {
         }
         self.turn = Some(turn);
         self.turn_credits = None;
+        // The opening checkpoint runs in the background and is never awaited
+        // before the prompt goes out: a slow checkpoint must not hold up
+        // sending the message. It is awaited only when the turn ends.
+        self.turn_files_snapshot_pending = false;
+        self.turn_files_pending_task = self.begin_turn_files(cx);
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
@@ -2603,6 +2635,9 @@ impl AgentThread {
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
+            // The files of this turn are still local work, so they are worked
+            // out before the turn is taken away by the closing of the thread.
+            self.finish_turn_files(self.gone_turn_files_prompt(), cx);
             return;
         }
         if self.turn.is_none() {
@@ -2743,6 +2778,7 @@ impl AgentThread {
                 self.note_model_answered(turn.model.as_ref(), stop_reason, cx);
             }
         }
+        self.finish_turn_files(prompt_entry, cx);
         self.refresh_quota(cx);
         self.finish_kiro_turn(merge_outcome, prompt_entry, cx);
         self.run_waiting_work(cx);
@@ -2755,6 +2791,15 @@ impl AgentThread {
                 self.schedule_omp_loop(cx);
             }
         }
+    }
+
+    /// Where the files of a turn whose agent is gone belong: its sent
+    /// message, or where its entries started for a turn without a prompt.
+    fn gone_turn_files_prompt(&self) -> Option<usize> {
+        self.sent_messages
+            .first()
+            .and_then(|sent| sent.entry)
+            .or(Some(self.turn_files_start))
     }
 
     fn turn_stats(
@@ -3434,6 +3479,7 @@ impl AgentThread {
     /// Works out what follows from the changes made since the last call, and
     /// tells the listeners of them. Runs after each notification as well.
     pub(crate) fn publish(&mut self, cx: &mut Context<Self>) {
+        self.turn_files_tasks.retain(|task| !task.is_ready());
         self.settle_streamed_text(cx);
         if std::mem::take(&mut self.tool_diffs_may_wait) {
             self.compare_tool_diffs(cx);

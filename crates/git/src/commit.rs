@@ -1,11 +1,13 @@
 use crate::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, parse_git_remote_url,
-    repository::GitBinary, status::StatusCode,
+    repository::{GitBinary, GitRepositoryCheckpoint, RepoPath},
+    status::StatusCode,
 };
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
 use gpui::SharedString;
 use std::{str::FromStr, sync::Arc};
+use util::command::Stdio;
 
 #[derive(Clone, Debug, Default)]
 pub struct ParsedCommitMessage {
@@ -165,6 +167,21 @@ async fn get_messages_impl(git: &GitBinary, shas: &[Oid]) -> Result<Vec<String>>
         .collect::<Vec<_>>())
 }
 
+/// One file of a diff between two checkpoints, with the text it had at both.
+#[derive(Debug)]
+pub struct CheckpointFile {
+    pub path: RepoPath,
+    /// The path before a rename or a copy.
+    pub renamed_from: Option<RepoPath>,
+    pub old_content: Option<Vec<u8>>,
+    pub new_content: Option<Vec<u8>>,
+    pub is_binary: bool,
+    /// A side was over the blob cap and its content is cut short.
+    pub is_truncated: bool,
+    /// The file's mode changed, even if its blob did not.
+    pub mode_changed: bool,
+}
+
 pub(crate) const GITLINK_MODE: &str = "160000";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,9 +202,123 @@ pub(crate) struct CommitDiffEntry<'a> {
     pub status: StatusCode,
     pub old_object: Option<CommitDiffObject<'a>>,
     pub new_object: Option<CommitDiffObject<'a>>,
+    pub old_path: Option<&'a str>,
+    pub mode_changed: bool,
 }
 
-/// Parses the output of `git diff --raw --no-abbrev -z`.
+/// The files that differ between two checkpoints, with their texts. The
+/// listing comes from `git diff --raw -z`, so file text is never part of it,
+/// and a path is never quoted.
+pub(crate) async fn read_checkpoint_files(
+    git: &GitBinary,
+    base: &GitRepositoryCheckpoint,
+    target: &GitRepositoryCheckpoint,
+) -> Result<Vec<CheckpointFile>> {
+    use futures::AsyncWriteExt as _;
+
+    let listing = git
+        .build_command(&[
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--find-renames",
+            &base.commit_sha.to_string(),
+            &target.commit_sha.to_string(),
+            "--",
+        ])
+        .output()
+        .await?;
+    anyhow::ensure!(
+        listing.status.success(),
+        "git diff failed: {}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    let mut changes = Vec::new();
+    for change in parse_git_diff_raw(&listing) {
+        match change {
+            Ok(change) => changes.push(change),
+            Err(error) => log::warn!("a checkpoint diff entry could not be read: {error:#}"),
+        }
+    }
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    // One diff, one batch stream. Any failure - a bad path, a dead process,
+    // a bad blob - fails the whole listing, and the caller falls back to
+    // the reported edits: there is no per-file recovery to keep in sync.
+    let mut process = git
+        .build_command(&["cat-file", "--batch=%(objectsize)"])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting git cat-file process")?;
+    let mut stdin =
+        futures::io::BufWriter::with_capacity(512, process.stdin.take().context("no stdin")?);
+    let mut stdout = smol::io::BufReader::new(process.stdout.take().context("no stdout")?);
+    let mut info_line = String::new();
+    let mut newline = [b'\0'];
+    let mut files = Vec::with_capacity(changes.len());
+    for change in &changes {
+        let path = RepoPath::new(change.path)?;
+        let renamed_from = change
+            .old_path
+            .filter(|old| *old != change.path)
+            .map(RepoPath::new)
+            .transpose()?;
+        let mut has_blobs = false;
+        for object in [change.new_object, change.old_object].into_iter().flatten() {
+            if object.kind == CommitDiffObjectKind::Blob {
+                stdin.write_all(object.oid.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                has_blobs = true;
+            }
+        }
+        if has_blobs {
+            stdin.flush().await?;
+        }
+        // Tracked blobs are not size-capped by the checkpoint (only
+        // untracked ones are), so never keep more than a diff can show.
+        const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024;
+        let new = crate::repository::load_commit_object(
+            change.new_object,
+            &mut stdout,
+            &mut info_line,
+            &mut newline,
+            MAX_BLOB_BYTES,
+        )
+        .await?;
+        let old = crate::repository::load_commit_object(
+            change.old_object,
+            &mut stdout,
+            &mut info_line,
+            &mut newline,
+            MAX_BLOB_BYTES,
+        )
+        .await?;
+        let is_binary = new.as_ref().is_some_and(|object| object.is_binary)
+            || old.as_ref().is_some_and(|object| object.is_binary);
+        let is_truncated = new.as_ref().is_some_and(|object| object.is_truncated)
+            || old.as_ref().is_some_and(|object| object.is_truncated);
+        files.push(CheckpointFile {
+            renamed_from,
+            path,
+            old_content: old.map(|object| object.content),
+            new_content: new.map(|object| object.content),
+            is_binary,
+            is_truncated,
+            mode_changed: change.mode_changed,
+        });
+    }
+    Ok(files)
+}
+
+/// Parses the output of `git diff --raw --no-abbrev -z [--find-renames]`.
+/// With `-z` git never quotes a path, and a rename or copy carries two
+/// path fields: the old one, then the new one.
 pub(crate) fn parse_git_diff_raw(
     content: &str,
 ) -> impl Iterator<Item = Result<CommitDiffEntry<'_>>> {
@@ -198,15 +329,19 @@ pub(crate) fn parse_git_diff_raw(
             return None;
         }
 
-        let path = match parts.next() {
+        let first_path = match parts.next() {
             Some(path) => path,
             None => return Some(Err(anyhow::anyhow!("raw diff is missing the path"))),
         };
-        Some(parse_git_diff_raw_entry(metadata, path))
+        Some(parse_git_diff_raw_entry(metadata, first_path, &mut parts))
     })
 }
 
-fn parse_git_diff_raw_entry<'a>(metadata: &'a str, path: &'a str) -> Result<CommitDiffEntry<'a>> {
+fn parse_git_diff_raw_entry<'a>(
+    metadata: &'a str,
+    first_path: &'a str,
+    rest: &mut impl Iterator<Item = &'a str>,
+) -> Result<CommitDiffEntry<'a>> {
     let mut fields = metadata
         .strip_prefix(':')
         .context("raw diff metadata is missing its ':' prefix")?
@@ -219,18 +354,36 @@ fn parse_git_diff_raw_entry<'a>(metadata: &'a str, path: &'a str) -> Result<Comm
     let new_oid = fields
         .next()
         .context("raw diff is missing the new object ID")?;
-    let status = match fields.next() {
-        Some("M") => StatusCode::Modified,
-        Some("T") => StatusCode::TypeChanged,
-        Some("A") => StatusCode::Added,
-        Some("D") => StatusCode::Deleted,
-        Some(status) => anyhow::bail!("unsupported raw diff status {status}"),
-        None => anyhow::bail!("raw diff is missing the status"),
+    let status = fields.next().context("raw diff is missing the status")?;
+    // A rename or a copy carries its similarity score: `R100`, `C75`.
+    let status = status.get(..1).unwrap_or(status);
+    let (status, old_path, path) = match status {
+        "M" => (StatusCode::Modified, None, first_path),
+        "T" => (StatusCode::TypeChanged, None, first_path),
+        "A" => (StatusCode::Added, None, first_path),
+        "D" => (StatusCode::Deleted, None, first_path),
+        "R" | "C" => {
+            let new_path = rest
+                .next()
+                .context("raw diff is missing the renamed path")?;
+            (
+                if status == "R" {
+                    StatusCode::Renamed
+                } else {
+                    StatusCode::Copied
+                },
+                Some(first_path),
+                new_path,
+            )
+        }
+        _ => anyhow::bail!("unsupported raw diff status {status}"),
     };
 
     Ok(CommitDiffEntry {
         path,
         status,
+        old_path,
+        mode_changed: old_mode != new_mode,
         old_object: (!old_oid.bytes().all(|byte| byte == b'0')).then(|| CommitDiffObject {
             oid: old_oid,
             kind: if old_mode == GITLINK_MODE {
@@ -343,10 +496,7 @@ mod tests {
             (":100644 100644", "old object ID"),
             (":100644 100644 1", "new object ID"),
             (":100644 100644 1 2", "missing the status"),
-            (
-                ":100644 100644 1 2 R100",
-                "unsupported raw diff status R100",
-            ),
+            (":100644 100644 1 2 X100", "unsupported raw diff status X"),
         ] {
             let input = format!("{metadata}\0bad\0:100644 100644 1 2 M\0good\0");
             let mut entries = parse_git_diff_raw(&input);
@@ -380,6 +530,37 @@ mod tests {
             .next()
             .expect("expected a raw diff entry");
         assert!(entry.is_ok_and(|entry| entry.old_object.is_none() && entry.new_object.is_some()));
+    }
+
+    #[test]
+    fn raw_entries_keep_a_space_in_the_path_and_read_both_paths_of_a_rename() {
+        let input = concat!(
+            ":100644 100644 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 M\0a file with a space.txt\0",
+            ":100644 100755 3333333333333333333333333333333333333333 3333333333333333333333333333333333333333 R100\0старое имя.txt\0new name.txt\0",
+            ":100644 100644 4444444444444444444444444444444444444444 5555555555555555555555555555555555555555 M\0-- looks like a header\0",
+        );
+        let entries = parse_git_diff_raw(input)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries.get(0).map(|entry| entry.path),
+            Some("a file with a space.txt")
+        );
+        assert_eq!(entries.get(1).map(|entry| entry.path), Some("new name.txt"));
+        assert_eq!(
+            entries.get(1).and_then(|entry| entry.old_path),
+            Some("старое имя.txt")
+        );
+        assert_eq!(
+            entries.get(1).map(|entry| entry.status),
+            Some(StatusCode::Renamed)
+        );
+        assert!(entries.get(1).is_some_and(|entry| entry.mode_changed));
+        assert_eq!(
+            entries.get(2).map(|entry| entry.path),
+            Some("-- looks like a header")
+        );
     }
 
     #[test]

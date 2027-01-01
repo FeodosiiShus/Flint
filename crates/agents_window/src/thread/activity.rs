@@ -492,6 +492,7 @@ impl AgentThread {
                 .is_none_or(RunningTurn::gives_way_to_prompt)
             && self.loading.is_none()
             && self.session_id.is_some()
+            && !self.turn_files_snapshot_pending
             && !self.is_agent_gone()
     }
 
@@ -692,6 +693,8 @@ impl AgentThread {
         });
         self.turn = Some(turn);
         self.last_turn_failed = false;
+        // Work the agent took up without a prompt has files of its own too.
+        self.turn_files_pending_task = self.begin_turn_files(cx);
         self.settle_status(cx);
     }
 
@@ -794,6 +797,7 @@ impl AgentThread {
             self.cancel_children_of_turn(cx.background_executor().now());
             self.push_notice(STOPPED_NOTICE, false);
         }
+        self.finish_turn_files(Some(self.turn_files_start), cx);
         self.settle_status(cx);
         cx.emit(ThreadEvent::TurnFinished);
         self.run_waiting_work(cx);

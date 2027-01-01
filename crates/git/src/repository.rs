@@ -46,6 +46,7 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod checkpoint_files;
 mod construction;
 mod default_branch;
 mod fast_forward;
@@ -54,6 +55,7 @@ mod line_stats;
 mod main_worktree;
 mod visible_graph;
 
+pub use crate::commit::CheckpointFile;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 pub use visible_graph::visible_graph_commits;
@@ -2515,26 +2517,47 @@ pub fn is_binary_content(content: &[u8]) -> bool {
     content.get(..8000).unwrap_or(content).contains(&0)
 }
 
-struct LoadedCommitObject {
-    content: Vec<u8>,
-    is_binary: bool,
+/// A blob read from `git cat-file`, with whether it is binary, and whether
+/// its content was cut short at `max_bytes`.
+pub(crate) struct LoadedCommitObject {
+    pub content: Vec<u8>,
+    pub is_binary: bool,
+    pub is_truncated: bool,
 }
 
-async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
+/// Reads one blob from a `git cat-file --batch=%(objectsize)` stream,
+/// keeping at most `max_bytes` and draining the rest so the stream stays in
+/// sync. With no cap (`usize::MAX`) the whole blob is read, as a commit
+/// diff has always done.
+pub(crate) async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
     stdout: &mut R,
     info_line: &mut String,
     newline: &mut [u8; 1],
+    max_bytes: usize,
 ) -> Result<LoadedCommitObject> {
     info_line.clear();
     stdout.read_line(info_line).await?;
 
-    let len = info_line
+    let len: usize = info_line
         .trim_end()
         .parse()
         .with_context(|| format!("invalid object size output from cat-file {info_line}"))?;
 
-    let mut bytes = vec![0; len];
+    let truncated = len > max_bytes;
+    let mut bytes = vec![0; len.min(max_bytes)];
     stdout.read_exact(&mut bytes).await?;
+    if truncated {
+        let mut rest = len - max_bytes;
+        let mut scratch = [0u8; 8192];
+        while rest > 0 {
+            let take = rest.min(scratch.len());
+            let Some(chunk) = scratch.get_mut(..take) else {
+                break;
+            };
+            stdout.read_exact(chunk).await?;
+            rest -= take;
+        }
+    }
     stdout.read_exact(newline).await?;
 
     let is_binary =
@@ -2542,23 +2565,28 @@ async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
     Ok(LoadedCommitObject {
         content: bytes,
         is_binary,
+        is_truncated: truncated,
     })
 }
 
-async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
+pub(crate) async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
     object: Option<CommitDiffObject<'_>>,
     stdout: &mut R,
     info_line: &mut String,
     newline: &mut [u8; 1],
+    max_bytes: usize,
 ) -> Result<Option<LoadedCommitObject>> {
     match object {
         Some(object) if object.kind == CommitDiffObjectKind::Gitlink => {
             Ok(Some(LoadedCommitObject {
                 content: format!("Subproject commit {}\n", object.oid).into_bytes(),
                 is_binary: false,
+                is_truncated: false,
             }))
         }
-        Some(_) => Ok(Some(read_commit_blob(stdout, info_line, newline).await?)),
+        Some(_) => Ok(Some(
+            read_commit_blob(stdout, info_line, newline, max_bytes).await?,
+        )),
         None => Ok(None),
     }
 }
@@ -3581,6 +3609,13 @@ pub trait GitRepository: ForcedCheckout {
         target_checkpoint: GitRepositoryCheckpoint,
     ) -> BoxFuture<'_, Result<String>>;
 
+    /// The files that differ between two checkpoints, with their texts at both.
+    fn checkpoint_diff(
+        &self,
+        base: GitRepositoryCheckpoint,
+        target: GitRepositoryCheckpoint,
+    ) -> BoxFuture<'_, Result<Vec<CheckpointFile>>>;
+
     fn load_commit_template(&self) -> BoxFuture<'_, Result<Option<GitCommitTemplate>>>;
 
     fn default_branch(
@@ -3978,12 +4013,22 @@ impl GitRepository for RealGitRepository {
                 }
 
                 let [new_object, old_object] = objects;
-                let new_object =
-                    load_commit_object(new_object, &mut stdout, &mut info_line, &mut newline)
-                        .await?;
-                let old_object =
-                    load_commit_object(old_object, &mut stdout, &mut info_line, &mut newline)
-                        .await?;
+                let new_object = load_commit_object(
+                    new_object,
+                    &mut stdout,
+                    &mut info_line,
+                    &mut newline,
+                    usize::MAX,
+                )
+                .await?;
+                let old_object = load_commit_object(
+                    old_object,
+                    &mut stdout,
+                    &mut info_line,
+                    &mut newline,
+                    usize::MAX,
+                )
+                .await?;
                 let is_binary = new_object.as_ref().is_some_and(|object| object.is_binary)
                     || old_object.as_ref().is_some_and(|object| object.is_binary);
                 let new_content = new_object.map(|object| object.content);
@@ -6508,8 +6553,9 @@ impl GitRepository for RealGitRepository {
                     let head_sha = git.run(&["rev-parse", "HEAD"]).await.ok();
 
                     git.run(&["add", "--update"]).await?;
-                    let untracked_files = untracked_files_for_checkpoint(git).await?;
-                    add_files_to_index(git, &untracked_files).await?;
+                    let untracked_files =
+                        checkpoint_files::untracked_files_for_checkpoint(git).await?;
+                    checkpoint_files::add_files_to_index(git, &untracked_files).await?;
                     let tree = git.run(&["write-tree"]).await?;
                     let checkpoint_sha = if let Some(head_sha) = head_sha.as_deref() {
                         git.run(&["commit-tree", &tree, "-p", head_sha, "-m", "Checkpoint"])
@@ -6690,6 +6736,20 @@ impl GitRepository for RealGitRepository {
                     &target_checkpoint.commit_sha.to_string(),
                 ])
                 .await
+            })
+            .boxed()
+    }
+
+    fn checkpoint_diff(
+        &self,
+        base: GitRepositoryCheckpoint,
+        target: GitRepositoryCheckpoint,
+    ) -> BoxFuture<'_, Result<Vec<CheckpointFile>>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                crate::commit::read_checkpoint_files(&git, &base, &target).await
             })
             .boxed()
     }
@@ -7433,111 +7493,6 @@ fn git_pathspecs(path_prefixes: &[RepoPath]) -> impl Iterator<Item = OsString> +
             path_prefix.as_std_path().into()
         }
     })
-}
-
-/// Lists untracked files that should be included in a checkpoint, skipping
-/// commonly ignored file types and files over 2MB.
-async fn untracked_files_for_checkpoint(git: &GitBinary) -> Result<Vec<String>> {
-    const MAX_SIZE: u64 = 2 * 1024 * 1024; // 2 MB
-
-    // The extra checkpoint excludes are passed ad hoc via --exclude-from
-    // rather than by mutating .git/info/exclude, whose writes would trigger a
-    // rescan of the repository. The scratch file is placed directly in the
-    // .git directory with a .tmp extension so that the worktree scanner
-    // filters out the events it generates.
-    let excludes_file_path = git
-        .git_directory
-        .join(format!("checkpoint-excludes-{}.tmp", Uuid::new_v4()));
-
-    let delete_excludes_file = util::defer({
-        let excludes_file_path = excludes_file_path.clone();
-        let executor = git.executor.clone();
-        move || {
-            executor
-                .spawn(async move {
-                    smol::fs::remove_file(excludes_file_path).await.log_err();
-                })
-                .detach();
-        }
-    });
-
-    smol::fs::write(&excludes_file_path, include_str!("./checkpoint.gitignore")).await?;
-
-    let mut exclude_from_arg = OsString::from("--exclude-from=");
-    exclude_from_arg.push(&excludes_file_path);
-    let output = git
-        .run(&[
-            OsStr::new("ls-files"),
-            OsStr::new("--others"),
-            OsStr::new("--exclude-standard"),
-            OsStr::new("-z"),
-            exclude_from_arg.as_os_str(),
-        ])
-        .await;
-
-    smol::fs::remove_file(&excludes_file_path).await.ok();
-    delete_excludes_file.abort();
-    let output = output?;
-
-    let working_directory = git.working_directory.clone();
-    let size_checks = output
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(|path| {
-            let full_path = working_directory.join(path);
-            let path = path.to_string();
-            smol::spawn(async move {
-                match smol::fs::metadata(&full_path).await {
-                    Ok(metadata) if metadata.is_file() && metadata.len() >= MAX_SIZE => None,
-                    _ => Some(path),
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-
-    let untracked_files = futures::future::join_all(size_checks)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-    Ok(untracked_files)
-}
-
-async fn add_files_to_index(git: &GitBinary, files: &[String]) -> Result<()> {
-    if files.is_empty() {
-        return Ok(());
-    }
-
-    let mut process = git
-        .build_command(&["update-index", "--add", "-z", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let mut stdin = BufWriter::new(
-        process
-            .stdin
-            .take()
-            .context("no stdin for git update-index subprocess")?,
-    );
-    for file in files {
-        stdin.write_all(file.as_bytes()).await?;
-        stdin.write_all(b"\0").await?;
-    }
-    stdin.flush().await?;
-    drop(stdin);
-
-    let output = process.output().await?;
-    anyhow::ensure!(
-        output.status.success(),
-        GitBinaryCommandError {
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-            status: output.status,
-        }
-    );
-    Ok(())
 }
 
 pub(crate) struct GitBinary {
@@ -9498,6 +9453,7 @@ exit 2
                 &mut smol::io::Cursor::new(output),
                 &mut String::new(),
                 &mut [0],
+                usize::MAX,
             ))
             .unwrap();
 

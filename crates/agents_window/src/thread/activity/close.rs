@@ -28,6 +28,9 @@ impl AgentThread {
         } else {
             self.cut_off_at
         };
+        if was_working {
+            self.finish_turn_files(self.gone_turn_files_prompt(), cx);
+        }
         if let Some(turn) = self.turn.take() {
             turn.generation.finish();
         }
