@@ -1,4 +1,5 @@
 mod delegate;
+mod fetch_notice;
 pub(crate) mod ref_menu;
 mod ref_menu_open;
 mod rows;
