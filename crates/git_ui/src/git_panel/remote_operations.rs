@@ -335,7 +335,7 @@ impl RemoteOperations {
         cx: &mut Context<GitPanel>,
     ) {
         if let Some(repository) = panel.active_repository.clone() {
-            self.push_repository(
+            if let Some(task) = self.push_repository(
                 panel,
                 PushRepositoryRequest {
                     repo: repository,
@@ -344,7 +344,9 @@ impl RemoteOperations {
                 },
                 window,
                 cx,
-            );
+            ) {
+                task.detach_and_log_err(cx);
+            }
         }
     }
 
@@ -354,20 +356,20 @@ impl RemoteOperations {
         request: PushRepositoryRequest,
         window: &mut Window,
         cx: &mut Context<GitPanel>,
-    ) {
+    ) -> Option<Task<anyhow::Result<()>>> {
         let PushRepositoryRequest {
             repo,
             force_push,
             select_remote,
         } = request;
         if !self.can_push_and_pull(panel, cx) {
-            return;
+            return None;
         }
         let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
+            return None;
         };
         if !self.start_remote_operation(panel, RemoteOperationKind::Push, cx) {
-            return;
+            return None;
         }
 
         let options = push_options(force_push, &branch);
@@ -383,7 +385,7 @@ impl RemoteOperations {
         );
         let context = BranchContext::new(panel.workspace.clone(), repo);
 
-        cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
                 this.pending.clear_remote_operation();
                 cx.notify();
@@ -414,8 +416,8 @@ impl RemoteOperations {
             push_and_report(context, request, cx).await;
 
             anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+        });
+        Some(task)
     }
 
     fn get_fetch_options(

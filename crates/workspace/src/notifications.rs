@@ -1,6 +1,4 @@
-use crate::{
-    MultiWorkspace, SuppressNotification, Toast, Workspace, workspace_error::WorkspaceError,
-};
+use crate::{SuppressNotification, Toast, Workspace, workspace_error::WorkspaceError};
 use anyhow::Context as _;
 use gpui::{
     AnyEntity, AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context,
@@ -8,12 +6,10 @@ use gpui::{
     Render, StyleRefinement, Task, TextStyleRefinement, UnderlineStyle, WeakEntity, px,
 };
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
-use parking_lot::Mutex;
 use project::project_settings::ProjectSettings;
 use settings::Settings;
 use theme_settings::ThemeSettings;
 
-use std::sync::{Arc, LazyLock};
 use std::{any::TypeId, time::Duration};
 use ui::{
     Balloon, CopyButton, GLASS_RADIUS_MEDIUM, SurfaceMotion, SurfacePresence, Tooltip,
@@ -70,6 +66,19 @@ impl Notifications {
             .collect()
     }
 
+    /// The notifications currently shown, with their ids, in the order they
+    /// were shown. A caller that cares only about what was shown after a
+    /// point in time (a standalone commit window, whose hidden workspace
+    /// must outlive the notices its dismissed dialog reported) records the
+    /// ids and compares.
+    pub fn shown_with_ids(&self) -> Vec<(NotificationId, AnyView)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.presence.is_shown())
+            .map(|entry| (entry.id.clone(), entry.view.clone()))
+            .collect()
+    }
+
     fn show(&mut self, id: NotificationId, view: AnyView) {
         let mut presence = SurfacePresence::new();
         presence.show_at_once();
@@ -112,6 +121,16 @@ pub trait Notification:
 }
 
 pub struct SuppressEvent;
+
+/// The notifications `workspace` currently shows, with their ids, in the
+/// order they were shown. A free function rather than a `Workspace` method:
+/// the type is already over the method limit, and a caller that cares only
+/// about what was shown after a point in time (a standalone commit window,
+/// whose hidden workspace must outlive the notices its dismissed dialog
+/// reported) records the ids and compares.
+pub fn shown_notifications(workspace: &Workspace) -> Vec<(NotificationId, AnyView)> {
+    workspace.notifications.shown_with_ids()
+}
 
 impl Workspace {
     pub fn has_notification(&self, id: &NotificationId) -> bool {
@@ -290,12 +309,7 @@ impl Workspace {
 
     pub fn show_initial_notifications(&mut self, cx: &mut Context<Self>) {
         // Allow absence of the global so that tests don't need to initialize it.
-        let app_notifications = GLOBAL_APP_NOTIFICATIONS
-            .lock()
-            .app_notifications
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
+        let app_notifications = app_notifications::stored();
         for (id, build_notification) in app_notifications {
             self.show_notification_without_handling_dismiss_events(&id, cx, |cx| {
                 build_notification(cx)
@@ -502,119 +516,11 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     }
 }
 
+pub mod app_notifications;
 pub mod simple_message_notification;
 pub(crate) mod stack;
 
-static GLOBAL_APP_NOTIFICATIONS: LazyLock<Mutex<AppNotifications>> = LazyLock::new(|| {
-    Mutex::new(AppNotifications {
-        app_notifications: Vec::new(),
-    })
-});
-
-/// Stores app notifications so that they can be shown in new workspaces.
-struct AppNotifications {
-    app_notifications: Vec<(
-        NotificationId,
-        Arc<dyn Fn(&mut Context<Workspace>) -> AnyView + Send + Sync>,
-    )>,
-}
-
-impl AppNotifications {
-    pub fn insert(
-        &mut self,
-        id: NotificationId,
-        build_notification: Arc<dyn Fn(&mut Context<Workspace>) -> AnyView + Send + Sync>,
-    ) {
-        self.remove(&id);
-        self.app_notifications.push((id, build_notification))
-    }
-
-    pub fn remove(&mut self, id: &NotificationId) {
-        self.app_notifications
-            .retain(|(existing_id, _)| existing_id != id);
-    }
-}
-
-/// Shows a notification in all workspaces. New workspaces will also receive the notification - this
-/// is particularly to handle notifications that occur on initialization before any workspaces
-/// exist. If the notification is dismissed within any workspace, it will be removed from all.
-pub fn show_app_notification<V: Notification + 'static>(
-    id: NotificationId,
-    cx: &mut App,
-    build_notification: impl Fn(&mut Context<Workspace>) -> Entity<V> + 'static + Send + Sync,
-) {
-    // Defer notification creation so that windows on the stack can be returned to GPUI
-    cx.defer(move |cx| {
-        // Handle dismiss events by removing the notification from all workspaces.
-        let build_notification: Arc<dyn Fn(&mut Context<Workspace>) -> AnyView + Send + Sync> =
-            Arc::new({
-                let id = id.clone();
-                move |cx| {
-                    let notification = build_notification(cx);
-                    cx.subscribe(&notification, {
-                        let id = id.clone();
-                        move |_, _, _: &DismissEvent, cx| {
-                            dismiss_app_notification(&id, cx);
-                        }
-                    })
-                    .detach();
-                    cx.subscribe(&notification, {
-                        let id = id.clone();
-                        move |workspace: &mut Workspace, _, _: &SuppressEvent, cx| {
-                            workspace.suppress_notification(&id, cx);
-                        }
-                    })
-                    .detach();
-                    notification.into()
-                }
-            });
-
-        // Store the notification so that new workspaces also receive it.
-        GLOBAL_APP_NOTIFICATIONS
-            .lock()
-            .insert(id.clone(), build_notification.clone());
-
-        for window in cx.windows() {
-            if let Some(multi_workspace) = window.downcast::<MultiWorkspace>() {
-                multi_workspace
-                    .update(cx, |multi_workspace, _window, cx| {
-                        for workspace in multi_workspace.workspaces() {
-                            workspace.update(cx, |workspace, cx| {
-                                workspace.show_notification_without_handling_dismiss_events(
-                                    &id,
-                                    cx,
-                                    |cx| build_notification(cx),
-                                );
-                            });
-                        }
-                    })
-                    .ok(); // Doesn't matter if the windows are dropped
-            }
-        }
-    });
-}
-
-pub fn dismiss_app_notification(id: &NotificationId, cx: &mut App) {
-    let id = id.clone();
-    // Defer notification dismissal so that windows on the stack can be returned to GPUI
-    cx.defer(move |cx| {
-        GLOBAL_APP_NOTIFICATIONS.lock().remove(&id);
-        for window in cx.windows() {
-            if let Some(multi_workspace) = window.downcast::<MultiWorkspace>() {
-                let id = id.clone();
-                multi_workspace
-                    .update(cx, |multi_workspace, _window, cx| {
-                        for workspace in multi_workspace.workspaces() {
-                            workspace.update(cx, |workspace, cx| {
-                                workspace.dismiss_notification(&id, cx)
-                            });
-                        }
-                    })
-                    .ok();
-            }
-        }
-    });
-}
+pub use app_notifications::{dismiss_app_notification, show_app_notification};
 
 pub trait NotifyResultExt {
     type Ok;
