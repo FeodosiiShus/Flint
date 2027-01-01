@@ -77,7 +77,7 @@ impl Probe {
                     notices.borrow_mut().push(notice)
                 }
             }),
-            save_documents: Rc::new(|_cx: &mut App| gpui::Task::ready(())),
+            save_documents: Rc::new(|_cx: &mut App| gpui::Task::ready(Ok(()))),
         }
     }
 

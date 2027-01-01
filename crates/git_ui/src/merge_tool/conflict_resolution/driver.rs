@@ -279,7 +279,7 @@ pub(super) type OpenDialog = Rc<dyn Fn(ConflictsDialogRequest, &mut App)>;
 pub(super) type NotifyHandler = Rc<dyn Fn(BranchNotice, &mut App)>;
 pub(crate) type ResolveAgain = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) type SaveDocuments = Rc<dyn Fn(&mut App) -> Task<()>>;
+pub(super) type SaveDocuments = Rc<dyn Fn(&mut App) -> Task<anyhow::Result<()>>>;
 
 #[derive(Clone)]
 pub(super) struct DriverEffects {
@@ -298,7 +298,7 @@ impl DriverEffects {
             notify: Rc::new(move |notice: BranchNotice, cx: &mut App| {
                 branch_context.notify(notice, cx)
             }),
-            save_documents: Rc::new(move |cx: &mut App| saving_context.save_documents(cx)),
+            save_documents: Rc::new(move |cx: &mut App| saving_context.save_documents_or_err(cx)),
         }
     }
 }
@@ -785,6 +785,24 @@ impl Resolver {
         commit.await
     }
 
+    async fn context_has_unstaged_tracked_changes(&self, cx: &mut AsyncApp) -> bool {
+        let receiver = self
+            .context
+            .repository
+            .update(cx, |repository, _| repository.has_unstaged_changes());
+        match receiver.await {
+            Ok(Ok(has_unstaged)) => has_unstaged,
+            Ok(Err(error)) => {
+                log::warn!("could not check for unstaged changes: {error:#}");
+                false
+            }
+            Err(error) => {
+                log::warn!("could not check for unstaged changes: {error:#}");
+                false
+            }
+        }
+    }
+
     async fn run_rebase(&self, action: RebaseAction, cx: &mut AsyncApp) -> Result<RebaseOutcome> {
         let receiver = self
             .context
@@ -795,7 +813,22 @@ impl Resolver {
 
     async fn continue_rebase(&self, cx: &mut AsyncApp) -> bool {
         let saving = cx.update(|app| (self.effects.save_documents)(app));
-        saving.await;
+        if let Err(error) = saving.await {
+            self.notify(
+                BranchNotice::error(error_message(&error))
+                    .title(crate::branch_operations::ongoing::CONTINUE_REBASE_FAILED_TITLE),
+                cx,
+            );
+            return false;
+        }
+        if self.context_has_unstaged_tracked_changes(cx).await {
+            self.notify(
+                BranchNotice::warning(crate::branch_operations::ongoing::UNSTAGED_CHANGES_TEXT)
+                    .title(crate::branch_operations::ongoing::CONTINUE_REBASE_FAILED_TITLE),
+                cx,
+            );
+            return false;
+        }
         let mut action = RebaseAction::Continue;
         loop {
             match self.run_rebase(action, cx).await {
