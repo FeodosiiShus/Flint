@@ -66,11 +66,23 @@ warning: function `nested_tuple` has 4 parameters, limit 3: put values that belo
 LL | fn nested_tuple(((a, b), c, d): ((u8, u8), u8, u8)) {}
    |    ^^^^^^^^^^^^
 
+warning: closure has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:67:16
+   |
+LL |     holder.f = |a: u8, b: u8, c: u8, d: u8| {};
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: closure has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
+  --> $DIR/too_many_parameters.rs:68:9
+   |
+LL |     f = |a: u8, b: u8, c: u8, d: u8| {};
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 warning: function `fake_contexts` has 4 parameters, limit 3: put values that belong together in a type of their own, or make it a method on the type that owns them
-  --> $DIR/too_many_parameters.rs:152:4
+  --> $DIR/too_many_parameters.rs:162:4
    |
 LL | fn fake_contexts(a: u8, b: u8, _w: & fake::Window, _x: &fake::Context<()>) {}
    |    ^^^^^^^^^^^^^
 
-warning: 12 warnings emitted
+warning: 14 warnings emitted
 
