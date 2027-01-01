@@ -32,7 +32,7 @@ pub(crate) struct GutterHoverButtonKind {
         Rc<dyn Fn(&Editor, DisplayRow, &mut Window, &mut Context<Editor>) -> Option<IconButton>>,
     pub(super) style: GutterHoverButtonStyle,
     pub(super) clicked:
-        Option<Rc<dyn Fn(&mut Editor, DisplayRow, &mut Window, &mut Context<Editor>)>>,
+        Option<Rc<dyn Fn(gpui::Entity<Editor>, DisplayRow, &mut Window, &mut gpui::App)>>,
 }
 
 /// Sets a custom gutter hover button for this editor. The callback renders
@@ -57,7 +57,7 @@ pub fn set_custom_gutter_hover_button(
 /// called after [`set_custom_gutter_hover_button`].
 pub fn set_custom_gutter_hover_button_clicked(
     editor: &mut Editor,
-    clicked: impl 'static + Fn(&mut Editor, DisplayRow, &mut Window, &mut Context<Editor>),
+    clicked: impl 'static + Fn(gpui::Entity<Editor>, DisplayRow, &mut Window, &mut gpui::App),
 ) {
     if let Some(kind_slot) = editor.custom_gutter_hover_button.as_mut()
         && let Some(kind) = Rc::get_mut(kind_slot)
@@ -66,36 +66,24 @@ pub fn set_custom_gutter_hover_button_clicked(
     }
 }
 
+/// Runs the host's click callback with the editor's own entity: no lease on
+/// the editor is held, so the callback can read the editor and then update
+/// the host view, whose block insert leases the editor again.
 pub(super) fn gutter_hover_button_clicked(
-    editor: &mut Editor,
-    row: DisplayRow,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let Some(clicked) = editor
-        .custom_gutter_hover_button
-        .as_ref()
-        .and_then(|kind| kind.clicked.clone())
-    else {
-        return;
-    };
-    clicked(editor, row, window, cx);
-}
-
-/// The deferred click for the editor that hosts the button: runs its
-/// callback outside that editor's own update.
-pub(super) fn gutter_hover_deferred_click(
     editor_entity: gpui::Entity<Editor>,
     row: DisplayRow,
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
-    let _ = editor_entity
-        .downgrade()
-        .update_in(cx, |editor, window, cx| {
-            gutter_hover_button_clicked(editor, row, window, cx);
-        });
-    let _ = window;
+    let Some(clicked) = editor_entity.read_with(cx, |editor, _| {
+        editor
+            .custom_gutter_hover_button
+            .as_ref()
+            .and_then(|kind| kind.clicked.clone())
+    }) else {
+        return;
+    };
+    clicked(editor_entity, row, window, cx);
 }
 
 pub(super) fn render_gutter_hover_button(

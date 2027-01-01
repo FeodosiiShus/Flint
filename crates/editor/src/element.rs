@@ -5,6 +5,7 @@
 mod accessibility;
 mod breadcrumbs;
 mod design_details;
+mod gutter;
 pub(crate) mod gutter_geometry;
 pub(crate) mod gutter_hover_button;
 mod header;
@@ -2465,27 +2466,6 @@ impl EditorElement {
                     )
                 })
                 .collect_vec()
-        })
-    }
-
-    fn layout_gutter_hover_button(
-        &self,
-        gutter: &Gutter,
-        position: Anchor,
-        row: DisplayRow,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<(AnyElement, Option<Bounds<Pixels>>)> {
-        if self.split_side == Some(SplitSide::Left) {
-            let has_custom = self.editor.read(cx).custom_gutter_hover_button.is_some();
-            if !has_custom {
-                return None;
-            }
-        }
-        self.editor.update(cx, |editor, cx| {
-            gutter_hover_button::layout_gutter_hover_button(
-                gutter, editor, position, row, window, cx,
-            )
         })
     }
 
@@ -6598,152 +6578,6 @@ struct Gutter<'a> {
 enum GutterButtonPlacement {
     IconColumn,
     LineNumbers,
-}
-
-impl Gutter<'_> {
-    fn layout_item_skipping_folds(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<AnyElement> {
-        self.layout_item_skipping(display_row, placement, false, render_item, window, cx)
-    }
-
-    /// Like [`Self::layout_item_skipping_folds`], but also lays the item out
-    /// on a deleted-hunk row. Only a host's custom gutter button may do
-    /// that; the editor's own buttons stay off deleted rows.
-    fn layout_item_skipping_folds_including_deleted(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        let row = MultiBufferRow(
-            DisplayPoint::new(display_row, 0)
-                .to_point(self.snapshot)
-                .row,
-        );
-        if self.snapshot.is_line_folded(row) {
-            return None;
-        }
-        self.layout_item_with_bounds(display_row, placement, true, render_item, window, cx)
-    }
-
-    fn layout_item_skipping(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        including_deleted: bool,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<AnyElement> {
-        let row = MultiBufferRow(
-            DisplayPoint::new(display_row, 0)
-                .to_point(self.snapshot)
-                .row,
-        );
-        if self.snapshot.is_line_folded(row) {
-            return None;
-        }
-
-        self.layout_item(
-            display_row,
-            placement,
-            including_deleted,
-            render_item,
-            window,
-            cx,
-        )
-    }
-
-    fn layout_item(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        including_deleted: bool,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<AnyElement> {
-        self.layout_item_with_bounds(
-            display_row,
-            placement,
-            including_deleted,
-            render_item,
-            window,
-            cx,
-        )
-        .map(|(button, _)| button)
-    }
-
-    fn layout_item_with_bounds(
-        &self,
-        display_row: DisplayRow,
-        placement: GutterButtonPlacement,
-        including_deleted: bool,
-        render_item: impl Fn(&mut Context<'_, Editor>, &mut Window) -> AnyElement,
-        window: &mut Window,
-        cx: &mut Context<'_, Editor>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if !self.range.contains(&display_row) {
-            return None;
-        }
-
-        if self
-            .row_infos
-            .get((display_row.0.saturating_sub(self.range.start.0)) as usize)
-            .is_some_and(|row_info| {
-                row_info.expand_info.is_some()
-                    || (!including_deleted
-                        && row_info
-                            .diff_status
-                            .is_some_and(|status| status.is_deleted()))
-            })
-        {
-            return None;
-        }
-
-        Some(self.prepaint_button(render_item(cx, window), display_row, placement, window, cx))
-    }
-
-    fn prepaint_button(
-        &self,
-        mut button: AnyElement,
-        row: DisplayRow,
-        placement: GutterButtonPlacement,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (AnyElement, Bounds<Pixels>) {
-        let available_space = size(
-            AvailableSpace::MinContent,
-            AvailableSpace::Definite(self.line_height),
-        );
-        let indicator_size = button.layout_as_root(available_space, window, cx);
-        let x = match placement {
-            GutterButtonPlacement::IconColumn => {
-                gutter_button_x(self.dimensions.icon_area_x, indicator_size.width)
-            }
-            GutterButtonPlacement::LineNumbers => line_number_button_x(
-                self.dimensions.width - self.dimensions.right_padding,
-                indicator_size.width,
-            ),
-        };
-
-        let mut y = Pixels::from(
-            (row.as_f64() - self.scroll_position.y) * ScrollPixelOffset::from(self.line_height),
-        );
-        y += (self.line_height - indicator_size.height) / 2.;
-
-        let origin = self.hitbox.origin + point(x, y);
-        button.prepaint_as_root(origin, available_space, window, cx);
-        (button, Bounds::new(origin, indicator_size))
-    }
 }
 
 fn render_inline_blame_entry(

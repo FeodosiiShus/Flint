@@ -546,6 +546,115 @@ impl DiffNotes {
         (Some(block_id), Some(edit_handle), Some(delete_handle))
     }
 
+    /// Whether the note at `index` still sits on its line in `snapshot`,
+    /// and where: `(outdated, reanchor, current row)`.
+    fn note_line_state(
+        &self,
+        index: usize,
+        snapshot: &MultiBufferSnapshot,
+        buffer_for: &impl Fn(&DiffNote) -> Option<language::BufferId>,
+        cx: &App,
+    ) -> (bool, Option<Anchor>, Option<u32>) {
+        let Some(note) = self.notes.get(index) else {
+            return (false, None, None);
+        };
+        if !note.anchor.is_valid(snapshot) {
+            // The noted line may be in the main buffer, its base text
+            // (old version), or the inverted diff's main buffer; the
+            // note's own buffer first, so a match in the file's current
+            // main buffer cannot win over its own line.
+            let mut candidates: Vec<language::BufferId> = Vec::new();
+            if let Some(own) = note.note_buffer_id {
+                candidates.push(own);
+            }
+            if let Some(main) = buffer_for(note)
+                && !candidates.contains(&main)
+            {
+                candidates.push(main);
+                if let Some(diff) = snapshot.diff_for_buffer_id(main) {
+                    for side in [diff.base_text().remote_id(), diff.buffer_id()] {
+                        if !candidates.contains(&side) {
+                            candidates.push(side);
+                        }
+                    }
+                }
+            }
+            if let Some(own) = note.note_buffer_id {
+                if let Some(diff) = snapshot.diff_for_buffer_id(own) {
+                    for side in [diff.base_text().remote_id(), diff.buffer_id()] {
+                        if !candidates.contains(&side) {
+                            candidates.push(side);
+                        }
+                    }
+                }
+            }
+            let _ = cx;
+            for candidate in candidates {
+                let Some(buffer) = snapshot.buffer_for_id(candidate) else {
+                    continue;
+                };
+                if buffer.max_point().row < note.buffer_row {
+                    continue;
+                }
+                let row_start = Point::new(note.buffer_row, 0);
+                let row_text: String = buffer
+                    .text_for_range(
+                        row_start..Point::new(note.buffer_row, buffer.line_len(note.buffer_row)),
+                    )
+                    .collect();
+                if row_text == note.line_text {
+                    let text_anchor =
+                        buffer.anchor_at(row_start.to_offset(&buffer.text), Bias::Right);
+                    if let Some(anchor) = snapshot.anchor_in_excerpt(text_anchor) {
+                        return (false, Some(anchor), Some(note.buffer_row));
+                    }
+                }
+            }
+            return (true, None, None);
+        }
+        // The anchor is valid, but a replaced buffer can leave it pointing
+        // at a different line. An old-version note's anchor resolves to
+        // the base text in Unified, so either side of the diff counts.
+        let Some(buffer_id) = note.note_buffer_id else {
+            return (false, None, None);
+        };
+        if snapshot.buffer_for_id(buffer_id).is_none()
+            && snapshot.diff_for_buffer_id(buffer_id).is_none_or(|diff| {
+                snapshot
+                    .buffer_for_id(diff.base_text().remote_id())
+                    .is_none()
+                    && snapshot.buffer_for_id(diff.buffer_id()).is_none()
+            })
+        {
+            return (false, None, None);
+        }
+        let base_id = snapshot
+            .diff_for_buffer_id(buffer_id)
+            .map(|diff| diff.base_text().remote_id());
+        let main_id = snapshot
+            .diff_for_buffer_id(buffer_id)
+            .map(|diff| diff.buffer_id());
+        let point = note.anchor.to_point(snapshot);
+        let Some((buffer_at, buffer_point)) = snapshot.point_to_buffer_point(point) else {
+            return (false, None, None);
+        };
+        if buffer_at.remote_id() != buffer_id
+            && Some(buffer_at.remote_id()) != base_id
+            && Some(buffer_at.remote_id()) != main_id
+        {
+            return (false, None, None);
+        }
+        let row = buffer_point.row;
+        let line: String = buffer_at
+            .text_for_range(Point::new(row, 0)..Point::new(row, buffer_at.line_len(row)))
+            .collect();
+        if line != note.line_text {
+            (true, None, None)
+        } else {
+            (false, None, Some(row))
+        }
+    }
+
     pub(super) fn sync_blocks(
         &mut self,
         snapshot_for: &impl Fn(&Entity<Editor>, &App) -> Option<MultiBufferSnapshot>,
@@ -574,60 +683,8 @@ impl DiffNotes {
             // A note is outdated when its line is gone: the anchor no longer
             // resolves to the text it was written for. The block, if any,
             // comes off so the note only shows in the outdated list.
-            let mut outdated_now = false;
-            let mut reanchor: Option<Anchor> = None;
-            let mut current_row: Option<u32> = None;
-            {
-                let Some(note) = self.notes.get(index) else {
-                    continue;
-                };
-                if !note.anchor.is_valid(&snapshot) {
-                    outdated_now = true;
-                    if let Some(buffer_id) = buffer_for(note)
-                        && let Some(buffer) = snapshot.buffer_for_id(buffer_id)
-                        && buffer.max_point().row >= note.buffer_row
-                    {
-                        let row_start = Point::new(note.buffer_row, 0);
-                        let row_text: String = buffer
-                            .text_for_range(
-                                row_start
-                                    ..Point::new(note.buffer_row, buffer.line_len(note.buffer_row)),
-                            )
-                            .collect();
-                        if row_text == note.line_text {
-                            let text_anchor =
-                                buffer.anchor_at(row_start.to_offset(&buffer.text), Bias::Right);
-                            if let Some(anchor) = snapshot.anchor_in_excerpt(text_anchor) {
-                                reanchor = Some(anchor);
-                                outdated_now = false;
-                                current_row = Some(note.buffer_row);
-                            }
-                        }
-                    }
-                } else if let Some(buffer_id) = buffer_for(note)
-                    && snapshot.buffer_for_id(buffer_id).is_some()
-                {
-                    // The anchor is valid in the multibuffer, but a replaced
-                    // buffer can leave it pointing at a different line. When
-                    // the noted line is gone everywhere, the note is outdated.
-                    let point = note.anchor.to_point(&snapshot);
-                    if let Some((buffer_at, buffer_point)) = snapshot.point_to_buffer_point(point)
-                        && buffer_at.remote_id() == buffer_id
-                    {
-                        let row = buffer_point.row;
-                        let line: String = buffer_at
-                            .text_for_range(
-                                Point::new(row, 0)..Point::new(row, buffer_at.line_len(row)),
-                            )
-                            .collect();
-                        if line != note.line_text {
-                            outdated_now = true;
-                        } else {
-                            current_row = Some(row);
-                        }
-                    }
-                }
-            }
+            let (outdated_now, reanchor, current_row) =
+                self.note_line_state(index, &snapshot, buffer_for, cx);
             if outdated_now {
                 let Some(note) = self.notes.get_mut(index) else {
                     continue;

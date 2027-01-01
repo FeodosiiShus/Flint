@@ -698,8 +698,10 @@ pub(super) async fn the_gutter_plus_with_a_selection_writes_a_note_for_the_selec
     draw(&mut window.cx);
     let prompts = sent_prompt_texts(&window);
     let sent = prompts.last().expect("the note was sent");
-    assert!(sent.contains("src/main.rs:3-4"), "{sent}");
-    assert!(sent.contains("delta"), "{sent}");
+    // The drag from buffer row 1 to row 3 at column 0 selects rows 1-2
+    // ("BETA", "gamma"): the line numbers are 2-3, as Add Note writes them.
+    assert!(sent.contains("src/main.rs:2-3"), "{sent}");
+    assert!(sent.contains("gamma"), "{sent}");
 }
 
 #[gpui::test]
@@ -721,7 +723,16 @@ pub(super) async fn the_left_column_in_split_offers_a_note(cx: &mut gpui::TestAp
     lhs.update_in(&mut window.cx, |editor, window, cx| {
         window.focus(&editor.focus_handle(cx), cx);
     });
-    window.cx.simulate_keystrokes("down");
+    // Place the cursor on "beta" by clicking it, as a user would: the
+    // left column's cursor anchor starts at Anchor::Max, so a bare
+    // keystroke never lands it on a line.
+    let beta = lhs_position_of_line(&inspector, "beta", &mut window.cx);
+    window
+        .cx
+        .simulate_mouse_down(beta, gpui::MouseButton::Left, gpui::Modifiers::none());
+    window
+        .cx
+        .simulate_mouse_up(beta, gpui::MouseButton::Left, gpui::Modifiers::none());
     window.cx.run_until_parked();
     window.cx.simulate_keystrokes("cmd-alt-n");
     window.cx.run_until_parked();
@@ -771,6 +782,8 @@ pub(super) async fn the_left_column_in_split_offers_a_note(cx: &mut gpui::TestAp
     let prompts = sent_prompt_texts(&window);
     let sent = prompts.last().expect("the note was sent");
     assert!(sent.contains("(old version)"), "{sent}");
+    // The note was written after one "down" from the top of the left
+    // column, which lands on "beta"; that is the line it must carry.
     assert!(sent.contains("beta"), "{sent}");
     assert!(sent.contains("old line"), "{sent}");
 }

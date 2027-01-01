@@ -96,24 +96,39 @@ pub(super) fn add_note_at_cursor(
         .read_with(cx, |editor, cx| {
             let range = editor.selections.newest::<Point>(&snapshot).range();
             let has_selection = editor.has_non_empty_selection(&snapshot);
-            let (point, anchor_point) = if has_selection {
-                (range.start, range.end)
+            let point = if has_selection {
+                range.start
             } else {
-                let cursor = editor.selections.newest::<Point>(&snapshot).head();
-                (cursor, cursor)
+                // In Split's left column the cursor anchor can be
+                // Anchor::Max without ever having been placed; resolve
+                // the cursor through its display point instead, which
+                // is the line it is drawn on.
+                if editor.selections.newest_anchor().head() == Anchor::Max {
+                    let display = editor.selections.newest_display(&snapshot).head();
+                    snapshot.display_point_to_point(display, Bias::Right)
+                } else {
+                    editor.selections.newest::<Point>(&snapshot).head()
+                }
             };
             let (_, _, comment) =
                 diff_comment(editor, &snapshot, point, &view, Some(&directory), cx);
-            let found = snapshot.buffer_snapshot().point_to_buffer_point(point);
+            // In the left column of Split the cursor's point can sit past
+            // the end of its region, where point_to_buffer_point fails;
+            // clip it into the multibuffer so the note records its line.
+            let found_point = snapshot.buffer_snapshot().clip_point(point, Bias::Right);
+            let found = snapshot
+                .buffer_snapshot()
+                .point_to_buffer_point(found_point);
             let path = found
                 .as_ref()
                 .and_then(|(buffer, _)| buffer_path(buffer, &view, cx));
-            let (buffer_row, note_line) = found.as_ref().map_or((0, String::new()), |_| {
-                anchor_line(&snapshot, anchor_point, has_selection)
-            });
+            let (buffer_row, note_line) = found.as_ref().map_or_else(
+                || (0, String::new()),
+                |_| anchor_line(&snapshot, found_point, has_selection),
+            );
             let anchor: Anchor = snapshot
                 .buffer_snapshot()
-                .anchor_at(anchor_point, Bias::Right);
+                .anchor_at(found_point, Bias::Right);
             let old_version = anchor.diff_base_anchor().is_some()
                 || found.as_ref().is_some_and(|(buffer, _)| {
                     view.read_with(cx, |view, app| view.is_old_version(buffer.remote_id(), app))
@@ -158,6 +173,9 @@ pub(super) fn diff_comment(
     directory: Option<&Path>,
     cx: &App,
 ) -> (u32, bool, Option<String>) {
+    // A point past the end of its region (the left column of Split after
+    // moving down) resolves to nothing; clip it so the line is found.
+    let point = snapshot.buffer_snapshot().clip_point(point, Bias::Right);
     let line = snapshot
         .buffer_snapshot()
         .point_to_buffer_point(point)

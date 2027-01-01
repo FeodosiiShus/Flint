@@ -63,20 +63,19 @@ pub(super) fn configure_editor(
                 )
             },
         );
-        let clicked_view = view.clone();
-        let clicked_inspector = inspector.clone();
-        let clicked_editor = cx.entity();
-        editor::set_custom_gutter_hover_button_clicked(editor, move |editor, row, window, cx| {
-            super::super::diff_note_origin::gutter_note_clicked(
-                editor,
-                row,
-                clicked_view.clone(),
-                clicked_inspector.clone(),
-                clicked_editor.clone(),
-                window,
-                cx,
-            )
-        });
+        editor::set_custom_gutter_hover_button_clicked(
+            editor,
+            move |editor_entity, row, window, cx| {
+                super::super::diff_note_origin::gutter_note_clicked(
+                    editor_entity,
+                    row,
+                    view.clone(),
+                    inspector.clone(),
+                    window,
+                    cx,
+                )
+            },
+        );
     }
     editor
         .register_action(

@@ -37,13 +37,15 @@ pub(super) fn diff_note_origin(
     cx: &App,
 ) -> Option<DiffNoteOrigin> {
     let has_selection = editor.has_non_empty_selection(snapshot);
-    let comment_point = anchor_point;
-    let (_, _, comment) = diff_comment(editor, snapshot, comment_point, view, Some(directory), cx);
-    let anchor_point = if has_selection {
-        editor.selections.newest::<Point>(snapshot).range().end
+    // Like Add Note at the cursor: a selection's comment starts at its
+    // start, and its anchor is the selection's end.
+    let (comment_point, anchor_point) = if has_selection {
+        let range = editor.selections.newest::<Point>(snapshot).range();
+        (range.start, range.end)
     } else {
-        anchor_point
+        (anchor_point, anchor_point)
     };
+    let (_, _, comment) = diff_comment(editor, snapshot, comment_point, view, Some(directory), cx);
     let multibuffer = snapshot.buffer_snapshot();
     let (buffer, _) = multibuffer.point_to_buffer_point(anchor_point)?;
     let path = view
@@ -115,25 +117,28 @@ pub(super) fn gutter_note_button(
 }
 
 /// Runs when the mouse comes up on the `+`: opens the note field for the
-/// line under the mouse (or the selection covering it).
+/// line under the mouse (or the selection covering it). Only reads the
+/// editor; the field is opened by updating the Changes view from `App`, so
+/// its block insert can lease the editor again.
 pub(super) fn gutter_note_clicked(
-    editor: &mut Editor,
+    editor_entity: Entity<Editor>,
     row: DisplayRow,
     view: WeakEntity<ChangesView>,
     inspector: WeakEntity<Inspector>,
-    editor_entity: Entity<Editor>,
     window: &mut Window,
-    cx: &mut Context<Editor>,
+    cx: &mut App,
 ) {
-    let snapshot = editor.display_snapshot(cx);
-    let point = snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Right);
-    let Some(directory) = inspector
-        .upgrade()
-        .map(|inspector| inspector.read(cx).directory.clone())
-    else {
-        return;
-    };
-    let Some(origin) = diff_note_origin(editor, &snapshot, point, &directory, &view, cx) else {
+    // The display snapshot comes from the editor's display map, a separate
+    // entity, so it can be taken while only reading the editor.
+    let display_map = editor_entity.read_with(cx, |editor, _| editor.display_map.clone());
+    let snapshot = display_map.update(cx, |map, cx| map.snapshot(cx));
+    let Some(origin) = editor_entity.read_with(cx, |editor, cx| {
+        let directory = inspector
+            .upgrade()
+            .map(|inspector| inspector.read(cx).directory.clone())?;
+        let point = snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Right);
+        diff_note_origin(editor, &snapshot, point, &directory, &view, cx)
+    }) else {
         return;
     };
     view.update(cx, |view, cx| {
