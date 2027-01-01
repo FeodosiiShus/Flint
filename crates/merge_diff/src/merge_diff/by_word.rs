@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::by_char::compare_punctuation;
-use crate::chunk_optimizer::optimize_word_chunks;
+use crate::chunk_optimizer::{OptimizeWordInput, optimize_word_chunks};
 use crate::diff::{ChangeBuilder, FairDiff, diff};
 use crate::merge_builder::build_merge;
 use crate::range::{DiffRange, MergeRange};
@@ -140,12 +140,12 @@ impl DelimiterMatcher<'_> {
         let text2 = self.text2.get(range.start2..range.end2).unwrap_or(&[]);
         let changes = compare_punctuation(text1, text2, self.cancel)?;
         for unchanged in changes.unchanged() {
-            self.builder.mark_equal_ranges(
+            self.builder.mark_equal_ranges(DiffRange::new(
                 range.start1 + unchanged.start1,
-                range.start2 + unchanged.start2,
                 range.start1 + unchanged.end1,
+                range.start2 + unchanged.start2,
                 range.start2 + unchanged.end2,
-            );
+            ));
         }
         Ok(())
     }
@@ -157,20 +157,20 @@ impl DelimiterMatcher<'_> {
         let (first, second) =
             compare_punctuation_two_side(sequence1, sequence21, sequence22, self.cancel)?;
         for unchanged in first.unchanged() {
-            self.builder.mark_equal_ranges(
+            self.builder.mark_equal_ranges(DiffRange::new(
                 ranges.main.start + unchanged.start1,
-                ranges.first.start + unchanged.start2,
                 ranges.main.start + unchanged.end1,
+                ranges.first.start + unchanged.start2,
                 ranges.first.start + unchanged.end2,
-            );
+            ));
         }
         for unchanged in second.unchanged() {
-            self.builder.mark_equal_ranges(
+            self.builder.mark_equal_ranges(DiffRange::new(
                 ranges.main.start + unchanged.start1,
-                ranges.second.start + unchanged.start2,
                 ranges.main.start + unchanged.end1,
+                ranges.second.start + unchanged.start2,
                 ranges.second.start + unchanged.end2,
-            );
+            ));
         }
         Ok(())
     }
@@ -182,20 +182,20 @@ impl DelimiterMatcher<'_> {
         let (first, second) =
             compare_punctuation_two_side(sequence2, sequence11, sequence12, self.cancel)?;
         for unchanged in first.unchanged() {
-            self.builder.mark_equal_ranges(
+            self.builder.mark_equal_ranges(DiffRange::new(
                 ranges.first.start + unchanged.start2,
-                ranges.main.start + unchanged.start1,
                 ranges.first.start + unchanged.end2,
+                ranges.main.start + unchanged.start1,
                 ranges.main.start + unchanged.end1,
-            );
+            ));
         }
         for unchanged in second.unchanged() {
-            self.builder.mark_equal_ranges(
+            self.builder.mark_equal_ranges(DiffRange::new(
                 ranges.second.start + unchanged.start2,
-                ranges.main.start + unchanged.start1,
                 ranges.second.start + unchanged.end2,
+                ranges.main.start + unchanged.start1,
                 ranges.main.start + unchanged.end1,
-            );
+            ));
         }
         Ok(())
     }
@@ -372,7 +372,7 @@ pub(crate) fn match_adjustment_delimiters(
             matcher.match_backward(index1, index2)?;
             matcher
                 .builder
-                .mark_equal_ranges(start1, start2, end1, end2);
+                .mark_equal_ranges(DiffRange::new(start1, end1, start2, end2));
             matcher.match_forward(index1 as i64, index2 as i64);
         }
     }
@@ -446,15 +446,15 @@ fn diff_optimized_words(
     cancel: &dyn CancellationChecker,
 ) -> Result<FairDiff, ComparisonError> {
     let word_changes = diff(&first.ids, &second.ids, cancel)?;
-    Ok(optimize_word_chunks(
-        first.text.as_bytes(),
-        second.text.as_bytes(),
-        &first.chunks,
-        &second.chunks,
-        &first.ids,
-        &second.ids,
-        &word_changes,
-    ))
+    Ok(optimize_word_chunks(OptimizeWordInput {
+        text1: first.text.as_bytes(),
+        text2: second.text.as_bytes(),
+        words1: &first.chunks,
+        words2: &second.chunks,
+        ids1: &first.ids,
+        ids2: &second.ids,
+        iterable: &word_changes,
+    }))
 }
 
 pub(crate) fn compare_words(

@@ -1,5 +1,7 @@
 use crate::by_char::compare_chars as compare_char_ranges;
-use crate::by_line::{LineInterner, compare_lines_three_way_ranges, compare_lines_two_way};
+use crate::by_line::{
+    LineInterner, TwoWayInput, compare_lines_three_way_ranges, compare_lines_two_way,
+};
 use crate::by_word::{
     WordComparison, compare_and_split, compare_words as compare_word_ranges,
     compare_words_three_way,
@@ -129,7 +131,12 @@ pub fn compare_lines(
     let mut interner = LineInterner::new(policy);
     let lines1 = interner.lines(get_line_contents(text1, &line_offsets1));
     let lines2 = interner.lines(get_line_contents(text2, &line_offsets2));
-    let changes = compare_lines_two_way(&lines1, &lines2, policy, cancel)?;
+    let changes = compare_lines_two_way(TwoWayInput {
+        lines1: &lines1,
+        lines2: &lines2,
+        policy,
+        cancel,
+    })?;
     Ok(changes
         .changes
         .iter()
@@ -321,7 +328,8 @@ pub fn compare_words(
         policy: comparison.policy,
         cancel: comparison.cancel,
     };
-    Ok(compare_word_ranges(texts[0], texts[1], options)?
+    let [first, second] = texts;
+    Ok(compare_word_ranges(first, second, options)?
         .into_iter()
         .map(DiffFragment::from)
         .collect())
@@ -331,8 +339,9 @@ pub fn compare_chars(
     texts: [&str; 2],
     comparison: Comparison<'_>,
 ) -> Result<Vec<DiffFragment>, ComparisonError> {
+    let [first, second] = texts;
     Ok(
-        compare_char_ranges(texts[0], texts[1], comparison.policy, comparison.cancel)?
+        compare_char_ranges(first, second, comparison.policy, comparison.cancel)?
             .into_iter()
             .map(DiffFragment::from)
             .collect(),

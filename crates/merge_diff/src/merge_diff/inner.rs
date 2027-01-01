@@ -23,7 +23,9 @@ pub fn get_inner_chunks<'a>(
         if !merge_type.is_change(side) || lines.start == lines.end {
             None
         } else {
-            Some(texts[side.index()].lines_content(lines.start, lines.end))
+            texts
+                .get(side.index())
+                .map(|side_texts| side_texts.lines_content(lines.start, lines.end))
         }
     })
 }

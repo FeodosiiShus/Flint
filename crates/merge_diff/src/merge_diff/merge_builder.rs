@@ -1,5 +1,5 @@
 use crate::diff::FairDiff;
-use crate::range::MergeRange;
+use crate::range::{DiffRange, MergeRange};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrueEquality<'a> {
@@ -12,6 +12,23 @@ struct MergeBuilder<'a> {
     true_equality: Option<TrueEquality<'a>>,
     index: [usize; 3],
     changes: Vec<MergeRange>,
+}
+
+fn offset_is_true_equal(true_equality: TrueEquality<'_>, start: [usize; 3], offset: usize) -> bool {
+    let [start_left, start_base, start_right] = start;
+    let Some(base_index) = start_base.checked_add(offset) else {
+        return false;
+    };
+    let Some(base_content) = true_equality.base.get(base_index) else {
+        return false;
+    };
+    let left = start_left
+        .checked_add(offset)
+        .and_then(|index| true_equality.left.get(index));
+    let right = start_right
+        .checked_add(offset)
+        .and_then(|index| true_equality.right.get(index));
+    left == Some(base_content) && right == Some(base_content)
 }
 
 impl MergeBuilder<'_> {
@@ -32,28 +49,35 @@ impl MergeBuilder<'_> {
         start: [usize; 3],
         end: [usize; 3],
     ) {
-        let count = end[1] - start[1];
-        debug_assert!(end[0] - start[0] == count && end[2] - start[2] == count);
+        let [start_left, start_base, start_right] = start;
+        let count = end[1].saturating_sub(start_base);
+        debug_assert!(
+            end[0].saturating_sub(start_left) == count
+                && end[2].saturating_sub(start_right) == count
+        );
         let mut first_ignored_count: Option<usize> = None;
         for offset in 0..count {
-            let base_content = true_equality.base[start[1] + offset];
-            let equal = base_content == true_equality.left[start[0] + offset]
-                && base_content == true_equality.right[start[2] + offset];
+            let equal =
+                offset_is_true_equal(true_equality, [start_left, start_base, start_right], offset);
             let is_ignored = !equal;
             if is_ignored && first_ignored_count.is_none() {
                 first_ignored_count = Some(offset);
             }
             if !is_ignored && let Some(first) = first_ignored_count.take() {
                 self.add_change(
-                    [start[0] + first, start[1] + first, start[2] + first],
-                    [start[0] + offset, start[1] + offset, start[2] + offset],
+                    [start_left + first, start_base + first, start_right + first],
+                    [
+                        start_left + offset,
+                        start_base + offset,
+                        start_right + offset,
+                    ],
                 );
             }
         }
         if let Some(first) = first_ignored_count {
             self.add_change(
-                [start[0] + first, start[1] + first, start[2] + first],
-                [start[0] + count, start[1] + count, start[2] + count],
+                [start_left + first, start_base + first, start_right + first],
+                [start_left + count, start_base + count, start_right + count],
             );
         }
     }
@@ -78,6 +102,57 @@ impl MergeBuilder<'_> {
     }
 }
 
+struct MergePositions {
+    position1: usize,
+    position2: usize,
+}
+
+struct MergePair {
+    range1: DiffRange,
+    range2: DiffRange,
+}
+
+fn next_pair(
+    unchanged1: &[DiffRange],
+    unchanged2: &[DiffRange],
+    positions: &MergePositions,
+) -> Option<(DiffRange, DiffRange)> {
+    Some((
+        unchanged1.get(positions.position1).copied()?,
+        unchanged2.get(positions.position2).copied()?,
+    ))
+}
+
+fn advance_positions(
+    builder: &mut MergeBuilder<'_>,
+    positions: &mut MergePositions,
+    pair: MergePair,
+) {
+    let MergePair { range1, range2 } = pair;
+    if range1.end1 <= range2.start1 {
+        positions.position1 += 1;
+        return;
+    }
+    if range2.end1 <= range1.start1 {
+        positions.position2 += 1;
+        return;
+    }
+    let start_base = range1.start1.max(range2.start1);
+    let end_base = range1.end1.min(range2.end1);
+    let count = end_base.saturating_sub(start_base);
+    let start_left = range1.start2 + start_base.saturating_sub(range1.start1);
+    let start_right = range2.start2 + start_base.saturating_sub(range2.start1);
+    builder.mark_equal(
+        [start_left, start_base, start_right],
+        [start_left + count, end_base, start_right + count],
+    );
+    if range1.end1 <= range2.end1 {
+        positions.position1 += 1;
+    } else {
+        positions.position2 += 1;
+    }
+}
+
 pub(crate) fn build_merge(
     base_to_left: &FairDiff,
     base_to_right: &FairDiff,
@@ -91,33 +166,12 @@ pub(crate) fn build_merge(
         index: [0, 0, 0],
         changes: Vec::new(),
     };
-    let mut position1 = 0;
-    let mut position2 = 0;
-    while position1 < unchanged1.len() && position2 < unchanged2.len() {
-        let range1 = unchanged1[position1];
-        let range2 = unchanged2[position2];
-        if range1.end1 <= range2.start1 {
-            position1 += 1;
-            continue;
-        }
-        if range2.end1 <= range1.start1 {
-            position2 += 1;
-            continue;
-        }
-        let start_base = range1.start1.max(range2.start1);
-        let end_base = range1.end1.min(range2.end1);
-        let count = end_base - start_base;
-        let start_left = range1.start2 + start_base - range1.start1;
-        let start_right = range2.start2 + start_base - range2.start1;
-        builder.mark_equal(
-            [start_left, start_base, start_right],
-            [start_left + count, end_base, start_right + count],
-        );
-        if range1.end1 <= range2.end1 {
-            position1 += 1;
-        } else {
-            position2 += 1;
-        }
+    let mut positions = MergePositions {
+        position1: 0,
+        position2: 0,
+    };
+    while let Some((range1, range2)) = next_pair(&unchanged1, &unchanged2, &positions) {
+        advance_positions(&mut builder, &mut positions, MergePair { range1, range2 });
     }
     debug_assert!(
         builder.index[0] <= base_to_left.length2
