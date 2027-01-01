@@ -755,6 +755,7 @@ async fn toggling_favorites_reorders_refs_and_records_the_change(cx: &mut TestAp
 }
 
 mod checkout_outcomes;
+mod integrate_outcomes;
 mod labels;
 
 #[gpui::test]

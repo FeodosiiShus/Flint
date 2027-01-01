@@ -27,25 +27,25 @@ const FIRST_LINE_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 const LAST_LINE_CHANGED: &str = "one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
 const BOTH_ENDS_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
 
-struct PopupFixture {
-    fixture: GitFixture,
-    popup: Entity<BranchesPopup>,
+pub(super) struct PopupFixture {
+    pub(super) fixture: GitFixture,
+    pub(super) popup: Entity<BranchesPopup>,
 }
 
 impl PopupFixture {
-    fn picker(&self) -> Entity<Picker<BranchesDelegate>> {
+    pub(super) fn picker(&self) -> Entity<Picker<BranchesDelegate>> {
         self.popup
             .read_with(&self.fixture.cx, |popup, _| popup.picker.clone())
     }
 
-    fn rows(&self) -> Vec<String> {
+    pub(super) fn rows(&self) -> Vec<String> {
         let picker = self.picker();
         picker.read_with(&self.fixture.cx, |picker, _| {
             summarize(picker.delegate.rows())
         })
     }
 
-    fn selected(&self) -> Option<String> {
+    pub(super) fn selected(&self) -> Option<String> {
         let picker = self.picker();
         picker.read_with(&self.fixture.cx, |picker, _| {
             picker
@@ -55,7 +55,7 @@ impl PopupFixture {
         })
     }
 
-    async fn wait_for_ref_row(&mut self, name: &str) {
+    pub(super) async fn wait_for_ref_row(&mut self, name: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             self.fixture.cx.run_until_parked();
@@ -80,7 +80,7 @@ impl PopupFixture {
         }
     }
 
-    async fn wait_for_input_error(&mut self) {
+    pub(super) async fn wait_for_input_error(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             self.draw();
@@ -102,7 +102,10 @@ impl PopupFixture {
         }
     }
 
-    async fn wait_for_arrow(&mut self, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    pub(super) async fn wait_for_arrow(
+        &mut self,
+        selector: &'static str,
+    ) -> gpui::Bounds<gpui::Pixels> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             self.fixture
@@ -127,14 +130,14 @@ impl PopupFixture {
         }
     }
 
-    fn index_of(&self, line: &str) -> usize {
+    pub(super) fn index_of(&self, line: &str) -> usize {
         self.rows()
             .iter()
             .position(|row| row == line)
             .unwrap_or_else(|| panic!("row {line:?} not found in {:?}", self.rows()))
     }
 
-    fn ref_is_current(&self, name: &str) -> bool {
+    pub(super) fn ref_is_current(&self, name: &str) -> bool {
         let picker = self.picker();
         picker.read_with(&self.fixture.cx, |picker, _| {
             picker.delegate.rows().iter().any(|row| {
@@ -143,7 +146,7 @@ impl PopupFixture {
         })
     }
 
-    fn set_query(&mut self, query: &str) {
+    pub(super) fn set_query(&mut self, query: &str) {
         let picker = self.picker();
         picker.update_in(&mut self.fixture.cx, |picker, window, cx| {
             picker.set_query(query, window, cx);
@@ -153,7 +156,7 @@ impl PopupFixture {
 
     /// The search matches run off the foreground scheduler; wait (on a real timer)
     /// until the rows the query selects are there, like a user sees them appear.
-    async fn wait_for_query_rows(&mut self, query: &str) {
+    pub(super) async fn wait_for_query_rows(&mut self, query: &str) {
         self.fixture
             .wait_for("the popup rows for the query", |fixture| {
                 fixture.cx.run_until_parked();
@@ -184,7 +187,7 @@ impl PopupFixture {
         }
     }
 
-    fn reopen(&mut self) {
+    pub(super) fn reopen(&mut self) {
         let repository = self.fixture.context.repository.clone();
         let workspace = self.fixture.workspace.clone();
         self.popup = self.fixture.cx.update(|window, cx| {
@@ -202,7 +205,7 @@ impl PopupFixture {
     }
 
     /** Reloads the repository snapshot after branches were created by hand, then reopens. */
-    async fn reload(&mut self) {
+    pub(super) async fn reload(&mut self) {
         self.fixture
             .context
             .repository
@@ -213,7 +216,7 @@ impl PopupFixture {
         self.reopen();
     }
 
-    fn draw(&mut self) {
+    pub(super) fn draw(&mut self) {
         self.fixture.cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -222,7 +225,7 @@ impl PopupFixture {
 
     /// Opens the popup in the modal layer, searches, and clicks the arrow of the
     /// row the search selects, as a mouse user would.
-    async fn open_menu_for_query(&mut self, query: &str) {
+    pub(super) async fn open_menu_for_query(&mut self, query: &str) {
         self.open_in_modal_layer();
         // A repository with remotes loads their names in the background; the ref
         // menu plan is built at arrow render time, so wait for that load when the
@@ -287,7 +290,7 @@ impl PopupFixture {
         );
     }
 
-    fn open_in_modal_layer(&mut self) {
+    pub(super) fn open_in_modal_layer(&mut self) {
         let repository = self.fixture.context.repository.clone();
         self.fixture
             .workspace
@@ -317,7 +320,7 @@ impl PopupFixture {
 
     /// Opens a row's menu by expanding its section with the keyboard, then clicking
     /// the row's arrow, as a user who browses instead of searching would.
-    async fn open_menu_for_row(&mut self, section: &str, row: &str) {
+    pub(super) async fn open_menu_for_row(&mut self, section: &str, row: &str) {
         self.open_in_modal_layer();
         self.wait_for_row(section).await;
         self.select_row(section);
@@ -334,7 +337,7 @@ impl PopupFixture {
         self.click_row_arrow(self.index_of(row));
     }
 
-    async fn wait_for_row(&mut self, line: &str) {
+    pub(super) async fn wait_for_row(&mut self, line: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             self.fixture.cx.run_until_parked();
@@ -354,7 +357,7 @@ impl PopupFixture {
         }
     }
 
-    fn select_row(&mut self, line: &str) {
+    pub(super) fn select_row(&mut self, line: &str) {
         let index = self.index_of(line);
         let picker = self.picker();
         picker.update_in(&mut self.fixture.cx, |picker, window, cx| {
@@ -363,7 +366,7 @@ impl PopupFixture {
         self.fixture.cx.run_until_parked();
     }
 
-    fn click_row_arrow(&mut self, index: usize) {
+    pub(super) fn click_row_arrow(&mut self, index: usize) {
         let selector: &'static str =
             Box::leak(format!("branches-popup-ref-arrow-{index}").into_boxed_str());
         self.fixture.cx.update(|window, _| window.refresh());
@@ -401,7 +404,7 @@ impl PopupFixture {
 
     /// Presses Enter in the popup, as a user confirming the selected row would:
     /// it routes through the picker's `menu::Confirm` action, not the delegate directly.
-    fn press_enter(&mut self) {
+    pub(super) fn press_enter(&mut self) {
         self.popup
             .update_in(&mut self.fixture.cx, |popup, window, cx| {
                 popup.focus_handle(cx).focus(window, cx);
@@ -411,7 +414,7 @@ impl PopupFixture {
         self.fixture.cx.run_until_parked();
     }
 
-    fn click_menu_item(&mut self, label: &str) {
+    pub(super) fn click_menu_item(&mut self, label: &str) {
         let selector: &'static str = Box::leak(format!("MENU_ITEM-{label}").into_boxed_str());
         let item = self.fixture.cx.debug_bounds(&selector).unwrap_or_else(|| {
             panic!(
@@ -427,7 +430,7 @@ impl PopupFixture {
 
     /// Clicks a menu item with the given label, redrawing a bounded number of
     /// frames first, so a menu built while the popup was still loading can settle.
-    fn click_menu_item_settled(&mut self, label: &str) {
+    pub(super) fn click_menu_item_settled(&mut self, label: &str) {
         for _ in 0..20 {
             self.fixture
                 .cx
@@ -447,7 +450,7 @@ impl PopupFixture {
         self.click_menu_item_for_settled(selector);
     }
 
-    fn click_menu_item_for_settled(&mut self, selector: &'static str) {
+    pub(super) fn click_menu_item_for_settled(&mut self, selector: &'static str) {
         let item = self.fixture.cx.debug_bounds(&selector).unwrap_or_else(|| {
             panic!(
                 "{selector} is rendered; found {:?}",
@@ -462,7 +465,7 @@ impl PopupFixture {
 
     /// Waits until the popup's background load has delivered the remote names,
     /// which the ref menu needs to build entries such as Checkout and Update.
-    async fn wait_for_remote_names(&mut self) {
+    pub(super) async fn wait_for_remote_names(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             self.fixture.cx.run_until_parked();
@@ -494,7 +497,7 @@ impl PopupFixture {
 
     /// Waits until the repository snapshot carries the named branch, which the
     /// filesystem watcher delivers after a hand-made branch or fetch.
-    async fn wait_for_snapshot_branch(&mut self, name: &str) {
+    pub(super) async fn wait_for_snapshot_branch(&mut self, name: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             self.fixture.cx.run_until_parked();
@@ -525,14 +528,14 @@ impl PopupFixture {
         }
     }
 
-    async fn wait_for_notice(&mut self, text: &str) {
+    pub(super) async fn wait_for_notice(&mut self, text: &str) {
         let text = text.to_string();
         self.fixture
             .wait_for("the notice", |fixture| fixture.reported(&text))
             .await;
     }
 
-    async fn wait_for_smart_dialog(&mut self) -> Entity<SmartOperationDialog> {
+    pub(super) async fn wait_for_smart_dialog(&mut self) -> Entity<SmartOperationDialog> {
         let mut found = None;
         self.fixture
             .wait_for("the smart checkout dialog", |fixture| {
@@ -545,7 +548,7 @@ impl PopupFixture {
         found.expect("the dialog is open")
     }
 
-    fn has_smart_dialog(&self) -> bool {
+    pub(super) fn has_smart_dialog(&self) -> bool {
         self.fixture
             .workspace
             .read_with(&self.fixture.cx, |workspace, cx| {
@@ -554,7 +557,7 @@ impl PopupFixture {
     }
 
     /// Clicks a rendered button of the smart-operation dialog by its debug selector.
-    fn click_smart_button(&mut self, selector: &'static str) {
+    pub(super) fn click_smart_button(&mut self, selector: &'static str) {
         for _ in 0..20 {
             self.fixture
                 .cx
@@ -575,12 +578,12 @@ impl PopupFixture {
         );
     }
 
-    fn confirm_dialog(&mut self) {
+    pub(super) fn confirm_dialog(&mut self) {
         self.fixture.cx.dispatch_action(menu::Confirm);
         self.fixture.cx.run_until_parked();
     }
 
-    fn assert_popup_closed(&self) {
+    pub(super) fn assert_popup_closed(&self) {
         let closed = self
             .fixture
             .workspace
@@ -591,7 +594,7 @@ impl PopupFixture {
     }
 }
 
-async fn popup_with_base(cx: &mut TestAppContext) -> (PopupFixture, PathBuf) {
+pub(super) async fn popup_with_base(cx: &mut TestAppContext) -> (PopupFixture, PathBuf) {
     let directory = real_git_directory(cx, json!({}));
     let root = directory
         .path()
@@ -621,11 +624,13 @@ async fn popup_with_base(cx: &mut TestAppContext) -> (PopupFixture, PathBuf) {
     (PopupFixture { fixture, popup }, root)
 }
 
-struct RemotePopup {
-    other: PathBuf,
+pub(super) struct RemotePopup {
+    pub(super) other: PathBuf,
 }
 
-async fn popup_with_remote(cx: &mut TestAppContext) -> (PopupFixture, PathBuf, RemotePopup) {
+pub(super) async fn popup_with_remote(
+    cx: &mut TestAppContext,
+) -> (PopupFixture, PathBuf, RemotePopup) {
     let directory = real_git_directory(cx, json!({}));
     let base = directory
         .path()
@@ -661,14 +666,14 @@ async fn popup_with_remote(cx: &mut TestAppContext) -> (PopupFixture, PathBuf, R
     (PopupFixture { fixture, popup }, root, RemotePopup { other })
 }
 
-async fn publish_branch(remote: &RemotePopup, branch: &str, file: &str) {
+pub(super) async fn publish_branch(remote: &RemotePopup, branch: &str, file: &str) {
     git(&remote.other, &["switch", "-q", "-c", branch]).await;
     commit_file(&remote.other, file, file).await;
     git(&remote.other, &["push", "-q", "-u", "origin", branch]).await;
     git(&remote.other, &["switch", "-q", "main"]).await;
 }
 
-async fn upstream_of(directory: &Path, branch: &str) -> String {
+pub(super) async fn upstream_of(directory: &Path, branch: &str) -> String {
     let reference = format!("refs/heads/{branch}");
     git(
         directory,
@@ -677,15 +682,15 @@ async fn upstream_of(directory: &Path, branch: &str) -> String {
     .await
 }
 
-async fn tip(directory: &Path, revision: &str) -> String {
+pub(super) async fn tip(directory: &Path, revision: &str) -> String {
     git(directory, &["rev-parse", revision]).await
 }
 
-async fn current_branch(directory: &Path) -> String {
+pub(super) async fn current_branch(directory: &Path) -> String {
     git(directory, &["rev-parse", "--abbrev-ref", "HEAD"]).await
 }
 
-async fn stashes(directory: &Path) -> String {
+pub(super) async fn stashes(directory: &Path) -> String {
     git(directory, &["stash", "list"]).await
 }
 
@@ -818,7 +823,7 @@ async fn checkout_tag_or_revision_with_an_unknown_name_from_the_popup_keeps_head
     assert_eq!(tip(&root, "HEAD").await, head);
 }
 
-async fn colliding_setup(cx: &mut TestAppContext) -> (PopupFixture, PathBuf) {
+pub(super) async fn colliding_setup(cx: &mut TestAppContext) -> (PopupFixture, PathBuf) {
     let (mut fixture, root) = popup_with_base(cx).await;
     git(&root, &["switch", "-q", "-c", "topic"]).await;
     std::fs::write(root.join("file.txt"), FIRST_LINE_CHANGED).expect("topic file");
