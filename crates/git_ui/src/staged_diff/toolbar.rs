@@ -54,7 +54,9 @@ impl StagedDiffToolbar {
     fn unstage_all(&mut self, cx: &mut Context<Self>) {
         if let Some(staged_diff) = self.staged_diff(cx) {
             let diff = staged_diff.read(cx).diff.clone();
-            diff.update(cx, |diff, cx| diff.change_all_files_stage(false, cx));
+            diff.update(cx, |diff, cx| {
+                crate::diff_multibuffer::staging::change_all_files_stage(diff, false, cx)
+            });
         }
     }
 }

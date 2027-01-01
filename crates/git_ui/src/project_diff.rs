@@ -377,8 +377,8 @@ impl ProjectDiff {
             unstage: has_staged_hunks || whole_unstage,
             prev_next,
             selection,
-            stage_all: diff.can_stage_all(cx),
-            unstage_all: diff.can_unstage_all(cx),
+            stage_all: crate::diff_multibuffer::staging::can_stage_all(&diff, cx),
+            unstage_all: crate::diff_multibuffer::staging::can_unstage_all(&diff, cx),
         }
     }
 
@@ -734,7 +734,9 @@ impl ProjectDiffToolbar {
     pub(crate) fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
         if let Some(project_diff) = self.project_diff(cx) {
             let diff = project_diff.read(cx).diff.clone();
-            diff.update(cx, |diff, cx| diff.change_all_files_stage(stage, cx));
+            diff.update(cx, |diff, cx| {
+                crate::diff_multibuffer::staging::change_all_files_stage(diff, stage, cx)
+            });
         }
     }
 }

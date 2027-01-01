@@ -112,7 +112,7 @@ impl CommitModal {
         if self.working {
             return;
         }
-        let Some(receiver) = self.start_commit(window, cx) else {
+        let Some(receiver) = start_commit(self, window, cx) else {
             return;
         };
         self.working = true;
@@ -126,64 +126,10 @@ impl CommitModal {
             let result = receiver
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("commit completion was cancelled")));
-            this.update(cx, |this, cx| this.apply_commit_result(result, cx));
+            this.update(cx, |this, cx| apply_commit_result(this, result, cx));
         })
         .detach();
         cx.notify();
-    }
-
-    fn start_commit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<futures::channel::oneshot::Receiver<anyhow::Result<()>>> {
-        let staged_only = self.batch_commit;
-        let result = self.git_panel.update(cx, |panel, cx| {
-            if let Some(repository) = &self.commit_repository
-                && panel.active_repository.as_ref() != Some(repository)
-            {
-                return None;
-            }
-            let options = panel.commit_toggles.commit_options();
-            CommitLauncher.commit_changes_with_completion(panel, options, staged_only, window, cx)
-        });
-        let Some(receiver) = result else {
-            if self.batch_commit {
-                self.answer_completion(Err(anyhow::anyhow!("commit was not started")));
-                cx.emit(DismissEvent);
-            }
-            return None;
-        };
-        Some(receiver)
-    }
-
-    fn apply_commit_result(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
-        let error_message = result.as_ref().err().map(|error| {
-            crate::branch_operations::push_result::commit_failure_message(error)
-                .unwrap_or_else(|| format!("{error:#}"))
-        });
-        let error_output = result.as_ref().err().map(|error| format!("{error:#}"));
-        self.working = false;
-        match error_message {
-            None => {
-                self.answer_completion(Ok(()));
-                cx.emit(DismissEvent);
-            }
-            // The batch skips a commit whose resolution left nothing to commit, so
-            // it has to get this error instead of the dialog waiting for a retry. A
-            // closed dialog cannot be retried, so the batch reports the error.
-            Some(_) if self.batch_commit && (self.dismissed || is_empty_commit(&result)) => {
-                self.answer_completion(result);
-                cx.emit(DismissEvent);
-            }
-            Some(message) => {
-                self.commit_error = Some(message.into());
-                self.commit_error_output = error_output.map(SharedString::from);
-                self.message_field
-                    .update(cx, |field, cx| field.set_disabled(false, cx));
-                cx.notify();
-            }
-        }
     }
 
     /// Commits like [`Self::submit`] and pushes the branch once the commit succeeds, like
@@ -393,7 +339,7 @@ impl CommitModal {
             .contains_focused(window, cx);
         let panel_buffer = git_panel.read(cx).commit_message.buffer().clone();
         if self.field_editor.read(cx).buffer().read(cx).as_singleton() != Some(panel_buffer) {
-            self.rebuild_message_field(&git_panel, window, cx);
+            rebuild_message_field(self, &git_panel, window, cx);
             if was_focused || dialog_had_focus {
                 self.message_field.focus_handle(cx).focus(window, cx);
             }
@@ -408,41 +354,6 @@ impl CommitModal {
                 .update(cx, |field, cx| field.set_disabled(true, cx));
         }
         cx.notify();
-    }
-
-    fn rebuild_message_field(
-        &mut self,
-        git_panel: &Entity<GitPanel>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (old_text, selections) = self.field_editor.update(cx, |editor, cx| {
-            let snapshot = editor.display_snapshot(cx);
-            let selections = editor
-                .selections
-                .all::<MultiBufferOffset>(&snapshot)
-                .into_iter()
-                .map(|selection| selection.range())
-                .collect::<Vec<_>>();
-            (editor.text(cx), selections)
-        });
-        let suggested = CommitTextSuggester.suggest_commit_message(&git_panel.read(cx), cx);
-        let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
-        let (field_editor, message_field) =
-            Self::build_message_field(git_panel, placeholder, window, cx);
-        self._message_subscription = Self::subscribe_message_editor(&field_editor, cx);
-        self.field_editor = field_editor;
-        self.message_field = message_field;
-        self.field_editor.update(cx, |editor, cx| {
-            let text = editor.text(cx);
-            if text == old_text || !old_text.is_empty() && text.starts_with(&old_text) {
-                editor.change_selections(Default::default(), window, cx, |editor_selections| {
-                    editor_selections.select_ranges(selections)
-                });
-            } else {
-                editor.move_to_end(&Default::default(), window, cx);
-            }
-        });
     }
 
     /// An empty message is committed as the suggested one, so the dialog has to show it.
@@ -682,120 +593,24 @@ impl CommitModal {
                     })),
             )
             .when(has_repository && !batch_commit, |this| {
-                this.child(self.render_commit_and_push_button(
+                this.child(render_commit_and_push_button(
+                    self,
                     footer_state,
                     focus_handle.clone(),
                     cx,
                 ))
             })
             .when(has_repository, |this| {
-                this.child(self.render_commit_button(
-                    footer_state,
-                    focus_handle.clone(),
-                    commit_key.clone(),
+                this.child(render_commit_button_args(
+                    CommitButtonArgs {
+                        state: footer_state,
+                        focus_handle: focus_handle.clone(),
+                        commit_key: commit_key.clone(),
+                    },
+                    self,
                     cx,
                 ))
             })
-    }
-
-    fn render_commit_and_push_button(
-        &self,
-        state: CommitFooterState,
-        focus_handle: FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let CommitFooterState {
-            can_commit,
-            tooltip,
-            commit_label,
-            ..
-        } = state;
-        div()
-            .debug_selector(|| "commit-modal-commit-and-push-button".into())
-            .child(
-                Button::new(
-                    "commit-modal-commit-and-push",
-                    commit_and_push_label(commit_label),
-                )
-                .size(ButtonSize::Medium)
-                .style(ButtonStyle::Secondary)
-                .disabled(!can_commit || self.working)
-                .tooltip({
-                    let push_label = commit_and_push_label(commit_label);
-                    move |_window, cx| {
-                        if can_commit {
-                            Tooltip::with_meta_in(
-                                push_label,
-                                None,
-                                "git commit … && git push".to_string(),
-                                &focus_handle,
-                                cx,
-                            )
-                        } else {
-                            Tooltip::simple(tooltip, cx)
-                        }
-                    }
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.submit_and_push(window, cx);
-                })),
-            )
-    }
-
-    fn render_commit_button(
-        &self,
-        state: CommitFooterState,
-        focus_handle: FocusHandle,
-        commit_key: ui::KeyBinding,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let CommitFooterState {
-            can_commit,
-            tooltip,
-            commit_label,
-            commit_options,
-        } = state;
-        div()
-            .debug_selector(|| "commit-modal-commit-button".into())
-            .child(
-                Button::new(format!("commit-modal-commit-{commit_label}"), commit_label)
-                    .size(ButtonSize::Medium)
-                    .style(ButtonStyle::Primary)
-                    .key_binding(commit_key)
-                    .disabled(!can_commit || self.working)
-                    .loading(self.working)
-                    .tooltip({
-                        move |_window, cx| {
-                            if can_commit {
-                                Tooltip::with_meta_in(
-                                    tooltip,
-                                    Some(&git::Commit),
-                                    format!(
-                                        "git commit{}{}{}",
-                                        if commit_options.amend { " --amend" } else { "" },
-                                        if commit_options.signoff {
-                                            " --signoff"
-                                        } else {
-                                            ""
-                                        },
-                                        if commit_options.no_verify {
-                                            " --no-verify"
-                                        } else {
-                                            ""
-                                        }
-                                    ),
-                                    &focus_handle.clone(),
-                                    cx,
-                                )
-                            } else {
-                                Tooltip::simple(tooltip, cx)
-                            }
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.submit(window, cx);
-                    })),
-            )
     }
 
     pub(super) fn dismiss(
@@ -933,6 +748,209 @@ impl CommitModal {
 
 /// IntelliJ's new UI shows "Show Commit Options" as the plain gear (`AllIcons.General.GearPlain`).
 const COMMIT_OPTIONS_ICON: IconName = IconName::Settings;
+
+fn start_commit(
+    modal: &mut CommitModal,
+    window: &mut Window,
+    cx: &mut Context<CommitModal>,
+) -> Option<futures::channel::oneshot::Receiver<anyhow::Result<()>>> {
+    let staged_only = modal.batch_commit;
+    let result = modal.git_panel.update(cx, |panel, cx| {
+        if let Some(repository) = &modal.commit_repository
+            && panel.active_repository.as_ref() != Some(repository)
+        {
+            return None;
+        }
+        let options = panel.commit_toggles.commit_options();
+        CommitLauncher.commit_changes_with_completion(panel, options, staged_only, window, cx)
+    });
+    let Some(receiver) = result else {
+        if modal.batch_commit {
+            modal.answer_completion(Err(anyhow::anyhow!("commit was not started")));
+            cx.emit(DismissEvent);
+        }
+        return None;
+    };
+    Some(receiver)
+}
+
+fn apply_commit_result(
+    modal: &mut CommitModal,
+    result: anyhow::Result<()>,
+    cx: &mut Context<CommitModal>,
+) {
+    let error_message = result.as_ref().err().map(|error| {
+        crate::branch_operations::push_result::commit_failure_message(error)
+            .unwrap_or_else(|| format!("{error:#}"))
+    });
+    let error_output = result.as_ref().err().map(|error| format!("{error:#}"));
+    modal.working = false;
+    match error_message {
+        None => {
+            modal.answer_completion(Ok(()));
+            cx.emit(DismissEvent);
+        }
+        // The batch skips a commit whose resolution left nothing to commit, so
+        // it has to get this error instead of the dialog waiting for a retry. A
+        // closed dialog cannot be retried, so the batch reports the error.
+        Some(_) if modal.batch_commit && (modal.dismissed || is_empty_commit(&result)) => {
+            modal.answer_completion(result);
+            cx.emit(DismissEvent);
+        }
+        Some(message) => {
+            modal.commit_error = Some(message.into());
+            modal.commit_error_output = error_output.map(SharedString::from);
+            modal
+                .message_field
+                .update(cx, |field, cx| field.set_disabled(false, cx));
+            cx.notify();
+        }
+    }
+}
+
+fn rebuild_message_field(
+    modal: &mut CommitModal,
+    git_panel: &Entity<GitPanel>,
+    window: &mut Window,
+    cx: &mut Context<CommitModal>,
+) {
+    let (old_text, selections) = modal.field_editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let selections = editor
+            .selections
+            .all::<MultiBufferOffset>(&snapshot)
+            .into_iter()
+            .map(|selection| selection.range())
+            .collect::<Vec<_>>();
+        (editor.text(cx), selections)
+    });
+    let suggested = CommitTextSuggester.suggest_commit_message(&git_panel.read(cx), cx);
+    let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
+    let (field_editor, message_field) =
+        CommitModal::build_message_field(git_panel, placeholder, window, cx);
+    modal._message_subscription = CommitModal::subscribe_message_editor(&field_editor, cx);
+    modal.field_editor = field_editor;
+    modal.message_field = message_field;
+    modal.field_editor.update(cx, |editor, cx| {
+        let text = editor.text(cx);
+        if text == old_text || !old_text.is_empty() && text.starts_with(&old_text) {
+            editor.change_selections(Default::default(), window, cx, |editor_selections| {
+                editor_selections.select_ranges(selections)
+            });
+        } else {
+            editor.move_to_end(&Default::default(), window, cx);
+        }
+    });
+}
+
+fn render_commit_and_push_button(
+    modal: &CommitModal,
+    state: CommitFooterState,
+    focus_handle: FocusHandle,
+    cx: &mut Context<CommitModal>,
+) -> impl IntoElement {
+    let CommitFooterState {
+        can_commit,
+        tooltip,
+        commit_label,
+        ..
+    } = state;
+    div()
+        .debug_selector(|| "commit-modal-commit-and-push-button".into())
+        .child(
+            Button::new(
+                "commit-modal-commit-and-push",
+                commit_and_push_label(commit_label),
+            )
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Secondary)
+            .disabled(!can_commit || modal.working)
+            .tooltip({
+                let push_label = commit_and_push_label(commit_label);
+                move |_window, cx| {
+                    if can_commit {
+                        Tooltip::with_meta_in(
+                            push_label,
+                            None,
+                            "git commit … && git push".to_string(),
+                            &focus_handle,
+                            cx,
+                        )
+                    } else {
+                        Tooltip::simple(tooltip, cx)
+                    }
+                }
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.submit_and_push(window, cx);
+            })),
+        )
+}
+
+struct CommitButtonArgs {
+    state: CommitFooterState,
+    focus_handle: FocusHandle,
+    commit_key: ui::KeyBinding,
+}
+
+fn render_commit_button_args(
+    args: CommitButtonArgs,
+    modal: &CommitModal,
+    cx: &mut Context<CommitModal>,
+) -> impl IntoElement {
+    let CommitButtonArgs {
+        state,
+        focus_handle,
+        commit_key,
+    } = args;
+    let CommitFooterState {
+        can_commit,
+        tooltip,
+        commit_label,
+        commit_options,
+    } = state;
+    div()
+        .debug_selector(|| "commit-modal-commit-button".into())
+        .child(
+            Button::new(format!("commit-modal-commit-{commit_label}"), commit_label)
+                .size(ButtonSize::Medium)
+                .style(ButtonStyle::Primary)
+                .key_binding(commit_key)
+                .disabled(!can_commit || modal.working)
+                .loading(modal.working)
+                .tooltip({
+                    move |_window, cx| {
+                        if can_commit {
+                            Tooltip::with_meta_in(
+                                tooltip,
+                                Some(&git::Commit),
+                                format!(
+                                    "git commit{}{}{}",
+                                    if commit_options.amend { " --amend" } else { "" },
+                                    if commit_options.signoff {
+                                        " --signoff"
+                                    } else {
+                                        ""
+                                    },
+                                    if commit_options.no_verify {
+                                        " --no-verify"
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                                &focus_handle.clone(),
+                                cx,
+                            )
+                        } else {
+                            Tooltip::simple(tooltip, cx)
+                        }
+                    }
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.submit(window, cx);
+                })),
+        )
+}
 
 fn repository_name(path: &std::path::Path) -> Option<SharedString> {
     path.file_name()
