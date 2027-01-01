@@ -195,6 +195,37 @@ class LocalCiTestsTest(unittest.TestCase):
         self.assertIn("-слово 🔥\n", changed)
         self.assertIn("+broken\n", changed)
 
+        # One session changed a hanging test 35 times, and waited 30 seconds for each.
+        environment.update(FAKE_RESULT="     TIMEOUT [  30.004s] (1/1) markdown tests::new_one", AGENT_TASK_SINCE="HEAD")
+
+        def answer(text, test="new_one"):
+            code.write_text(text)
+            return subprocess.run(
+                ["script/local-ci-tests", "-p", "markdown", "--", test],
+                cwd=repository, env=environment, capture_output=True, text=True,
+            ).stdout
+
+        told = []
+        for attempt in range(5):
+            told.append(answer(f"попытка {attempt} 🔥"))
+            settings = (root / "work/runs/agent-test.toml").read_text()
+            self.assertEqual('filter = "test(=tests::new_one)"' in settings, attempt > 0, "it has hung before")
+        self.assertEqual(["tests::new_one: red 4 times in a row" in text for text in told], [False, False, False, True, False])
+        self.assertIn("tests::new_one: red 5 times in a row", told[4])
+        self.assertIn("stopped after 10 seconds", told[1])
+        self.assertIn("red 5 times in a row", answer("попытка 4 🔥"), "the same result doesn't count twice")
+        environment.update(FAKE_RESULT="        PASS [   0.005s] (1/1) markdown tests::new_one", FAKE_EXIT="0")
+        answer("right")
+        environment.update(FAKE_RESULT="        FAIL [   0.005s] (1/1) markdown tests::new_one", FAKE_EXIT="101")
+        self.assertNotIn("in a row", answer("wrong again"), "it was green in between")
+        # A test of main may need its time on a busy machine.
+        code.write_text("fn old_one() {}")
+        git("commit", "--quiet", "--all", "--message", "A test of main")
+        environment["FAKE_RESULT"] = "     TIMEOUT [  30.004s] (1/1) markdown tests::old_one"
+        for text in ("fn old_one() {1}", "fn old_one() {2}"):
+            answer(text, "old_one")
+        self.assertNotIn("old_one", (root / "work/runs/agent-test.toml").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
