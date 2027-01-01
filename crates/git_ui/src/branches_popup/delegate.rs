@@ -297,6 +297,18 @@ fn is_fetch_running(git_store: Option<&Entity<GitStore>>, cx: &App) -> bool {
     })
 }
 
+pub(super) fn mark_fetch_running(git_store: &Entity<GitStore>, cx: &mut App) {
+    cx.default_global::<RunningFetches>()
+        .0
+        .insert(git_store.entity_id());
+}
+
+pub(super) fn clear_fetch_running(git_store_id: EntityId, cx: &mut App) {
+    cx.default_global::<RunningFetches>()
+        .0
+        .remove(&git_store_id);
+}
+
 pub fn search_placeholder(show_actions: bool) -> &'static str {
     if show_actions {
         SEARCH_PLACEHOLDER_WITH_ACTIONS
@@ -429,18 +441,6 @@ impl BranchesDelegate {
 
     pub(super) fn fetching(&self, cx: &App) -> bool {
         is_fetch_running(self.git_store(cx).as_ref(), cx)
-    }
-
-    /// Marks this popup's git store as fetching, the same state `start_fetch`
-    /// sets, so a test can hold the running-fetch state deterministically
-    /// instead of racing a real fetch.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn mark_fetch_running_for_tests(&self, cx: &mut App) {
-        if let Some(git_store) = self.git_store(cx) {
-            cx.default_global::<RunningFetches>()
-                .0
-                .insert(git_store.entity_id());
-        }
     }
 
     /// IntelliJ's search field turns its text red when nothing matches the query.
@@ -1152,7 +1152,7 @@ impl BranchesDelegate {
         repositories.sort_by(|left, right| left.0.cmp(&right.0));
         let several = repositories.len() > 1;
         let git_store_id = git_store.entity_id();
-        cx.default_global::<RunningFetches>().0.insert(git_store_id);
+        mark_fetch_running(&git_store, cx);
         cx.notify();
 
         let receivers: Vec<_> = repositories
@@ -1168,9 +1168,7 @@ impl BranchesDelegate {
         cx.spawn(async move |_, cx| {
             let (failures, cancelled) = super::fetch_notice::fetch_failures(receivers).await;
             cx.update(|cx| {
-                cx.default_global::<RunningFetches>()
-                    .0
-                    .remove(&git_store_id);
+                clear_fetch_running(git_store_id, cx);
                 if cancelled && failures.is_empty() {
                     return;
                 }

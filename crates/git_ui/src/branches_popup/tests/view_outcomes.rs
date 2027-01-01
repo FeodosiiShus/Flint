@@ -101,7 +101,7 @@ fn press_enter_on_entry(fixture: &mut PopupFixture, label: &str) {
     });
     let menu = deployed_menu(fixture);
     menu.update_in(&mut fixture.fixture.cx, |menu, window, cx| {
-        menu.select_item_matching_for_test(label, cx);
+        ui::select_item_matching(menu, label, cx);
         let handle = menu.focus_handle(cx);
         window.focus(&handle, cx);
     });
@@ -962,13 +962,17 @@ async fn a_running_fetch_disables_update_but_not_checkout_and_update(cx: &mut Te
     let topic_before = tip(&root, "topic").await;
 
     fixture.wait_for_remote_names().await;
-    fixture
-        .picker()
-        .update_in(&mut fixture.fixture.cx, |picker, _window, cx| {
-            // A local fetch can finish before the menu is even opened; set the
-            // same running-fetch state `start_fetch` sets, deterministically.
-            picker.delegate.mark_fetch_running_for_tests(cx);
-        });
+    // A local fetch can finish before the menu is even opened; set the same
+    // running-fetch state `start_fetch` sets, deterministically.
+    let git_store = fixture
+        .fixture
+        .context
+        .repository
+        .read_with(&fixture.fixture.cx, |repository, _| repository.git_store())
+        .expect("the repository has a git store");
+    fixture.fixture.cx.update(|_, cx| {
+        crate::branches_popup::delegate::mark_fetch_running(&git_store, cx);
+    });
     fixture
         .picker()
         .read_with(&fixture.fixture.cx, |picker, cx| {
