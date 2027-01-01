@@ -142,6 +142,7 @@ case "$stage" in
       mkdir -p "$AGENT_TASK_WORK/ci/$number"
       said="$(cut -d " " -f "$number" <<< "$FAKE_CI")"
       if [ "$said" = failure ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Tests.log"; fi
+      if [ "$said" = lint ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Clippy for macOS.log"; said=failure; fi
       if [ "$said" != late ]; then echo "$said" > "$AGENT_TASK_WORK/ci/$number/result"; fi
     fi
     # A reviewer that tries something out.
@@ -391,7 +392,17 @@ class AgentTaskTest(unittest.TestCase):
                 "broken",
                 "FAIL",
             ),
-            ("a linter finds something", {"FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
+            # A fix after which only linters complain isn't counted, but not without end.
+            ("only linters find something", {"FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 4, "fixed", "FAIL"),
+            (
+                "a linter and a reviewer find something",
+                {"review": "FAIL", "FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"},
+                f"write {WHOLE} fix review",
+                "fixed",
+                "FAIL",
+            ),
+            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
+            ("CI has a red test left", {"FAKE_CI": "failure failure success", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
             ("nothing may be fixed", {"review": "FAIL", "MOST_FIXES": "0"}, f"write {WHOLE}", "broken", "FAIL"),
         ]
         for name, arguments, expected, code, verdict in cases:
