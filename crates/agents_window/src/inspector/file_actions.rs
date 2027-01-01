@@ -7,7 +7,13 @@ use util::{paths::PathStyle, rel_path::RelPath};
 
 use super::file_tree::TreeRow;
 
+mod helpers;
 mod menus;
+pub(super) use helpers::same_path_ignoring_case;
+use helpers::{
+    disjoint_paths, duplicate_one, name_edit_selection_end, refuse_unsaved_changes, removal_detail,
+    rename_case_only, resolve_edit_name, show_error,
+};
 pub(crate) use menus::{
     PathMenuAction, PathMenuActions, extend_path_menu, path_menu, reveal_in_file_manager,
 };
@@ -24,6 +30,11 @@ pub(super) struct NameEdit {
     pub(super) directory: PathBuf,
     pub(super) replaces: Option<PathBuf>,
     pub(super) is_directory: bool,
+}
+
+pub(super) struct NameEditRequest {
+    pub(super) edit: NameEdit,
+    pub(super) selection: Option<Range<usize>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +165,18 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_name_edit(directory, None, false, None, window, cx);
+        self.begin_name_edit(
+            NameEditRequest {
+                edit: NameEdit {
+                    directory,
+                    replaces: None,
+                    is_directory: false,
+                },
+                selection: None,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn new_folder_at(
@@ -163,7 +185,18 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_name_edit(directory, None, true, None, window, cx);
+        self.begin_name_edit(
+            NameEditRequest {
+                edit: NameEdit {
+                    directory,
+                    replaces: None,
+                    is_directory: true,
+                },
+                selection: None,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn rename_paths(
@@ -184,7 +217,18 @@ impl Inspector {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.directory.clone());
-        self.begin_name_edit(directory, Some(path), is_directory, None, window, cx);
+        self.begin_name_edit(
+            NameEditRequest {
+                edit: NameEdit {
+                    directory,
+                    replaces: Some(path),
+                    is_directory,
+                },
+                selection: None,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn trash_paths(
@@ -368,45 +412,36 @@ impl Inspector {
 
     fn begin_name_edit(
         &mut self,
-        directory: PathBuf,
-        replaces: Option<PathBuf>,
-        is_directory: bool,
-        selection: Option<Range<usize>>,
+        request: NameEditRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let NameEditRequest { edit, selection } = request;
+        let NameEdit {
+            directory,
+            replaces,
+            is_directory,
+        } = edit;
         let name = replaces
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let selection_end = if replaces.is_none() {
-            0
-        } else if is_directory {
-            name.len()
-        } else {
-            Path::new(&name)
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().len())
-                .unwrap_or(name.len())
-        };
+        let selection_end = name_edit_selection_end(replaces.is_none(), is_directory, &name);
         let selection = selection.unwrap_or(0..selection_end);
-        let searching = !self.file_tree.filter_query.trim().is_empty()
-            || !self.file_tree.filter_editor.read(cx).text(cx).is_empty();
+        let searching = self.file_tree.filter.has_query()
+            || !self.file_tree.filter.editor().read(cx).text(cx).is_empty();
         if searching {
-            self.file_tree.filter_editor.update(cx, |editor, cx| {
+            self.file_tree.filter.editor().update(cx, |editor, cx| {
                 editor.set_text("", window, cx);
             });
             self.set_filter(String::new(), cx);
         }
-        let mut ancestor = directory.parent();
-        while let Some(folder) = ancestor {
-            if folder == self.directory || !folder.starts_with(&self.directory) {
-                break;
-            }
-            self.file_tree.expanded.insert(folder.to_path_buf());
-            self.load_directory(folder.to_path_buf(), cx);
-            ancestor = folder.parent();
+        for ancestor in
+            super::file_tree::folder_listings::ancestors_to_expand(&self.directory, &directory)
+        {
+            self.file_tree.listings.expand(&ancestor);
+            self.load_directory(ancestor, cx);
         }
         if replaces.is_none() {
             self.reload_directory(&directory, cx);
@@ -425,14 +460,17 @@ impl Inspector {
             is_directory,
         });
         self.file_actions.validation = ValidationState::None;
-        self.file_tree.tree_rows = None;
+        self.file_tree.display.invalidate_rows();
         let shows_name_edit = self
             .tree_rows()
             .iter()
             .any(|row| matches!(row, TreeRow::NameEdit { .. }));
-        if self.file_tree.changed_only && !shows_name_edit {
-            self.file_tree.changed_only = false;
-            self.file_tree.tree_rows = None;
+        if self
+            .file_tree
+            .settings
+            .clear_changed_only_unless(shows_name_edit)
+        {
+            self.file_tree.display.invalidate_rows();
         }
         let rows = self.tree_rows();
         if let Some(index) = rows
@@ -440,7 +478,7 @@ impl Inspector {
             .position(|row| matches!(row, TreeRow::NameEdit { .. }))
         {
             self.file_tree
-                .tree_scroll
+                .display
                 .scroll_to_item(index, ScrollStrategy::Nearest);
         }
         window.focus(&self.file_actions.name_editor.focus_handle(cx), cx);
@@ -643,7 +681,7 @@ impl Inspector {
     fn finish_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_actions.name_edit = None;
         self.file_actions.validation = ValidationState::None;
-        self.file_tree.tree_rows = None;
+        self.file_tree.display.invalidate_rows();
         let name_focused = self
             .file_actions
             .name_editor
@@ -681,42 +719,7 @@ impl Inspector {
                 Some(to.join(suffix))
             }
         };
-        let old_expanded = self
-            .file_tree
-            .expanded
-            .iter()
-            .filter(|path| moved(path.as_path()).is_some())
-            .cloned()
-            .collect::<Vec<_>>();
-        let new_expanded = old_expanded
-            .iter()
-            .filter_map(|path| moved(path.as_path()))
-            .collect::<Vec<_>>();
-        for path in old_expanded {
-            self.file_tree.expanded.remove(&path);
-        }
-        self.file_tree.expanded.extend(new_expanded);
-        let old_listings = self
-            .file_tree
-            .listings
-            .keys()
-            .filter(|path| moved(path.as_path()).is_some())
-            .cloned()
-            .collect::<Vec<_>>();
-        for old in old_listings {
-            if let Some(mut listing) = self.file_tree.listings.remove(&old)
-                && let Some(new) = moved(&old)
-            {
-                if let Listing::Loaded(entries) = &mut listing {
-                    for entry in entries {
-                        if let Some(path) = moved(&entry.path) {
-                            entry.path = path;
-                        }
-                    }
-                }
-                self.file_tree.listings.insert(new, listing);
-            }
-        }
+        self.file_tree.listings.rename_paths(&moved);
     }
 
     fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -737,15 +740,7 @@ impl Inspector {
     }
 
     fn is_directory_in_listings(&self, path: &Path) -> bool {
-        self.file_tree
-            .listings
-            .values()
-            .any(|listing| match listing {
-                Listing::Loaded(entries) => entries
-                    .iter()
-                    .any(|entry| entry.path == path && entry.is_dir),
-                Listing::Loading | Listing::Failed(_) => false,
-            })
+        self.file_tree.listings.contains_directory_entry(path)
     }
 
     fn rename_tabs(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
@@ -803,188 +798,4 @@ impl Inspector {
             self.close_file(&tab_path, window, cx);
         }
     }
-}
-
-fn resolve_edit_name(filename: &str) -> Option<(PathBuf, bool)> {
-    if filename.trim().is_empty() {
-        return None;
-    }
-    let ends_with_separator = match PathStyle::local() {
-        PathStyle::Unix => filename.ends_with('/'),
-        PathStyle::Windows => filename.ends_with('/') || filename.ends_with('\\'),
-    };
-    if PathStyle::local().entry_name_error(filename).is_some() {
-        return None;
-    }
-    let relative = RelPath::new(Path::new(filename), PathStyle::local()).ok()?;
-    if relative.is_empty() {
-        return None;
-    }
-    Some((PathBuf::from(relative.as_std_path()), ends_with_separator))
-}
-
-pub(super) fn same_path_ignoring_case(first: &Path, second: &Path) -> bool {
-    let mut first_components = first.components();
-    let mut second_components = second.components();
-    loop {
-        match (first_components.next(), second_components.next()) {
-            (None, None) => return true,
-            (Some(first), Some(second)) => {
-                let first = first.as_os_str().to_string_lossy();
-                let second = second.as_os_str().to_string_lossy();
-                if first.to_lowercase() != second.to_lowercase() {
-                    return false;
-                }
-            }
-            (Some(_), None) | (None, Some(_)) => return false,
-        }
-    }
-}
-
-fn disjoint_paths(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    paths.sort();
-    paths.dedup();
-    let mut kept = Vec::new();
-    for path in paths {
-        if kept.iter().any(|kept: &PathBuf| path.starts_with(kept)) {
-            continue;
-        }
-        kept.push(path);
-    }
-    kept
-}
-
-fn removal_detail(names: &[String], cx: &App) -> Option<String> {
-    if names.len() <= 1 {
-        return None;
-    }
-    const CUTOFF_POINT: usize = 10;
-    let mut listed = names.iter().take(CUTOFF_POINT).cloned().collect::<Vec<_>>();
-    let omitted = names.len().saturating_sub(CUTOFF_POINT);
-    if omitted == 1 {
-        listed.push(".. 1 file not shown".to_string());
-    } else if omitted > 1 {
-        listed.push(format!(".. {omitted} files not shown"));
-    }
-    Some(workspace::prompt_detail::code_block(
-        "text",
-        &listed.join("\n"),
-        None,
-        cx,
-    ))
-}
-
-async fn rename_case_only(fs: &dyn Fs, from: &Path, to: &Path) -> Result<()> {
-    let parent = from.parent().context("the file has no folder")?;
-    let name = from.file_name().context("the file has no name")?;
-    let mut index = 0usize;
-    let temporary = loop {
-        let candidate = parent.join(format!(".{}.flint-rename-{index}", name.to_string_lossy()));
-        if !fs.path_exists(&candidate) {
-            break candidate;
-        }
-        index += 1;
-    };
-    fs.rename(from, &temporary, RenameOptions::default())
-        .await?;
-    match fs.rename(&temporary, to, RenameOptions::default()).await {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            fs.rename(&temporary, from, RenameOptions::default())
-                .await
-                .log_err();
-            Err(error)
-        }
-    }
-}
-
-async fn duplicate_one(fs: &dyn Fs, source: &Path) -> Result<PathBuf> {
-    let metadata = fs
-        .metadata(source)
-        .await?
-        .context("the file no longer exists")?;
-    let target = duplicate_target(fs, source, metadata.is_dir)?;
-    if let Err(error) = copy_recursive(
-        fs,
-        source,
-        &target,
-        CopyOptions {
-            overwrite: false,
-            ignore_if_exists: false,
-        },
-    )
-    .await
-    {
-        if metadata.is_dir
-            && let Err(cleanup_error) = fs
-                .remove_dir(
-                    &target,
-                    RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
-                    },
-                )
-                .await
-        {
-            return Err(error.context(format!(
-                "the partial copy at {} could not be removed: {cleanup_error:#}",
-                target.display()
-            )));
-        }
-        return Err(error);
-    }
-    Ok(target)
-}
-
-fn duplicate_target(fs: &dyn Fs, source: &Path, is_directory: bool) -> Result<PathBuf> {
-    let parent = source.parent().context("the file has no folder")?;
-    let file_name = source.file_name().context("the file has no name")?;
-    let file_name = file_name.to_string_lossy().into_owned();
-    let (stem, extension) = if is_directory {
-        (file_name, None)
-    } else {
-        let path = Path::new(&file_name);
-        let stem = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| file_name.clone());
-        let extension = path
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned());
-        (stem, extension)
-    };
-    let mut index = 0usize;
-    loop {
-        let suffix = if index == 0 {
-            " copy".to_string()
-        } else {
-            format!(" copy {index}")
-        };
-        let name = match &extension {
-            Some(extension) => format!("{stem}{suffix}.{extension}"),
-            None => format!("{stem}{suffix}"),
-        };
-        let candidate = parent.join(name);
-        if !fs.path_exists(&candidate) {
-            return Ok(candidate);
-        }
-        index += 1;
-    }
-}
-
-fn refuse_unsaved_changes(path: &Path, action: &str, window: &mut Window, cx: &mut App) {
-    let name = file_name(path);
-    let message = format!("“{name}” has unsaved changes in the editor");
-    let detail = format!("Save or discard the changes before {action}.");
-    show_error(window, cx, &message, Some(detail));
-}
-
-fn show_error(window: &mut Window, cx: &mut App, message: &str, detail: Option<String>) {
-    drop(window.prompt(
-        PromptLevel::Warning,
-        message,
-        detail.as_deref(),
-        &["OK"],
-        cx,
-    ));
 }

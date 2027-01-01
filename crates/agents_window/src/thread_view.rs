@@ -642,10 +642,12 @@ impl ThreadView {
         let composer_area = self.composer_area.downgrade();
         let inspector = cx.new(|cx| {
             let mut inspector = Inspector::new(
-                directory,
-                thread,
-                app_state.fs.clone(),
-                Some(app_state.languages.clone()),
+                crate::inspector::InspectorRegistration {
+                    directory,
+                    thread,
+                    fs: app_state.fs.clone(),
+                    language_registry: Some(app_state.languages.clone()),
+                },
                 window,
                 cx,
             );

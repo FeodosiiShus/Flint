@@ -9,7 +9,7 @@ use ui::{ContextMenu, ContextMenuEntry};
 use util::ResultExt as _;
 
 use super::Inspector;
-use super::changes_view::{ChangesView, extend_inspector_path_menu};
+use super::changes_view::{ChangesView, InspectorPathMenu, extend_inspector_path_menu};
 use crate::thread_view::{attachments::Attachment, relative_path};
 
 actions!(
@@ -20,15 +20,24 @@ actions!(
     ]
 );
 
+pub(super) struct DiffMenuArgs {
+    pub(super) view: WeakEntity<ChangesView>,
+    pub(super) inspector: WeakEntity<Inspector>,
+    pub(super) is_new_version: bool,
+}
+
 pub(super) fn custom_context_menu(
     editor: &mut Editor,
     point: editor::DisplayPoint,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    _is_new_version: bool,
+    args: DiffMenuArgs,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
+    let DiffMenuArgs {
+        view,
+        inspector,
+        is_new_version: _is_new_version,
+    } = args;
     let snapshot = editor.display_snapshot(cx);
     let point = snapshot.display_point_to_point(point, Bias::Right);
     let (buffer, _) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
@@ -73,7 +82,16 @@ pub(super) fn custom_context_menu(
             editor_entity,
             view.clone(),
         );
-        extend_inspector_path_menu(menu.separator(), &path, &inspector, true, Some(line), cx)
+        extend_inspector_path_menu(
+            menu.separator(),
+            InspectorPathMenu {
+                path: path.clone(),
+                inspector: inspector.clone(),
+                include_copy_path: true,
+                row: Some(line),
+            },
+            cx,
+        )
     }))
 }
 

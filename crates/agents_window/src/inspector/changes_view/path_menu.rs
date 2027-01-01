@@ -1,24 +1,35 @@
 use super::*;
 
+pub(in crate::inspector) struct InspectorPathMenu {
+    pub(in crate::inspector) path: PathBuf,
+    pub(in crate::inspector) inspector: WeakEntity<Inspector>,
+    pub(in crate::inspector) include_copy_path: bool,
+    pub(in crate::inspector) row: Option<u32>,
+}
+
 pub(in crate::inspector) fn extend_inspector_path_menu(
     menu: ContextMenu,
-    path: &Path,
-    inspector: &WeakEntity<Inspector>,
-    include_copy_path: bool,
-    row: Option<u32>,
+    request: InspectorPathMenu,
     cx: &mut App,
 ) -> ContextMenu {
+    let InspectorPathMenu {
+        path,
+        inspector,
+        include_copy_path,
+        row,
+    } = request;
+    let path = path.as_path();
     let Some(inspector_entity) = inspector.upgrade() else {
         return menu;
     };
     let (deleted, directory, fs) = inspector_entity.read_with(cx, |inspector, _| {
         (
-            inspector.file_tree.deleted_files.contains(path),
+            inspector.file_tree.deleted.contains(path),
             inspector.directory.clone(),
             inspector.fs.clone(),
         )
     });
-    let actions = path_menu_actions(inspector.clone(), fs, row);
+    let actions = path_menu_actions(inspector, fs, row);
     extend_path_menu(
         menu,
         path,
