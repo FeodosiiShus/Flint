@@ -67,7 +67,7 @@ loq (`loq.toml`) allows at most 1000 lines in a file (1500 with tests); Clippy a
 - Never add a rule for a file to `loq.toml` or raise a number there.
 - Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. If a check fails, change the code: not the attribute, the check or its settings, and don't delete blank lines or comments to fit.
 - Older code has an `expect` for what it breaks. Put new code into a function or file of its own instead of making such a function longer. When the linter says that an `expect` is unfulfilled or not needed, remove it.
-- A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one, and set `lints.workspace = true`.
+- A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one.
 
 # Rust and GPUI traps
 
@@ -100,6 +100,4 @@ A change is proven when "Checks result" is green for the final commit. Reading t
 
 # Changing these instructions
 
-- `AGENTS.md` is the source for every agent. `CLAUDE.md` next to it only imports it, so don't write there.
-- Instructions for one part of the code go into an `AGENTS.md` in that folder, with a `CLAUDE.md` beside it that contains `@AGENTS.md`. Steps for one kind of task go into a skill: the folder is in `.agents/skills`, and `.claude/skills` has a link to it.
 - Don't edit the instructions as part of a feature or fix. If you hit a trap that isn't obvious, came up more than once and can be stated as a concrete instruction, propose it under "Suggested AGENTS.md additions" in the PR description.

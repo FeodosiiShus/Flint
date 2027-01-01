@@ -56,12 +56,14 @@ mod implementation;
 
 use implementation::{FailKind, Importance, Output, TestMdata, Timings, consts};
 
+use smol::process::Command;
+
 use std::{
     fs::OpenOptions,
     io::{Read, Write},
     num::NonZero,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -100,32 +102,25 @@ enum OutputKind<'a> {
 
 impl OutputKind<'_> {
     /// Logs the output of a run as per the `OutputKind`.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn log(&self, output: &Output, t_bin: &str) {
+    fn log(&self, output: &Output, t_bin: &str) -> anyhow::Result<()> {
         match self {
             OutputKind::Markdown => println!("{output}"),
             OutputKind::Json(ident) => {
-                // We're going to be in tooling/perf/$whatever.
-                let wspace_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                let wspace_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?)
                     .join("..")
                     .join("..");
                 let runs_dir = PathBuf::from(&wspace_dir).join(consts::RUNS_DIR);
-                std::fs::create_dir_all(&runs_dir).unwrap();
-                assert!(
-                    !ident.to_string_lossy().is_empty(),
-                    "FATAL: Empty filename specified!"
-                );
-                // Get the test binary's crate's name; a path like
-                // target/release-fast/deps/gpui-061ff76c9b7af5d7
-                // would be reduced to just "gpui".
+                std::fs::create_dir_all(&runs_dir)?;
+                if ident.to_string_lossy().is_empty() {
+                    anyhow::bail!("FATAL: Empty filename specified!");
+                }
                 let test_bin_stripped = Path::new(t_bin)
                     .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .rsplit_once('-')
-                    .unwrap()
-                    .0;
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.rsplit_once('-').map(|(prefix, _)| prefix))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("FATAL: Could not parse test binary name {t_bin}")
+                    })?;
                 let mut file_path = runs_dir.join(ident);
                 file_path
                     .as_mut_os_string()
@@ -134,16 +129,14 @@ impl OutputKind<'_> {
                     .write(true)
                     .create(true)
                     .truncate(true)
-                    .open(&file_path)
-                    .unwrap();
-                out_file
-                    .write_all(&serde_json::to_vec(&output).unwrap())
-                    .unwrap();
+                    .open(&file_path)?;
+                out_file.write_all(&serde_json::to_vec(&output)?)?;
                 if !QUIET.load(Ordering::Relaxed) {
                     eprintln!("JSON output written to {}", file_path.display());
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -152,10 +145,10 @@ impl OutputKind<'_> {
 fn parse_mdata(t_bin: &str, mdata_fn: &str) -> Result<TestMdata, FailKind> {
     let mut cmd = Command::new(t_bin);
     cmd.args([mdata_fn, "--exact", "--nocapture"]);
-    let out = cmd
-        .output()
-        .expect("FATAL: Could not run test binary {t_bin}");
-    assert!(out.status.success());
+    let out = smol::block_on(cmd.output()).map_err(|_| FailKind::BadMetadata)?;
+    if !out.status.success() {
+        return Err(FailKind::BadMetadata);
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut version = None;
     let mut iterations = None;
@@ -208,7 +201,7 @@ fn parse_mdata(t_bin: &str, mdata_fn: &str) -> Result<TestMdata, FailKind> {
                     .parse::<u8>()
                     .map_err(|_| FailKind::BadMetadata)?;
             }
-            _ => unreachable!(),
+            _ => return Err(FailKind::BadMetadata),
         }
     }
 
@@ -226,70 +219,70 @@ fn parse_mdata(t_bin: &str, mdata_fn: &str) -> Result<TestMdata, FailKind> {
 }
 
 /// Compares the perf results of two profiles as per the arguments passed in.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn compare_profiles(args: &[String]) {
+fn compare_runs_dir() -> anyhow::Result<PathBuf> {
+    let wspace_dir = std::env::var("CARGO_MANIFEST_DIR")?;
+    Ok(PathBuf::from(wspace_dir)
+        .join("..")
+        .join("..")
+        .join(consts::RUNS_DIR))
+}
+
+fn compare_profiles(args: &[String], runs_dir: &Path) -> anyhow::Result<()> {
     let mut save_to = None;
     let mut ident_idx = 0;
-    args.first().inspect(|a| {
-        if a.starts_with("--save") {
-            save_to = Some(
-                a.strip_prefix("--save=")
-                    .expect("FATAL: save param formatted incorrectly"),
-            );
-            ident_idx = 1;
-        }
-    });
+    if let Some(a) = args.first()
+        && a.starts_with("--save")
+    {
+        save_to = Some(
+            a.strip_prefix("--save=")
+                .ok_or_else(|| anyhow::anyhow!("FATAL: save param formatted incorrectly"))?,
+        );
+        ident_idx = 1;
+    }
     let ident_new = args
         .get(ident_idx)
-        .expect("FATAL: missing identifier for new run");
+        .ok_or_else(|| anyhow::anyhow!("FATAL: missing identifier for new run"))?;
     let ident_old = args
         .get(ident_idx + 1)
-        .expect("FATAL: missing identifier for old run");
-    let wspace_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let runs_dir = PathBuf::from(&wspace_dir)
-        .join("..")
-        .join("..")
-        .join(consts::RUNS_DIR);
-
-    // Use the blank outputs initially, so we can merge into these with prefixes.
+        .ok_or_else(|| anyhow::anyhow!("FATAL: missing identifier for old run"))?;
     let mut outputs_new = Output::blank();
     let mut outputs_old = Output::blank();
 
-    for e in runs_dir.read_dir().unwrap() {
-        let Ok(entry) = e else {
-            continue;
-        };
+    for e in runs_dir.read_dir()? {
+        let Ok(entry) = e else { continue };
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        if metadata.is_file() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-
-            // A little helper to avoid code duplication. Reads the `output` from
-            // a json file, then merges it into what we have so far.
-            let read_into = |output: &mut Output| {
-                let mut elems = name.split('.').skip(1);
-                let prefix = elems.next().unwrap();
-                assert_eq!("json", elems.next().unwrap());
-                assert!(elems.next().is_none());
-                let mut buffer = Vec::new();
-                let _ = OpenOptions::new()
-                    .read(true)
-                    .open(entry.path())
-                    .unwrap()
-                    .read_to_end(&mut buffer)
-                    .unwrap();
-                let o_other: Output = serde_json::from_slice(&buffer).unwrap();
-                output.merge(o_other, prefix);
-            };
-
-            if name.starts_with(ident_old) {
-                read_into(&mut outputs_old);
-            } else if name.starts_with(ident_new) {
-                read_into(&mut outputs_new);
-            }
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let mut elems = name.split('.').skip(1);
+        let Some(prefix) = elems.next() else { continue };
+        if elems.next() != Some("json") || elems.next().is_some() {
+            continue;
+        }
+        let is_new = name.starts_with(ident_new);
+        let is_old = name.starts_with(ident_old);
+        if !is_new && !is_old {
+            continue;
+        }
+        let path = entry.path();
+        let mut buffer = Vec::new();
+        let mut file = OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .map_err(|err| anyhow::anyhow!("FATAL: could not read {}: {err}", path.display()))?;
+        file.read_to_end(&mut buffer)
+            .map_err(|err| anyhow::anyhow!("FATAL: could not read {}: {err}", path.display()))?;
+        let o_other: Output = serde_json::from_slice(&buffer)
+            .map_err(|err| anyhow::anyhow!("FATAL: could not parse {}: {err}", path.display()))?;
+        if is_old {
+            outputs_old.merge(o_other, prefix);
+        } else {
+            outputs_new.merge(o_other, prefix);
         }
     }
 
@@ -299,29 +292,31 @@ fn compare_profiles(args: &[String]) {
             .create(true)
             .write(true)
             .truncate(true)
-            .open(filename)
-            .expect("FATAL: couldn't save run results to file");
-        file.write_all(format!("{res}").as_bytes()).unwrap();
+            .open(filename)?;
+        file.write_all(format!("{res}").as_bytes())?;
     } else {
         println!("{res}");
     }
+    Ok(())
 }
 
 /// Runs a test binary, filtering out tests which aren't marked for perf triage
 /// and giving back the list of tests we care about.
 ///
 /// The output of this is an iterator over `test_fn_name, test_mdata_name`.
-fn get_tests(t_bin: &str) -> impl ExactSizeIterator<Item = (String, String)> {
+fn get_tests(t_bin: &str) -> anyhow::Result<Vec<(String, String)>> {
     let mut cmd = Command::new(t_bin);
     // --format=json is nightly-only :(
     cmd.args(["--list", "--format=terse"]);
-    let out = cmd
-        .output()
-        .expect("FATAL: Could not run test binary {t_bin}");
-    assert!(
-        out.status.success(),
-        "FATAL: Cannot do perf check - test binary {t_bin} returned an error"
-    );
+    let out = match smol::block_on(cmd.output()) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => anyhow::bail!(
+            "FATAL: test binary {t_bin} exited with {} while listing tests: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(err) => anyhow::bail!("FATAL: could not run test binary {t_bin}: {err}"),
+    };
     if !QUIET.load(Ordering::Relaxed) {
         eprintln!("Test binary ran successfully; starting profile...");
     }
@@ -332,10 +327,10 @@ fn get_tests(t_bin: &str) -> impl ExactSizeIterator<Item = (String, String)> {
         .filter_map(|line| {
             // This should split only in two; e.g.,
             // "app::test::test_arena: test" => "app::test::test_arena:", "test"
-            let line: Vec<_> = line.split_whitespace().collect();
-            match line[..] {
-                // Final byte of t_name is ":", which we need to ignore.
-                [t_name, kind] => (kind == "test").then(|| &t_name[..t_name.len() - 1]),
+            let mut parts = line.split_whitespace();
+            // Final byte of t_name is ":", which we need to ignore.
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(t_name), Some("test"), None) => t_name.strip_suffix(':'),
                 _ => None,
             }
         })
@@ -351,10 +346,9 @@ fn get_tests(t_bin: &str) -> impl ExactSizeIterator<Item = (String, String)> {
     test_list.dedup();
 
     // Tests should come in pairs with their mdata fn!
-    assert!(
-        test_list.len().is_multiple_of(2),
-        "Malformed tests in test binary {t_bin}"
-    );
+    if !test_list.len().is_multiple_of(2) {
+        anyhow::bail!("FATAL: Malformed tests in test binary {t_bin}");
+    }
 
     let out = test_list
         .as_chunks_mut::<2>()
@@ -369,26 +363,26 @@ fn get_tests(t_bin: &str) -> impl ExactSizeIterator<Item = (String, String)> {
             }
         })
         .collect::<Vec<_>>();
-    out.into_iter()
+    Ok(out)
 }
 
 /// Runs the specified test `count` times, returning the time taken if the test
 /// succeeded.
 #[inline]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn spawn_and_iterate(t_bin: &str, t_name: &str, count: NonZero<usize>) -> Option<Duration> {
     let mut cmd = Command::new(t_bin);
     cmd.args([t_name, "--exact"]);
     cmd.env(consts::ITER_ENV_VAR, format!("{count}"));
-    // Don't let the child muck up our stdin/out/err.
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
     let pre = Instant::now();
-    // Discard the output beyond ensuring success.
-    let out = cmd.spawn().unwrap().wait();
+    let out = smol::block_on(async {
+        let mut child = cmd.spawn().ok()?;
+        child.status().await.ok()
+    })?;
     let post = Instant::now();
-    out.iter().find_map(|s| s.success().then_some(post - pre))
+    out.success().then_some(post - pre)
 }
 
 /// Triage a test to determine the correct number of iterations that it should run.
@@ -397,10 +391,8 @@ fn spawn_and_iterate(t_bin: &str, t_name: &str, count: NonZero<usize>) -> Option
 /// iteration count. Returns `None` if the test errored or `step` returned `None`,
 /// else `Some(iterations)`.
 ///
-/// # Panics
-/// This will panic if `step(usize)` is not monotonically increasing, or if the test
+/// Returns `None` if `step(usize)` is not monotonically increasing, or if the test
 /// binary is invalid.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn triage_test(
     t_bin: &str,
     t_name: &str,
@@ -410,17 +402,18 @@ fn triage_test(
     let mut iter_count = DEFAULT_ITER_COUNT;
     // It's possible that the first loop of a test might be an outlier (e.g. it's
     // doing some caching), in which case we want to skip it.
-    let duration_once = spawn_and_iterate(t_bin, t_name, NonZero::new(1).unwrap())?;
+    let one = NonZero::new(1)?;
+    let duration_once = spawn_and_iterate(t_bin, t_name, one)?;
     loop {
         let duration = spawn_and_iterate(t_bin, t_name, iter_count)?;
         if duration.saturating_sub(duration_once) > thresh {
             break Some(iter_count);
         }
         let new = step(iter_count)?;
-        assert!(
-            new > iter_count,
-            "FATAL: step must be monotonically increasing"
-        );
+        if new <= iter_count {
+            eprintln!("FATAL: step must be monotonically increasing");
+            return None;
+        }
         iter_count = new;
     }
 }
@@ -428,25 +421,25 @@ fn triage_test(
 /// Try to find the hyperfine binary the user has installed.
 fn hyp_binary() -> Option<Command> {
     const HYP_PATH: &str = "hyperfine";
-    const HYP_HOME: &str = "~/.cargo/bin/hyperfine";
-    if Command::new(HYP_PATH).output().is_err() {
-        if Command::new(HYP_HOME).output().is_err() {
-            None
-        } else {
-            Some(Command::new(HYP_HOME))
-        }
-    } else {
+    fn runs(program: &str) -> bool {
+        let mut cmd = Command::new(program);
+        cmd.arg("--version");
+        smol::block_on(cmd.output()).is_ok_and(|out| out.status.success())
+    }
+    if runs(HYP_PATH) {
         Some(Command::new(HYP_PATH))
+    } else if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        let hyp_home = home.join(".cargo/bin/hyperfine");
+        hyp_home.exists().then(|| Command::new(hyp_home))
+    } else {
+        None
     }
 }
 
 /// Profiles a given test with hyperfine, returning the mean and standard deviation
 /// for its runtime. If the test errors, returns `None` instead.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn hyp_profile(t_bin: &str, t_name: &str, iterations: NonZero<usize>) -> Option<Timings> {
-    let mut perf_cmd = hyp_binary().expect("Couldn't find the Hyperfine binary on the system");
-
-    // Warm up the cache and print markdown output to stdout, which we parse.
+    let mut perf_cmd = hyp_binary()?;
     perf_cmd.args([
         "--style",
         "none",
@@ -454,40 +447,47 @@ fn hyp_profile(t_bin: &str, t_name: &str, iterations: NonZero<usize>) -> Option<
         "1",
         "--export-markdown",
         "-",
-        // Parse json instead...
         "--time-unit",
         "millisecond",
         &format!("{t_bin} --exact {t_name}"),
     ]);
     perf_cmd.env(consts::ITER_ENV_VAR, format!("{iterations}"));
-    let p_out = perf_cmd.output().unwrap();
+    let p_out = smol::block_on(perf_cmd.output()).ok()?;
     if !p_out.status.success() {
         return None;
     }
-
     let cmd_output = String::from_utf8_lossy(&p_out.stdout);
-    // Can't use .last() since we have a trailing newline. Sigh.
-    let results_line = cmd_output.lines().nth(3).unwrap();
-    // Grab the values out of the pretty-print.
-    // TODO: Parse json instead.
+    let results_line = cmd_output.lines().nth(3)?;
     let mut res_iter = results_line.split_whitespace();
-    // Durations are given in milliseconds, so account for that.
-    let mean = Duration::from_secs_f64(res_iter.nth(5).unwrap().parse::<f64>().unwrap() / 1000.);
-    let stddev = Duration::from_secs_f64(res_iter.nth(1).unwrap().parse::<f64>().unwrap() / 1000.);
-
-    Some(Timings { mean, stddev })
+    let mean_ms: f64 = res_iter.nth(5)?.parse().ok()?;
+    let stddev_ms: f64 = res_iter.nth(1)?.parse().ok()?;
+    Some(Timings {
+        mean: Duration::from_secs_f64(mean_ms / 1000.),
+        stddev: Duration::from_secs_f64(stddev_ms / 1000.),
+    })
 }
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     // We get passed the test we need to run as the 1st argument after our own name.
-    let t_bin = args
-        .get(1)
-        .expect("FATAL: No test binary or command; this shouldn't be manually invoked!");
+    let Some(t_bin) = args.get(1) else {
+        eprintln!("FATAL: No test binary or command; this shouldn't be manually invoked!");
+        std::process::exit(2);
+    };
 
-    // We're being asked to compare two results, not run the profiler.
     if t_bin == "compare" {
-        compare_profiles(&args[2..]);
+        let rest: &[String] = args.get(2..).unwrap_or(&[]);
+        let runs_dir = match compare_runs_dir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(err) = compare_profiles(rest, &runs_dir) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -505,10 +505,11 @@ fn main() {
             "--fluff" => thresh = Importance::Fluff,
             "--quiet" => QUIET.store(true, Ordering::Relaxed),
             s if s.starts_with("--json") => {
-                out_kind = OutputKind::Json(Path::new(
-                    s.strip_prefix("--json=")
-                        .expect("FATAL: Invalid json parameter; pass --json=ident"),
-                ));
+                let Some(ident) = s.strip_prefix("--json=") else {
+                    eprintln!("FATAL: Invalid json parameter; pass --json=ident");
+                    std::process::exit(2);
+                };
+                out_kind = OutputKind::Json(Path::new(ident));
             }
             _ => (),
         }
@@ -522,9 +523,15 @@ fn main() {
     // Spawn and profile an instance of each perf-sensitive test, via hyperfine.
     // Each test is a pair of (test, metadata-returning-fn), so grab both. We also
     // know the list is sorted.
-    let i = get_tests(t_bin);
+    let i = match get_tests(t_bin) {
+        Ok(tests) => tests,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
     let len = i.len();
-    for (idx, (ref t_name, ref t_mdata)) in i.enumerate() {
+    for (idx, (t_name, t_mdata)) in i.iter().enumerate() {
         if !QUIET.load(Ordering::Relaxed) {
             eprint!("\rProfiling test {}/{}", idx + 1, len);
         }
@@ -591,5 +598,34 @@ fn main() {
         return;
     }
 
-    out_kind.log(&output, t_bin);
+    if let Err(err) = out_kind.log(&output, t_bin) {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_perf_compare_rejects_corrupt_matching_run_file() {
+        let root =
+            std::env::temp_dir().join(format!("perf-test-corrupt-matching-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("new1.gpui.json"), b"not json").unwrap();
+        let err = compare_profiles(&["new1".to_owned(), "old1".to_owned()], &root).unwrap_err();
+        assert!(err.to_string().contains("new1.gpui.json"), "{err}");
+    }
+
+    #[test]
+    fn test_perf_compare_ignores_corrupt_nonmatching_run_file() {
+        let root = std::env::temp_dir().join(format!(
+            "perf-test-corrupt-nonmatching-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("other.gpui.json"), b"not json").unwrap();
+        compare_profiles(&["new1".to_owned(), "old1".to_owned()], &root).unwrap();
+    }
 }
