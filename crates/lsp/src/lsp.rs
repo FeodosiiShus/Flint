@@ -7,6 +7,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2878 lines")
 )]
+mod initialize_params;
 mod input_handler;
 
 pub use lsp_types::request::*;
@@ -154,6 +155,10 @@ pub struct LanguageServer {
     io_tasks: Mutex<Option<(Task<Option<()>>, Task<Option<()>>)>>,
     output_done_rx: Mutex<Option<barrier::Receiver>>,
     server: Arc<Mutex<Option<Child>>>,
+    /// The reason the process exited, once it has. Stored, not sent, so a watcher
+    /// that subscribes after the exit still learns it.
+    exit_reason: Arc<Mutex<Option<String>>>,
+    exit_watchers: Arc<Mutex<Vec<async_channel::Sender<String>>>>,
     workspace_folders: Option<Arc<Mutex<BTreeSet<Uri>>>>,
     root_uri: Uri,
 }
@@ -569,7 +574,9 @@ impl LanguageServer {
         let stdin = server.stdin.take().unwrap();
         let stdout = server.stdout.take().unwrap();
         let stderr = server.stderr.take().unwrap();
-        let server = Self::new_internal(
+        let exit_watchers: Arc<Mutex<Vec<async_channel::Sender<String>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let server = Self::new_internal_with_watchers(
             server_id,
             server_name,
             stdin,
@@ -582,6 +589,7 @@ impl LanguageServer {
             root_uri,
             workspace_folders,
             cx,
+            exit_watchers,
             move |notification| {
                 log::info!(
                     "Language server with id {} sent unhandled notification {}:\n{}",
@@ -592,10 +600,11 @@ impl LanguageServer {
                 false
             },
         );
-
+        server.spawn_exit_watcher(cx);
         Ok(server)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn new_internal<Stdin, Stdout, Stderr, F>(
         server_id: LanguageServerId,
         server_name: LanguageServerName,
@@ -609,6 +618,46 @@ impl LanguageServer {
         root_uri: Uri,
         workspace_folders: Option<Arc<Mutex<BTreeSet<Uri>>>>,
         cx: &mut AsyncApp,
+        on_unhandled_notification: F,
+    ) -> Self
+    where
+        Stdin: AsyncWrite + Unpin + Send + 'static,
+        Stdout: AsyncRead + Unpin + Send + 'static,
+        Stderr: AsyncRead + Unpin + Send + 'static,
+        F: Fn(&NotificationOrRequest) -> bool + 'static + Send + Sync + Clone,
+    {
+        Self::new_internal_with_watchers(
+            server_id,
+            server_name,
+            stdin,
+            stdout,
+            stderr,
+            stderr_capture,
+            server,
+            code_action_kinds,
+            binary,
+            root_uri,
+            workspace_folders,
+            cx,
+            Arc::new(Mutex::new(Vec::new())),
+            on_unhandled_notification,
+        )
+    }
+
+    fn new_internal_with_watchers<Stdin, Stdout, Stderr, F>(
+        server_id: LanguageServerId,
+        server_name: LanguageServerName,
+        stdin: Stdin,
+        stdout: Stdout,
+        stderr: Option<Stderr>,
+        stderr_capture: Arc<Mutex<Option<String>>>,
+        server: Option<Child>,
+        code_action_kinds: Option<Vec<CodeActionKind>>,
+        binary: LanguageServerBinary,
+        root_uri: Uri,
+        workspace_folders: Option<Arc<Mutex<BTreeSet<Uri>>>>,
+        cx: &mut AsyncApp,
+        exit_watchers: Arc<Mutex<Vec<async_channel::Sender<String>>>>,
         on_unhandled_notification: F,
     ) -> Self
     where
@@ -733,8 +782,109 @@ impl LanguageServer {
             io_tasks: Mutex::new(Some((input_task, output_task))),
             output_done_rx: Mutex::new(Some(output_done_rx)),
             server: Arc::new(Mutex::new(server)),
+            exit_reason: Arc::new(Mutex::new(None)),
+            exit_watchers,
             workspace_folders,
             root_uri,
+        }
+    }
+
+    /// Watch the process until it exits, then reap it and tell every watcher why.
+    /// Nothing awaited the child before, so an exited server stayed a zombie and
+    /// kept answering requests with "server shut down".
+    fn spawn_exit_watcher(&self, cx: &mut AsyncApp) {
+        if self.server.lock().is_none() {
+            return;
+        }
+        let child = self.server.clone();
+        let watchers = self.exit_watchers.clone();
+        let exit_reason = self.exit_reason.clone();
+        let name = self.name.clone();
+        let server_id = self.server_id;
+        let executor = self.executor.clone();
+        cx.background_spawn(async move {
+            // Poll instead of awaiting the child: holding the lock across an await
+            // would block shutdown, which takes the child out to kill it.
+            loop {
+                if Self::poll_exit_once(&child, &exit_reason, &watchers, &name, server_id).is_some()
+                {
+                    break;
+                }
+                // Shutdown took the child, or drop took it: Flint stopped (or is
+                // dropping) this server itself, and that owner kills the process.
+                if child.lock().is_none() {
+                    break;
+                }
+                executor.timer(Duration::from_millis(200)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// One poll: if the process has exited, reap it (try_status already did), log
+    /// once, and tell the watchers. Returns None while it runs or after shutdown
+    /// took the child.
+    fn poll_exit_once(
+        child: &Arc<Mutex<Option<Child>>>,
+        exit_reason: &Arc<Mutex<Option<String>>>,
+        watchers: &Arc<Mutex<Vec<async_channel::Sender<String>>>>,
+        name: &LanguageServerName,
+        server_id: LanguageServerId,
+    ) -> Option<String> {
+        let status = {
+            let mut guard = child.lock();
+            match guard.as_mut() {
+                None => return None,
+                Some(child) => child.try_status(),
+            }
+        };
+        let message = match status {
+            Ok(Some(status)) => format!("exited with {status}"),
+            Ok(None) => return None,
+            Err(error) => format!("failed to wait for it to exit: {error}"),
+        };
+        log::warn!("language server {name} (id {server_id}) {message}");
+        // try_status reaped the process; dropping the handle frees it for good.
+        child.lock().take();
+        // Store the reason first: a watcher subscribing later reads it from here,
+        // so an exit before `on_exit()` is never lost.
+        *exit_reason.lock() = Some(message.clone());
+        for watcher in watchers.lock().iter() {
+            // A full or closed channel means nobody is listening any more; the
+            // stored reason is the record, read by the next subscriber.
+            if let Err(error) = watcher.try_send(message.clone()) {
+                log::debug!("no exit watcher took the exit of {name} (id {server_id}): {error}");
+            }
+        }
+        Some(message)
+    }
+
+    /// A channel that receives one short reason when this server's process exits.
+    /// Servers without a process (fakes in tests) never send on it.
+    pub fn on_exit(&self) -> async_channel::Receiver<String> {
+        let (tx, rx) = async_channel::bounded(1);
+        // Push first, then seed: an exit between the two is sent to this channel
+        // by the watcher and absorbed (bounded 1, a duplicate seed then fails
+        // harmlessly), never lost in the gap the other order left open.
+        self.exit_watchers.lock().push(tx.clone());
+        if let Some(reason) = self.exit_reason.lock().clone() {
+            tx.try_send(reason).ok();
+        }
+        rx
+    }
+
+    /// Kill the process now, without the graceful shutdown handshake. For dropping
+    /// a server whose owner is going away: the detached poller holds a clone of the
+    /// child slot, so `kill_on_drop` alone would never fire while it polls.
+    pub fn kill_process(&self) {
+        if let Some(mut child) = self.server.lock().take()
+            && let Err(error) = child.kill()
+        {
+            log::warn!(
+                "failed to kill language server {} (id {}): {error}",
+                self.name,
+                self.server_id
+            );
         }
     }
 
@@ -873,311 +1023,6 @@ impl LanguageServer {
         }
         drop(output_done_tx);
         Ok(())
-    }
-
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    pub fn default_initialize_params(
-        &self,
-        pull_diagnostics: bool,
-        augments_syntax_tokens: bool,
-        cx: &App,
-    ) -> InitializeParams {
-        let workspace_folders = self.workspace_folders.as_ref().map_or_else(
-            || vec![workspace_folder_for_uri(self.root_uri.clone())],
-            |folders| {
-                folders
-                    .lock()
-                    .iter()
-                    .cloned()
-                    .map(workspace_folder_for_uri)
-                    .collect()
-            },
-        );
-
-        #[allow(deprecated)]
-        InitializeParams {
-            process_id: Some(std::process::id()),
-            root_path: Some(
-                self.root_uri
-                    .to_file_path()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| self.root_uri.path().to_string()),
-            ),
-            root_uri: Some(self.root_uri.clone()),
-            initialization_options: None,
-            capabilities: ClientCapabilities {
-                general: Some(GeneralClientCapabilities {
-                    position_encodings: Some(vec![PositionEncodingKind::UTF16]),
-                    ..GeneralClientCapabilities::default()
-                }),
-                workspace: Some(WorkspaceClientCapabilities {
-                    configuration: Some(true),
-                    did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
-                        dynamic_registration: Some(true),
-                        relative_pattern_support: Some(true),
-                    }),
-                    did_change_configuration: Some(DynamicRegistrationClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    workspace_folders: Some(true),
-                    symbol: Some(WorkspaceSymbolClientCapabilities {
-                        resolve_support: None,
-                        dynamic_registration: Some(true),
-                        ..WorkspaceSymbolClientCapabilities::default()
-                    }),
-                    inlay_hint: Some(InlayHintWorkspaceClientCapabilities {
-                        refresh_support: Some(true),
-                    }),
-                    diagnostics: pull_diagnostics.then_some(
-                        DiagnosticWorkspaceClientCapabilities {
-                            refresh_support: Some(true),
-                        },
-                    ),
-                    code_lens: Some(CodeLensWorkspaceClientCapabilities {
-                        refresh_support: Some(true),
-                    }),
-                    workspace_edit: Some(WorkspaceEditClientCapabilities {
-                        resource_operations: Some(vec![
-                            ResourceOperationKind::Create,
-                            ResourceOperationKind::Rename,
-                            ResourceOperationKind::Delete,
-                        ]),
-                        document_changes: Some(true),
-                        snippet_edit_support: Some(true),
-                        ..WorkspaceEditClientCapabilities::default()
-                    }),
-                    file_operations: Some(WorkspaceFileOperationsClientCapabilities {
-                        dynamic_registration: Some(true),
-                        did_rename: Some(true),
-                        will_rename: Some(true),
-                        ..WorkspaceFileOperationsClientCapabilities::default()
-                    }),
-                    apply_edit: Some(true),
-                    execute_command: Some(ExecuteCommandClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
-                        refresh_support: Some(true),
-                    }),
-                    ..WorkspaceClientCapabilities::default()
-                }),
-                text_document: Some(TextDocumentClientCapabilities {
-                    definition: Some(GotoCapability {
-                        link_support: Some(true),
-                        dynamic_registration: Some(true),
-                    }),
-                    document_highlight: Some(DocumentHighlightClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    code_action: Some(CodeActionClientCapabilities {
-                        code_action_literal_support: Some(CodeActionLiteralSupport {
-                            code_action_kind: CodeActionKindLiteralSupport {
-                                value_set: vec![
-                                    CodeActionKind::REFACTOR.as_str().into(),
-                                    CodeActionKind::QUICKFIX.as_str().into(),
-                                    CodeActionKind::SOURCE.as_str().into(),
-                                ],
-                            },
-                        }),
-                        data_support: Some(true),
-                        resolve_support: Some(CodeActionCapabilityResolveSupport {
-                            properties: vec![
-                                "kind".to_string(),
-                                "diagnostics".to_string(),
-                                "isPreferred".to_string(),
-                                "disabled".to_string(),
-                                "edit".to_string(),
-                                "command".to_string(),
-                            ],
-                        }),
-                        dynamic_registration: Some(true),
-                        ..CodeActionClientCapabilities::default()
-                    }),
-                    completion: Some(CompletionClientCapabilities {
-                        completion_item: Some(CompletionItemCapability {
-                            snippet_support: Some(true),
-                            resolve_support: Some(CompletionItemCapabilityResolveSupport {
-                                properties: vec![
-                                    "additionalTextEdits".to_string(),
-                                    "command".to_string(),
-                                    "detail".to_string(),
-                                    "documentation".to_string(),
-                                    // NB: Do not have this resolved, otherwise Zed becomes slow to complete things
-                                    // "textEdit".to_string(),
-                                ],
-                            }),
-                            deprecated_support: Some(true),
-                            tag_support: Some(TagSupport {
-                                value_set: vec![CompletionItemTag::DEPRECATED],
-                            }),
-                            insert_replace_support: Some(true),
-                            label_details_support: Some(true),
-                            insert_text_mode_support: Some(InsertTextModeSupport {
-                                value_set: vec![
-                                    InsertTextMode::AS_IS,
-                                    InsertTextMode::ADJUST_INDENTATION,
-                                ],
-                            }),
-                            documentation_format: Some(vec![
-                                MarkupKind::Markdown,
-                                MarkupKind::PlainText,
-                            ]),
-                            ..CompletionItemCapability::default()
-                        }),
-                        insert_text_mode: Some(InsertTextMode::ADJUST_INDENTATION),
-                        completion_list: Some(CompletionListCapability {
-                            item_defaults: Some(vec![
-                                "commitCharacters".to_owned(),
-                                "editRange".to_owned(),
-                                "insertTextMode".to_owned(),
-                                "insertTextFormat".to_owned(),
-                                "data".to_owned(),
-                            ]),
-                        }),
-                        context_support: Some(true),
-                        dynamic_registration: Some(true),
-                        ..CompletionClientCapabilities::default()
-                    }),
-                    rename: Some(RenameClientCapabilities {
-                        prepare_support: Some(true),
-                        prepare_support_default_behavior: Some(
-                            PrepareSupportDefaultBehavior::IDENTIFIER,
-                        ),
-                        dynamic_registration: Some(true),
-                        ..RenameClientCapabilities::default()
-                    }),
-                    hover: Some(HoverClientCapabilities {
-                        content_format: Some(vec![MarkupKind::Markdown]),
-                        dynamic_registration: Some(true),
-                    }),
-                    inlay_hint: Some(InlayHintClientCapabilities {
-                        resolve_support: Some(InlayHintResolveClientCapabilities {
-                            properties: vec![
-                                "textEdits".to_string(),
-                                "tooltip".to_string(),
-                                "label.tooltip".to_string(),
-                                "label.location".to_string(),
-                                "label.command".to_string(),
-                            ],
-                        }),
-                        dynamic_registration: Some(true),
-                    }),
-                    semantic_tokens: Some(SemanticTokensClientCapabilities {
-                        dynamic_registration: Some(true),
-                        requests: SemanticTokensClientCapabilitiesRequests {
-                            range: None,
-                            full: Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
-                        },
-                        token_types: SEMANTIC_TOKEN_TYPES.to_vec(),
-                        token_modifiers: SEMANTIC_TOKEN_MODIFIERS.to_vec(),
-                        formats: vec![TokenFormat::RELATIVE],
-                        overlapping_token_support: Some(true),
-                        multiline_token_support: Some(true),
-                        server_cancel_support: Some(true),
-                        augments_syntax_tokens: Some(augments_syntax_tokens),
-                    }),
-                    publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
-                        related_information: Some(true),
-                        version_support: Some(true),
-                        data_support: Some(true),
-                        tag_support: Some(TagSupport {
-                            value_set: vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED],
-                        }),
-                        code_description_support: Some(true),
-                    }),
-                    formatting: Some(DynamicRegistrationClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    range_formatting: Some(DynamicRegistrationClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    on_type_formatting: Some(DynamicRegistrationClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    signature_help: Some(SignatureHelpClientCapabilities {
-                        signature_information: Some(SignatureInformationSettings {
-                            documentation_format: Some(vec![
-                                MarkupKind::Markdown,
-                                MarkupKind::PlainText,
-                            ]),
-                            parameter_information: Some(ParameterInformationSettings {
-                                label_offset_support: Some(true),
-                            }),
-                            active_parameter_support: Some(true),
-                        }),
-                        dynamic_registration: Some(true),
-                        ..SignatureHelpClientCapabilities::default()
-                    }),
-                    synchronization: Some(TextDocumentSyncClientCapabilities {
-                        did_save: Some(true),
-                        dynamic_registration: Some(true),
-                        ..TextDocumentSyncClientCapabilities::default()
-                    }),
-                    code_lens: Some(CodeLensClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    call_hierarchy: Some(CallHierarchyClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    document_symbol: Some(DocumentSymbolClientCapabilities {
-                        hierarchical_document_symbol_support: Some(true),
-                        dynamic_registration: Some(true),
-                        ..DocumentSymbolClientCapabilities::default()
-                    }),
-                    diagnostic: pull_diagnostics.then_some(DiagnosticClientCapabilities {
-                        dynamic_registration: Some(true),
-                        related_document_support: Some(true),
-                        markup_message_support: Some(true),
-                    }),
-                    color_provider: Some(DocumentColorClientCapabilities {
-                        dynamic_registration: Some(true),
-                    }),
-                    document_link: Some(DocumentLinkClientCapabilities {
-                        dynamic_registration: Some(true),
-                        tooltip_support: Some(true),
-                    }),
-                    folding_range: Some(FoldingRangeClientCapabilities {
-                        dynamic_registration: Some(true),
-                        line_folding_only: Some(false),
-                        range_limit: None,
-                        folding_range: Some(FoldingRangeCapability {
-                            collapsed_text: Some(true),
-                        }),
-                        folding_range_kind: Some(FoldingRangeKindCapability {
-                            value_set: Some(vec![
-                                FoldingRangeKind::Comment,
-                                FoldingRangeKind::Region,
-                                FoldingRangeKind::Imports,
-                            ]),
-                        }),
-                    }),
-                    ..TextDocumentClientCapabilities::default()
-                }),
-                experimental: Some(json!({
-                    "serverStatusNotification": true,
-                    "localDocs": true,
-                })),
-                window: Some(WindowClientCapabilities {
-                    work_done_progress: Some(true),
-                    show_message: Some(ShowMessageRequestClientCapabilities {
-                        message_action_item: Some(MessageActionItemCapabilities {
-                            additional_properties_support: Some(true),
-                        }),
-                    }),
-                    show_document: Some(ShowDocumentClientCapabilities { support: true }),
-                }),
-            },
-            trace: None,
-            workspace_folders: Some(workspace_folders),
-            client_info: release_channel::ReleaseChannel::try_global(cx).map(|release_channel| {
-                ClientInfo {
-                    name: release_channel.display_name().to_string(),
-                    version: Some(release_channel::AppVersion::global(cx).to_string()),
-                }
-            }),
-            locale: None,
-            ..InitializeParams::default()
-        }
     }
 
     /// Initializes a language server by sending the `Initialize` request.
@@ -2219,6 +2064,18 @@ mod tests {
         zlog::init_test();
     }
 
+    /// The child half of the real-process exit test below: when this test
+    /// binary is re-run as the server's process with `--child-exit-test-child
+    /// <code>`, just exit with that code, before the test harness starts.
+    #[ctor::ctor(unsafe)]
+    fn exit_as_child_process() {
+        let mut args = std::env::args();
+        if args.nth(1).as_deref() == Some("--child-exit-test-child") {
+            let code: i32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(42);
+            std::process::exit(code);
+        }
+    }
+
     #[gpui::test]
     async fn test_fake(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -2303,6 +2160,73 @@ mod tests {
         drop(server);
         cx.run_until_parked();
         fake.receive_notification::<notification::Exit>().await;
+    }
+
+    /// Regression test for the reported bug: a server started through
+    /// [`LanguageServer::new`] whose process exits by itself must be reaped by
+    /// the watcher [`LanguageServer::new`] spawns (its handle dropped, so it
+    /// does not stay a zombie), and that watcher must deliver the reason to
+    /// `on_exit()` subscribers. Nothing here calls `poll_exit_once` by hand:
+    /// if `LanguageServer::new` stopped spawning the watcher, this would hang
+    /// until the timeout instead of passing.
+    #[gpui::test]
+    async fn test_started_server_is_reaped_and_reports_when_its_process_exits(
+        cx: &mut TestAppContext,
+    ) {
+        // The child and its I/O run on `async-process` threads, so the test
+        // scheduler must let the executor park and wake on real work.
+        cx.executor().allow_parking();
+        let server = cx.update(|cx| {
+            LanguageServer::new(
+                Arc::new(Mutex::new(None)),
+                LanguageServerId(0),
+                LanguageServerName::from("exits-at-startup"),
+                LanguageServerBinary {
+                    // Exits at once with a nonzero status, like tsgo did.
+                    path: std::env::current_exe().expect("the test binary is the child"),
+                    arguments: vec![
+                        OsString::from("--child-exit-test-child"),
+                        OsString::from("42"),
+                    ],
+                    env: None,
+                },
+                Path::new("/"),
+                None,
+                None,
+                &mut cx.to_async(),
+            )
+            .expect("the child must start")
+        });
+        let pid = server.process_id().expect("the child has a process id");
+        let on_exit = server.on_exit();
+
+        let exit = Box::pin(on_exit.recv());
+        let timeout = Box::pin(cx.executor().timer(Duration::from_secs(20)));
+        let received = futures::future::select(exit, timeout).await;
+        let reason = match received {
+            futures::future::Either::Left((Ok(reason), _)) => reason,
+            futures::future::Either::Left((Err(_), _)) => {
+                panic!("the exit watcher channel closed without a reason")
+            }
+            futures::future::Either::Right(_) => {
+                panic!(
+                    "the watcher spawned by LanguageServer::new never reported the exit of {pid}"
+                )
+            }
+        };
+        assert!(
+            reason.contains("42"),
+            "the reason names how it ended, got: {reason}"
+        );
+        // The watcher reaps before it reports, so by the time the reason
+        // arrives the handle is already gone.
+        assert_eq!(
+            server.process_id(),
+            None,
+            "an exited server process must be reaped and its handle dropped, \
+             not left as a zombie of Flint (pid {pid})"
+        );
+        server.kill_process();
     }
 
     #[gpui::test]
