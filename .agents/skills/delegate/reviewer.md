@@ -64,7 +64,7 @@ The task decides whether it is a bug, not the change: a test that is still red, 
 
 Your answer has one line of these, exactly so:
 
-- `Proof: no bug`
+- `Proof: no bug`, unless the task says that the change needs a proof
 - `Proof: shown <test as named there>`
 - `Proof: missing - <why, in one sentence>`
 

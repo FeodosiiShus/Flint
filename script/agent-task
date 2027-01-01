@@ -451,6 +451,12 @@ $("$AGENT_TASK_PROOF" facts)"
 
 Nobody has taken this task for a bug fix so far. Decide that first, from the text of the task alone. If it asks for something that Flint can't do yet, answer \`Proof: no bug\`, whatever the runs show. If it reports something that Flint does wrong today, it is a bug fix."
     fi
+    # "no bug" never passes then. The run of #849 ended without a merge because of it, with the proof in its records.
+    if [ "$1" != "use" ] && { [ -s "$cause" ] || [ -e "${AGENT_TASK_WORK}/bug" ]; }; then
+        proof+="
+
+This change needs a proof, also if the task itself reports no bug: the writer or an earlier reviewer says that it corrects something that Flint does wrong today. So \`Proof: no bug\` is no answer here. Judge the tests above as for a bug fix, against the cause that the writer named, and answer \`shown\` or \`missing\`. This also counts if the last fix was only about a linter."
+    fi
     ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
 
 $2${proof}" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
