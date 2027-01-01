@@ -477,14 +477,14 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
             [(path("src/main.rs"), 3, 1), (path("notes.md"), 1, 0)]
         );
         assert_eq!(
-            inspector.file_tree.change_status(&path("src/main.rs")),
+            inspector.file_tree.status_of(&path("src/main.rs")),
             Some(Color::Modified)
         );
         assert_eq!(
-            inspector.file_tree.change_status(&path("notes.md")),
+            inspector.file_tree.status_of(&path("notes.md")),
             Some(Color::Created)
         );
-        assert_eq!(inspector.file_tree.change_status(&path("b.txt")), None);
+        assert_eq!(inspector.file_tree.status_of(&path("b.txt")), None);
         assert!(listing(inspector, &root()).contains(&"notes.md".to_string()));
         assert_eq!(
             tab_text(inspector, &path("src/main.rs"), cx).as_deref(),
@@ -603,7 +603,7 @@ async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContex
             .collect::<Vec<_>>();
         assert_eq!(counts, [(1000, 2000), (1000, 2000)]);
         assert_eq!(
-            inspector.file_tree.total_line_counts(&inspector.changes),
+            crate::inspector::file_tree::total_line_counts(&inspector.changes),
             Some((2000, 4000))
         );
     });
@@ -996,7 +996,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
         inspector.changes = files.clone();
         inspector.sync_changes();
         assert_eq!(
-            inspector.file_tree.total_line_counts(&inspector.changes),
+            crate::inspector::file_tree::total_line_counts(&inspector.changes),
             None
         );
         cx.notify();
@@ -1276,25 +1276,21 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
     });
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(
-            inspector
-                .file_tree
-                .change_status(Path::new("/code/app/new.rs")),
+            inspector.file_tree.status_of(Path::new("/code/app/new.rs")),
             Some(Color::Created)
         );
         assert_eq!(
-            inspector
-                .file_tree
-                .change_status(Path::new("/code/app/mod.rs")),
+            inspector.file_tree.status_of(Path::new("/code/app/mod.rs")),
             Some(Color::Modified)
         );
         assert_eq!(
             inspector
                 .file_tree
-                .change_status(Path::new("/code/app/none.rs")),
+                .status_of(Path::new("/code/app/none.rs")),
             None
         );
         assert_eq!(
-            inspector.file_tree.total_line_counts(&inspector.changes),
+            crate::inspector::file_tree::total_line_counts(&inspector.changes),
             Some((3, 1))
         );
     });

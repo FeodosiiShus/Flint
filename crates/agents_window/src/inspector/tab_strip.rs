@@ -97,7 +97,7 @@ impl Inspector {
         let change_colors: Vec<Option<Color>> = self
             .tabs
             .iter()
-            .map(|tab| self.file_tree.change_status(&tab.path))
+            .map(|tab| self.file_tree.status_of(&tab.path))
             .collect();
         let file_tabs = file_tabs(
             FileTabsArgs {

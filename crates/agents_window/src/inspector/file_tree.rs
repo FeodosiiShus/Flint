@@ -20,10 +20,11 @@ mod ignore;
 mod interactions;
 mod keys;
 mod render;
+pub(super) use render::{TreeEditing, TreePaint, TreeSizing};
 mod rows;
 mod search;
 pub(super) mod selection;
-mod size;
+pub(super) mod size;
 mod tree_display;
 mod tree_filter;
 mod tree_settings;
@@ -41,11 +42,12 @@ use search::{FilterMatch, SearchContext};
 
 #[cfg(test)]
 pub(crate) use ignore::ignored_paths;
+pub(crate) use rows::total_line_counts;
 pub(crate) use rows::{
     Folder, Listing, MAX_WALK_ENTRIES, TreeRow, is_skipped_directory, read_metadata,
 };
 #[cfg(test)]
-pub(crate) use rows::{TreeEntry, sort_entries, total_line_counts};
+pub(crate) use rows::{TreeEntry, sort_entries};
 pub(crate) use size::load_tree_width;
 #[cfg(test)]
 pub(crate) use size::{TREE_WIDTH, TREE_WIDTH_KEY, TREE_WIDTH_SAVE_DELAY};
@@ -298,19 +300,12 @@ impl FileTree {
         file_tree
     }
 
-    pub(super) fn change_status(&self, path: &Path) -> Option<Color> {
+    /// The change state of `path`, including files deleted from disk.
+    pub(super) fn status_of(&self, path: &Path) -> Option<Color> {
         if self.deleted.contains(path) {
             return Some(Color::Deleted);
         }
         self.change_stats.status(path)
-    }
-
-    pub(super) fn changed_count(&self, directory: &Path) -> usize {
-        self.change_stats.folder_count(directory)
-    }
-
-    pub(super) fn change_counts(&self, path: &Path) -> (Option<usize>, Option<usize>) {
-        self.change_stats.counts(path)
     }
 
     pub(super) fn set_filter(
@@ -348,10 +343,6 @@ impl FileTree {
             root,
             composer: self.composer.clone(),
         }
-    }
-
-    pub(super) fn tree_width_now(&self, panel_width: Pixels, cx: &App) -> Pixels {
-        size::TreeWidth::at(panel_width, cx)
     }
 
     pub(super) fn set_tree_width(&mut self, width: Option<Pixels>, cx: &mut Context<Inspector>) {
@@ -498,10 +489,6 @@ impl FileTree {
             edit_directory: None,
         };
         self.load_visible_children(&context, &root, cx);
-    }
-
-    pub(super) fn total_line_counts(&self, changes: &[ChangedFile]) -> Option<(usize, usize)> {
-        rows::total_line_counts(changes)
     }
 
     pub(super) fn key_context(&self, window: &Window, cx: &App, editing: bool) -> KeyContext {

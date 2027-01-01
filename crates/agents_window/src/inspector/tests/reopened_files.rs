@@ -417,15 +417,15 @@ async fn a_deleted_file_is_marked_and_has_nothing_to_open(cx: &mut TestAppContex
     draw(cx);
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(
-            inspector.file_tree.change_status(&path("b.txt")),
+            inspector.file_tree.status_of(&path("b.txt")),
             Some(Color::Deleted)
         );
         assert_eq!(
-            inspector.file_tree.change_status(&path("A.md")),
+            inspector.file_tree.status_of(&path("A.md")),
             Some(Color::Modified)
         );
         assert_eq!(
-            inspector.file_tree.change_status(&path("new.md")),
+            inspector.file_tree.status_of(&path("new.md")),
             Some(Color::Created)
         );
     });

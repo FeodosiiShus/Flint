@@ -1,5 +1,4 @@
 use super::*;
-use crate::text_style::{AgentText, text_field};
 use editor::{EditorEvent, MultiBufferOffset};
 use fs::copy_recursive;
 use gpui::ScrollStrategy;
@@ -19,7 +18,7 @@ pub(crate) use menus::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ValidationState {
+pub(super) enum ValidationState {
     None,
     Error(String),
     Warning(String),
@@ -49,9 +48,9 @@ impl Render for DraggedFiles {
 }
 
 pub(super) struct FileActions {
-    name_edit: Option<NameEdit>,
-    name_editor: Entity<Editor>,
-    validation: ValidationState,
+    pub(super) name_edit: Option<NameEdit>,
+    pub(super) name_editor: Entity<Editor>,
+    pub(super) validation: ValidationState,
     _name_subscription: Subscription,
 }
 
@@ -82,76 +81,6 @@ impl FileActions {
 impl Inspector {
     pub(super) fn name_edit(&self) -> Option<&NameEdit> {
         self.file_actions.name_edit.as_ref()
-    }
-
-    pub(super) fn render_name_edit(&self, depth: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(edit) = self.file_actions.name_edit.as_ref() else {
-            return gpui::Empty.into_any_element();
-        };
-        let filename = self.file_actions.name_editor.read(cx).text(cx);
-        let icon = if edit.is_directory {
-            Icon::new(IconName::Folder)
-        } else if filename.is_empty() {
-            Icon::new(IconName::File)
-        } else {
-            file_icon(Path::new(&filename), cx)
-        };
-        let validation = match &self.file_actions.validation {
-            ValidationState::None => None,
-            ValidationState::Error(message) => Some((
-                message,
-                Color::Custom(ui::danger_color(cx)),
-                ui::danger_color(cx),
-            )),
-            ValidationState::Warning(message) => {
-                Some((message, ui::waiting_color(cx), ui::amber()))
-            }
-        };
-        let field = h_flex()
-            .debug_selector(|| "inspector-name-editor".into())
-            .w_full()
-            .min_w_0()
-            .h(ui::DENSE_ROW_HEIGHT)
-            .items_center()
-            .pl(messages::tree_indent(depth))
-            .pr(px(8.))
-            .gap(px(8.))
-            .child(icon.size(IconSize::Medium))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .rounded(ui::GLASS_RADIUS_SMALL)
-                    .bg(ui::raised_fill(cx))
-                    .px(px(4.))
-                    .child(text_field(
-                        &self.file_actions.name_editor,
-                        AgentText::Body,
-                        cx,
-                    )),
-            );
-        let mut row = div().relative().w_full().min_w_0().flex_none().child(field);
-        if let Some((message, color, border)) = validation {
-            row = row.child(gpui::deferred(
-                div()
-                    .debug_selector(|| "inspector-name-error".into())
-                    .occlude()
-                    .absolute()
-                    .top_full()
-                    .mt(px(4.))
-                    .left(messages::tree_indent(depth))
-                    .right(px(8.))
-                    .p(ui::POPOVER_CONTENT_PADDING)
-                    .popup_surface(cx)
-                    .border_color(border)
-                    .child(
-                        Label::new(message.clone())
-                            .size(LabelSize::Small)
-                            .color(color),
-                    ),
-            ));
-        }
-        row.into_any_element()
     }
 
     pub(super) fn new_file_at(
@@ -450,7 +379,7 @@ impl Inspector {
         ValidationState::None
     }
 
-    fn confirm_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.file_actions.name_edit.clone() else {
             return;
         };
@@ -528,7 +457,7 @@ impl Inspector {
         self.file_tree.listings.rename_paths(&moved);
     }
 
-    fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_actions.name_edit.is_none() {
             return;
         }

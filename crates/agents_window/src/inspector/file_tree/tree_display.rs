@@ -39,20 +39,12 @@ impl TreeDisplay {
         &self.scroll
     }
 
-    pub(in crate::inspector) fn scroll_to_top(&self) {
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-    }
-
     pub(in crate::inspector) fn scroll_to_item(&self, index: usize, strategy: ScrollStrategy) {
         self.scroll.scroll_to_item(index, strategy);
     }
 
     pub(in crate::inspector) fn set_pending_reveal(&mut self, path: &Path) {
         self.pending_reveal = Some(path.to_path_buf());
-    }
-
-    pub(in crate::inspector) fn pending_reveal(&self) -> Option<PathBuf> {
-        self.pending_reveal.clone()
     }
 
     pub(in crate::inspector) fn clear_pending_reveal(&mut self) {
@@ -96,7 +88,7 @@ impl TreeDisplay {
     }
 
     pub(in crate::inspector) fn finish_pending_reveal(&mut self, rows: &[TreeRow]) {
-        let Some(target) = self.pending_reveal() else {
+        let Some(target) = self.pending_reveal.clone() else {
             return;
         };
         if let Some(index) = rows
