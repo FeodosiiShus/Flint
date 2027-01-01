@@ -50,7 +50,7 @@ jobs:
         run: script/ui-check test --collect-only -q
 
       - name: Show what was compiled
-        run: grep -E '^ *(Compiling|Finished)' target/ui-check/build.log
+        run: grep -E 'Compiling|Finished' target/ui-check/build.log
 
       - name: Run the UI tests
         run: script/ui-check test --flint target/debug/flint -v --durations=0
