@@ -149,7 +149,7 @@ Then take the next batch.
 
 ## Models
 
-The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the reviews. More effort for the reviews was tried: it takes about twice as long and finds hardly more. The names are those of OpenCode Go, whose key pays for the runs (the repository secret `OPENCODE_API_KEY`).
+The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the reviews. More effort for the reviews was tried: it takes about twice as long and finds hardly more. The names are those of OpenCode Go, whose key pays for the runs (the repository secret `OPENCODE_API_KEY`). The sessions run in omp (oh-my-pi), which needed about a third of the requests of Claude Code for the same task.
 
 | Task                                       | Add                                                                |
 | ------------------------------------------ | ------------------------------------------------------------------ |
@@ -157,6 +157,7 @@ The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the r
 | Hard to find out, such as a race           | `-f 'inputs[effort]=xhigh'`                                        |
 | Another model writes and reviews           | `-f 'inputs[model]=<name>'`                                        |
 | Another model writes, the default reviews  | that, and `-f 'inputs[review_model]=muse-ember-1.1'`               |
+| Claude Code runs the sessions, not omp     | `-f 'inputs[harness]=claude'`                                      |
 
 To find out which model is good enough, see [models.md](models.md).
 

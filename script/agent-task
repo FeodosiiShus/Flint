@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one task through Claude Code in the repository of the current folder: one session writes the
+# Runs one task through omp or Claude Code in the repository of the current folder: one session writes the
 # tests and the code. Then the linters, Clippy and other sessions, which only read, look for what is
 # wrong, the first session fixes it, and they look again. The last word is always theirs, and
 # <work folder>/verdict says PASS only when none of them found anything.
@@ -10,8 +10,9 @@
 # end, the workflow comes back with GO_ON=true.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
-# ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
-# On Linux it needs bubblewrap and socat, see script/agent-install.
+# HARNESS is the program that runs the sessions: omp (oh-my-pi), or claude (Claude Code). ANTHROPIC_AUTH_TOKEN is
+# the key of OpenCode Go for both, and ANTHROPIC_BASE_URL says where Claude Code sends its requests.
+# On Linux both need bubblewrap, Claude Code socat as well and omp nginx, see script/agent-install.
 # MODEL picks the model, and REVIEW_MODEL another one for the reviews. EFFORT is how long it thinks while it writes,
 # REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
@@ -37,8 +38,8 @@ set -euo pipefail
 # finds the nightly without it.
 unset RUSTUP_TOOLCHAIN
 
-# The key of the model reaches only Claude Code, see ask: whatever else starts here doesn't inherit it,
-# neither a build nor a test nor a linter.
+# The key of the model reaches only Claude Code, or for omp the adapter, see run_session and hold_the_key:
+# whatever else starts here doesn't inherit it, neither a build nor a test nor a linter.
 declare +x model_key="${ANTHROPIC_AUTH_TOKEN:-}"
 unset ANTHROPIC_AUTH_TOKEN
 
@@ -74,6 +75,14 @@ experiments="$(mktemp -d)"
 export AGENT_TASK_TOO_LONG="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
 # The session that writes, once there is one.
 writer=""
+harness="${HARNESS:-omp}"
+if [ "$harness" != omp ] && [ "$harness" != claude ]; then
+    echo "HARNESS is \"${harness}\", and only omp and claude run sessions here." >&2
+    exit 1
+fi
+# For omp: the folder where nginx has the key, how a session reaches it, and where omp keeps its settings and
+# its sessions. See hold_the_key.
+adapter="" adapter_url="" adapter_token="" omp_home=""
 # The commit is named after the task: it ends up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
@@ -96,6 +105,7 @@ show='
     (select(.is_error) | .result // empty)
   else empty end'
 
+# For Claude Code; script/agent-omp has the same commands for omp.
 # These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by
 # commit for many minutes, because the job clones without it. check.js waits for the end of its input,
 # which never comes in a session that takes messages, and runs after the session anyway. Words in a prompt don't stop them reliably.
@@ -254,6 +264,36 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
+# omp gives its commands every variable that it has itself, and has nothing like the scrub of Claude Code. So
+# it never gets the key: nginx holds it and adds it to the requests of whoever has the token of this run
+# (script/agent-adapter), and script/agent-omp runs omp where neither nginx nor its folder can be seen.
+hold_the_key() {
+    local port secret
+    adapter="$(mktemp -d)"
+    omp_home="$(mktemp -d)"
+    port="$(python3 -c 'import socket; print(socket.create_server(("127.0.0.1", 0)).getsockname()[1])')"
+    secret="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    ADAPTER_KEY="$model_key" ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" start "$adapter" "$port" opencode.ai:443 /inference/go >&2
+    # As long as a job of GitHub may take at most.
+    adapter_token="$(ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" token 21600)"
+    adapter_url="http://127.0.0.1:${port}/v1"
+}
+
+# run_session <call>: the call of a session with what its program needs around it. $uses is the model of the
+# stage, see ask.
+run_session() {
+    if [ "$harness" = omp ]; then
+        AGENT_OMP_HOME="$omp_home" AGENT_OMP_URL="$adapter_url" AGENT_OMP_TOKEN="$adapter_token" AGENT_OMP_HIDE="$adapter" "$@"
+        return
+    fi
+    # The scrub keeps the key from what the session itself starts:
+    # https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
+    # A subagent and the background work of a session ask for these names, and get its model.
+    ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 CLAUDE_CODE_SUBAGENT_MODEL="$uses" \
+        ANTHROPIC_DEFAULT_OPUS_MODEL="$uses" ANTHROPIC_DEFAULT_SONNET_MODEL="$uses" ANTHROPIC_DEFAULT_HAIKU_MODEL="$uses" \
+        "$@"
+}
+
 # One line that says why the model's service refused a stage, for whoever looks why the task ended.
 service_refused="${AGENT_TASK_WORK}/service-refused"
 
@@ -276,10 +316,16 @@ ask() {
         echo "=== $1 (${how})"
         local rules="${AGENT_TASK_WORK}/writer.md"
         if [ "$1" = "review" ]; then rules="${AGENT_TASK_WORK}/reviewer.md"; fi
-        local call=(timeout --kill-after=10 "$2" claude -p --model "$uses" --effort "$effort"
-            --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
-            --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
-        if [ "$1" = "review" ]; then call+=(Edit); else call+=(--add-dir "$experiments"); fi
+        local call=(timeout --kill-after=10 "$2")
+        if [ "$harness" = omp ]; then
+            # It takes and prints what Claude Code does, so nothing below depends on the program.
+            call+=("${pipeline}/agent-omp" "$1" --model "$uses" --effort "$effort" --rules "$rules")
+        else
+            call+=(claude -p --model "$uses" --effort "$effort"
+                --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
+                --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
+            if [ "$1" = "review" ]; then call+=(Edit); else call+=(--add-dir "$experiments"); fi
+        fi
         # The service fails now and then, and the same call works a moment later, in a new session in
         # case it was the old one that failed.
         if [ "$1" != "review" ] && [ -n "$writer" ] && [ "$attempt" = 1 ]; then
@@ -294,12 +340,7 @@ ask() {
         ended="$(mktemp)"
         say "$prompt" "$ended" "$1" "$2" "${4:-}" |
             {
-                # The scrub keeps the key from what the session itself starts:
-                # https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
-                # A subagent and the background work of a session ask for these names, and get its model.
-                ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 CLAUDE_CODE_SUBAGENT_MODEL="$uses" \
-                    ANTHROPIC_DEFAULT_OPUS_MODEL="$uses" ANTHROPIC_DEFAULT_SONNET_MODEL="$uses" ANTHROPIC_DEFAULT_HAIKU_MODEL="$uses" \
-                    "${call[@]}" && code=0 || code=$?
+                run_session "${call[@]}" && code=0 || code=$?
                 echo "$code" >> "$ended"
                 exit "$code"
             } |
@@ -447,6 +488,10 @@ finish() {
     if [ -n "$early_build" ]; then kill "$early_build" 2> /dev/null || true; fi
     save
     rm -rf "$experiments"
+    if [ -n "$adapter" ]; then
+        if [ -s "${adapter}/nginx.pid" ]; then kill "$(cat "${adapter}/nginx.pid")" 2> /dev/null || true; fi
+        rm -rf "$adapter" "$omp_home"
+    fi
     if [ -s "${AGENT_TASK_WORK}/leftovers" ]; then
         printf '\n### Left in the project\n\nGit repositories that are not part of the change:\n%s\n' "$(sed 's/^/- /' "${AGENT_TASK_WORK}/leftovers")" |
             tee -a "$history" >&2
@@ -454,6 +499,7 @@ finish() {
 }
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap finish EXIT
+if [ "$harness" = omp ]; then hold_the_key; fi
 
 # Lines that often make a check quiet or an error disappear. They can be right, so a reviewer judges them.
 suspicious() {
@@ -847,12 +893,23 @@ forget_red() {
 
 # A writer that ends without an edit is asked once more, in the same session. One gave a task of the usual size back
 # after 46 seconds, because it was "beyond a single change". Another wrote only the summary, and the reviewers read
-# an empty change.
+# an empty change. So is one that gives the task back after its edits: one removed every place of its task, had
+# green tests, and gave it back because a linter wanted two functions split.
 give_up_twice() {
     local said reason="" left="$((${WRITE_LIMIT:-1500} - SECONDS + writing_since))"
     forget_red
-    if [ "$left" -lt 60 ] || ! untouched; then return; fi
-    if [ -s "$stopped" ]; then
+    if [ "$left" -lt 60 ]; then return; fi
+    if ! untouched; then
+        # With red tests the change goes on to the others anyway, see below.
+        if [ ! -s "$stopped" ] || [ -s "$red" ]; then return; fi
+        reason="$(cat "$stopped")"
+        rm "$stopped"
+        echo "=== The writer gives up after its edits and is asked once more"
+        said="You changed files of the project, and then gave the task back with this:
+$reason
+
+Your change is still there. What a linter finds in a function that you changed belongs to the change: move a step of that function into one that is named after what it does, or put the values that belong together into one type."
+    elif [ -s "$stopped" ]; then
         reason="$(cat "$stopped")"
         rm "$stopped"
         echo "=== The writer gives up without an edit and is asked once more"
