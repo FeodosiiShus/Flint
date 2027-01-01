@@ -25,9 +25,7 @@ impl GitPanel {
             (false, "No changes to commit")
         } else if self.pending_commit.is_some() {
             (false, "Commit in progress")
-        } else if self.is_loading_commit_message()
-            || (self.detached_repository.is_some() && !self.status_read)
-        {
+        } else if self.is_loading_commit_message() {
             (false, "Loading the commit message")
         } else if !self.has_commit_message(cx) {
             (false, "No commit message")

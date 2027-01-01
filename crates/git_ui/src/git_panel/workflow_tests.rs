@@ -8,12 +8,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use editor::SelectionEffects;
-use fs::RealFs;
 use git::status::StageStatus;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use language::Point;
 use picker::PickerDelegate as _;
-use project::trusted_worktrees::DbTrustedPaths;
 use serde_json::json;
 use settings::SettingsStore;
 use util::test::TempTree;
@@ -21,16 +19,17 @@ use workspace::MultiWorkspace;
 
 use super::*;
 use crate::branch_operations::branch_notification::BranchNotification;
-use crate::branch_operations::operation_tests::trust_all_worktrees;
 use crate::commit_view::{ApplyCurrentStash, CommitView, DropCurrentStash};
 use crate::project_diff::DeployBranchDiff;
 use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
 
 mod changes_panel;
 mod clone;
+mod commit_buffer_language;
 mod commit_dialog;
 mod commit_message;
 mod commit_view;
+mod harness;
 mod partial_staging;
 
 const TICK: Duration = Duration::from_millis(20);
@@ -223,100 +222,6 @@ struct Harness {
 }
 
 impl Harness {
-    async fn open(cx: &mut TestAppContext, directory: TempTree) -> Self {
-        Self::open_roots(cx, directory, &["project"]).await
-    }
-
-    async fn open_roots(cx: &mut TestAppContext, directory: TempTree, roots: &[&str]) -> Self {
-        let mut harness = Self::start(cx, directory, roots, |_, _, _| {}).await;
-        harness.wait_for_commit_buffer().await;
-        harness
-    }
-
-    async fn open_without_repository(cx: &mut TestAppContext, directory: TempTree) -> Self {
-        Self::start(cx, directory, &["project"], |_, _, _| {}).await
-    }
-
-    /// Opens the commit dialog in the same turn that creates the panel, as a user who presses
-    /// the shortcut right after opening a project does.
-    async fn open_with_commit_modal_at_startup(
-        cx: &mut TestAppContext,
-        directory: TempTree,
-    ) -> Self {
-        Self::start(cx, directory, &["project"], |workspace, window, cx| {
-            let focus_handle = workspace.focus_handle(cx);
-            window.focus(&focus_handle, cx);
-            window.dispatch_action(Box::new(git::Commit), cx);
-        })
-        .await
-    }
-
-    async fn start(
-        cx: &mut TestAppContext,
-        directory: TempTree,
-        roots: &[&str],
-        after_panel: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    ) -> Self {
-        cx.update(|cx| {
-            let settings_store = SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            cx.set_global(db::AppDatabase::test_new());
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            crate::init(cx);
-            project::trusted_worktrees::init(DbTrustedPaths::default(), cx);
-        });
-        let paths = roots
-            .iter()
-            .map(|root| directory.path().join(root))
-            .collect::<Vec<_>>();
-        let project = Project::test_with_worktree_trust(
-            RealFs::new(None, cx.executor()),
-            paths.iter().map(PathBuf::as_path),
-            cx,
-        )
-        .await;
-        project
-            .update(cx, |project, cx| project.git_scans_complete(cx))
-            .await;
-        trust_all_worktrees(&project, cx);
-        cx.run_until_parked();
-        commit_message::register_commit_languages(&project, cx);
-        cx.run_until_parked();
-        let first_root = paths.first().expect("there is a root").clone();
-        let repository = project.read_with(cx, |project, cx| {
-            project
-                .repositories(cx)
-                .values()
-                .find(|repository| {
-                    repository.read(cx).work_directory_abs_path.as_ref() == first_root
-                })
-                .cloned()
-        });
-        if let Some(repository) = repository {
-            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
-        }
-        let window =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let workspace = window
-            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-            .expect("the window is open");
-        let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-        let panel = workspace.update_in(&mut visual_cx, |workspace, window, cx| {
-            let panel = GitPanel::new_test(workspace, window, cx);
-            workspace.add_panel(panel.clone(), window, cx);
-            after_panel(workspace, window, cx);
-            panel
-        });
-        Self {
-            directory,
-            project,
-            workspace,
-            panel,
-            cx: visual_cx,
-        }
-    }
-
     async fn wait_for_commit_buffer(&mut self) {
         self.wait_for("the commit message buffer", |harness| {
             harness.commit_buffer_is_loaded()

@@ -289,8 +289,6 @@ pub struct GitPanel {
     pub(crate) active_repository: Option<Entity<Repository>>,
     pub(crate) commit_editor: Entity<Editor>,
     pub(crate) status_entries: Vec<GitStatusEntry>,
-    /// Whether this panel has read its active repository status yet.
-    status_read: bool,
     /// Why the active repository's commit message buffer could not be loaded,
     /// for the commit dialog to say so. Set only on that failure.
     commit_buffer_error: Option<SharedString>,
@@ -516,7 +514,6 @@ impl GitPanel {
                 active_repository,
                 commit_editor,
                 status_entries: Vec::new(),
-                status_read: false,
                 commit_buffer_error: None,
                 single_staged_entry: None,
                 single_tracked_entry: None,
