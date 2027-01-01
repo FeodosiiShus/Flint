@@ -227,6 +227,48 @@ fn ok_reassigned(holder: &Holder, other: Entity<Counter>, cx: &mut App) {
     });
 }
 
+fn ok_reassigned_tracked_place(entity: &Entity<Counter>, other: &Entity<Counter>, cx: &mut App) {
+    // The tracked place is the parameter `entity` itself, reached through a raw
+    // pointer: a plain `entity = other` inside the closure would not compile,
+    // because the outer `update(&self)` borrows `entity` for the whole call.
+    // Assigning through the pointer gives the tracked local another value, so
+    // the inner call is no longer on the entity being updated.
+    let mut entity = entity.clone();
+    let entity_ptr = &mut entity as *mut Entity<Counter>;
+    // SAFETY: `entity` outlives the pointer, and no other reference to it is
+    // used while the pointer is used for these calls.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            *entity_ptr = other.clone();
+            (*entity_ptr).update(cx, |nested, _cx| {
+                nested.value += 1;
+            });
+        });
+    }
+}
+
+struct Replacement(Entity<Counter>);
+
+impl std::ops::AddAssign<Replacement> for Entity<Counter> {
+    fn add_assign(&mut self, rhs: Replacement) {
+        *self = rhs.0;
+    }
+}
+
+fn ok_op_assign_tracked_place(entity: &Entity<Counter>, other: &Entity<Counter>, cx: &mut App) {
+    let mut entity = entity.clone();
+    let entity_ptr = &mut entity as *mut Entity<Counter>;
+    // SAFETY: as in `ok_reassigned_tracked_place`.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            *entity_ptr += Replacement(other.clone());
+            (*entity_ptr).update(cx, |nested, _cx| {
+                nested.value += 1;
+            });
+        });
+    }
+}
+
 fn ok_op_assign(entity: &Entity<Counter>, other: &Entity<Counter>, cx: &mut App) {
     entity.update(cx, |this, cx| {
         let _value = other.read_with(cx, |nested, _app| nested.value);
@@ -275,6 +317,95 @@ fn ok_subscribe(entity: Entity<Counter>, cx: &mut Context<Counter>) {
         });
     });
 }
+
+fn ok_observe_release(entity: Entity<Counter>, cx: &mut Context<Counter>) {
+    // The outer call and the deferred call go through the same place: only
+    // the `observe_` handling keeps the lint from firing here.
+    let entity_ptr = &entity as *const Entity<Counter>;
+    // SAFETY: `entity` outlives the pointer and these calls.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            let _subscription = cx.observe_release(&other_entity(&mut App), move |nested, _released, _cx| {
+                (*entity_ptr).update(&mut App, |nested, _cx| {
+                    nested.value += 1;
+                });
+            });
+        });
+    }
+}
+
+fn ok_observe_pending_input(
+    entity: Entity<Counter>,
+    cx: &mut Context<Counter>,
+    window: &mut Window,
+) {
+    let entity_ptr = &entity as *const Entity<Counter>;
+    // SAFETY: as in `ok_observe_release`.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            let _subscription = cx.observe_pending_input(window, move |nested, _window, _cx| {
+                (*entity_ptr).update(&mut App, |nested, _cx| {
+                    nested.value += 1;
+                });
+            });
+        });
+    }
+}
+
+fn ok_observe_keystrokes(entity: Entity<Counter>, cx: &mut Context<Counter>) {
+    let entity_ptr = &entity as *const Entity<Counter>;
+    // SAFETY: as in `ok_observe_release`.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            let _subscription = cx.observe_keystrokes(move |nested, _event, _window, _cx| {
+                (*entity_ptr).update(&mut App, |nested, _cx| {
+                    nested.value += 1;
+                });
+            });
+        });
+    }
+}
+
+fn ok_subscribe_in(
+    entity: Entity<Counter>,
+    cx: &mut Context<Counter>,
+    window: &mut Window,
+) {
+    let entity_ptr = &entity as *const Entity<Counter>;
+    // SAFETY: as in `ok_observe_release`.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            let _subscription = cx.subscribe_in(&other_entity(&mut App), window, move |nested, _emitter, _event: &u8, _window, _cx| {
+                (*entity_ptr).update(&mut App, |nested, _cx| {
+                    nested.value += 1;
+                });
+            });
+        });
+    }
+}
+
+fn ok_subscribe_self(entity: Entity<Counter>, cx: &mut Context<Counter>) {
+    let entity_ptr = &entity as *const Entity<Counter>;
+    // SAFETY: as in `ok_observe_release`.
+    unsafe {
+        (*entity_ptr).update(cx, |this, cx| {
+            let _subscription = cx.subscribe_self(move |nested, _event: &u8, _cx| {
+                (*entity_ptr).update(&mut App, |nested, _cx| {
+                    nested.value += 1;
+                });
+            });
+        });
+    }
+}
+
+fn other_entity(cx: &mut App) -> Entity<Counter> {
+    cx.new(|_| Counter {
+        value: 0,
+        panel: Entity::new_invalid(),
+    })
+}
+
+impl EventEmitter<u8> for Counter {}
 
 fn ok_in_plain_closure(entity: &Entity<Counter>, cx: &mut App) {
     entity.update(cx, |this, cx| {

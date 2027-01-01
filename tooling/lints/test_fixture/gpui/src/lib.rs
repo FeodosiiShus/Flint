@@ -38,6 +38,10 @@ impl App {
     pub fn update_window<R>(&mut self, _window: AnyWindowHandle, _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
         unimplemented!()
     }
+
+    pub fn new<T: 'static>(&mut self, _build: impl FnOnce(&mut App) -> T) -> Entity<T> {
+        unimplemented!()
+    }
 }
 
 impl AppContext for App {
@@ -121,6 +125,52 @@ impl<T> Context<'_, T> {
     pub fn defer_in(&mut self, _window: &Window, _f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static) {}
 
     pub fn subscribe(&mut self, _f: impl FnMut(&mut T) + 'static) -> Subscription {
+        Subscription
+    }
+
+    pub fn observe_release<T2>(
+        &self,
+        _entity: &Entity<T2>,
+        _f: impl FnOnce(&mut T, &mut T2, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        Subscription
+    }
+
+    pub fn observe_pending_input(
+        &self,
+        _window: &mut Window,
+        _f: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        Subscription
+    }
+
+    pub fn observe_keystrokes(
+        &mut self,
+        _f: impl FnMut(&mut T, &KeystrokeEvent, &mut Window, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        Subscription
+    }
+
+    pub fn subscribe_in<Emitter, Evt>(
+        &mut self,
+        _emitter: &Entity<Emitter>,
+        _window: &mut Window,
+        _f: impl FnMut(&mut T, &Entity<Emitter>, &Evt, &mut Window, &mut Context<T>) + 'static,
+    ) -> Subscription
+    where
+        Emitter: EventEmitter<Evt>,
+        Evt: 'static,
+    {
+        Subscription
+    }
+
+    pub fn subscribe_self<Evt>(
+        &mut self,
+        _f: impl FnMut(&mut T, &Evt, &mut Context<T>) + 'static,
+    ) -> Subscription
+    where
+        Evt: 'static,
+    {
         Subscription
     }
 
@@ -364,7 +414,15 @@ impl<T> Entity<T> {
     pub fn downgrade(&self) -> WeakEntity<T> {
         unimplemented!()
     }
+
+    pub fn new_invalid() -> Self {
+        unimplemented!()
+    }
 }
+
+pub trait EventEmitter<E: std::any::Any>: 'static {}
+
+pub struct KeystrokeEvent;
 
 impl<T> Clone for Entity<T> {
     fn clone(&self) -> Self {

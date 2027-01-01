@@ -625,6 +625,39 @@ impl<'tcx> Visitor<'tcx> for AwaitVisitor<'_, 'tcx> {
 
 #[cfg(test)]
 mod tests {
+    // cargo-nextest runs these two tests in parallel processes; both spawn
+    // `cargo build` for the fixture/shared-string examples, and holding the
+    // same target dir from two cargos waits on the build-directory lock until
+    // the slow-timeout kills the test. A file lock in the target dir serializes
+    // them across processes (a mutex cannot: nextest gives each its own).
+    static UI_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn ui_test_guard() -> (std::sync::MutexGuard<'static, ()>, std::fs::File) {
+        let lock = UI_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ui-tests.lock");
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(&path)
+            .expect("failed to open UI test lock file");
+        let mut locked = file;
+        // flock(2) via libc would need a new dev-dependency; std exposes no
+        // file lock, so poll with try_lock through /proc-free retry loop on
+        // the OS lock acquired by `File::try_lock` (stable in std since 1.89).
+        loop {
+            match locked.try_lock() {
+                Ok(()) => break,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
+        (lock, locked)
+    }
+
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -654,6 +687,7 @@ mod tests {
 
     #[test]
     fn ui() {
+        let (_guard, _file_guard) = ui_test_guard();
         let flags = gpui_fixture_rustc_flags();
         // The whole path becomes `$DIR` in the output. With only `ui`, these letters are replaced
         // everywhere, also in the name of a lint.
@@ -665,6 +699,7 @@ mod tests {
 
     #[test]
     fn ui_shared_string() {
+        let (_guard, _file_guard) = ui_test_guard();
         dylint_testing::ui_test_examples(env!("CARGO_PKG_NAME"));
     }
 }
