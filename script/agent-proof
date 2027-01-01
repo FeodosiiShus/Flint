@@ -300,14 +300,14 @@ def entry(tree, path):
     return mode, blob
 
 
-def main_with_tests(tree):
-    """A tree with the code of main and the test code of this one."""
+def main_with_tests(tree, left_out=frozenset()):
+    """A tree with the code of main and the test code of this one, but not that of the files left out."""
     since = os.environ["AGENT_TASK_SINCE"]
     with tempfile.TemporaryDirectory() as folder:
         environment = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
         git("read-tree", since, env=environment)
         for path in changed(tree):
-            if path.startswith("docs/") or path.endswith(".md"):
+            if path.startswith("docs/") or path.endswith(".md") or path in left_out:
                 continue
             new = entry(tree, path)
             if not is_test(tree, path):
@@ -371,38 +371,83 @@ def build_error(log):
     return " ".join(line.strip() for line in lines[first:first + 6] if line.strip())[:300]
 
 
-def run_on_main(tree, main, cases, deadline):
-    """Runs the tests on the code of main with the test code of the tree, and records what they show."""
-    present = new_cases(main)
-    notes = {case: "" for case in cases.values()}
-    runnable = {key for key, case in cases.items() if present.get(key) == case}
-    for key in cases.keys() - runnable:
-        notes[cases[key]] = ("It can't be run on the code of main: the change adds it together with code outside "
-                             "tests, in one file or item. A test in a file of tests can.")
-    if runnable:
+def files_of(tree, cases):
+    """The files in which these tests stand."""
+    return {path for path in changed(tree) if path.startswith("crates/") and path.endswith(".rs")
+            and any((package(path.split("/")[1]), name) in cases
+                    for _, _, name in test_items(text_at(tree, path)) if name)}
+
+
+def broken_files(log):
+    """The files in which the compiler found its errors."""
+    lines = re.sub(r"\x1b\[[0-9;]*m", "", Path(log).read_text(errors="replace")).splitlines()
+    found, error = set(), False
+    for line in lines:
+        place = re.match(r" *--> ([^:]+):\d+", line)
+        if line.startswith(("error", "warning")):
+            error = line.startswith("error")
+        elif place and error:
+            found.add(place.group(1))
+            error = False
+    return found
+
+
+def build_and_run(tree, cases, deadline):
+    """Runs the tests on the code of main with the test code of the tree. (the tree that ran, its tests, the
+    files left as on main, why there is no result or None, the log)."""
+    since, left_out = os.environ["AGENT_TASK_SINCE"], set()
+    while True:
+        main = main_with_tests(tree, left_out)
+        present = new_cases(main)
+        runnable = {key for key, case in cases.items() if present.get(key) == case}
         log = Path(os.environ["AGENT_TASK_WORK"], "runs", f"main-{main[:12]}.log")
+        if not runnable:
+            return main, runnable, left_out, None, log
         paths = git("diff", "--name-only", "--no-renames", "-z", main, tree).decode().split("\0")[:-1]
         try:
             put(main, paths)
             failed = run_tests(runnable, log, deadline)
         finally:
             put(tree, paths)
-        if failed == "build":
-            why = ("The tests don't compile with the code of main and the test code of the change, so they use "
-                   f"something that the change adds: {build_error(log)}")
-        elif failed:
-            why = "The tests weren't built and run on the code of main in time."
+        if failed != "build":
+            return main, runnable, left_out, failed, log
+        # Other test code that follows the fix, such as a helper that fills a new field, can't be built
+        # with the code of main. The tests that are to prove the bug don't have to contain it.
+        added = git("diff", "--name-only", "--no-renames", "-z", since, main).decode().split("\0")
+        more = (broken_files(log) & set(added)) - files_of(tree, cases)
+        if not more:
+            return main, runnable, left_out, failed, log
+        left_out |= more
+
+
+def run_on_main(tree, key, cases, deadline):
+    """Runs the tests on the code of main with the test code of the tree, and records what they show."""
+    main, runnable, left_out, failed, log = build_and_run(tree, cases, deadline)
+    notes = {case: "" for case in cases.values()}
+    for test in cases.keys() - runnable:
+        notes[cases[test]] = ("It can't be run on the code of main: the change adds it together with code outside "
+                              "tests, in one file or item. A test in a file of tests can.")
+    why = ""
+    if failed == "build":
+        why = ("The tests don't compile with the code of main and the test code of the change, so they use "
+               f"something that the change adds: {build_error(log)}")
+    elif failed:
+        why = "The tests weren't built and run on the code of main in time."
+    elif runnable:
+        record(log, main)
+        if left_out:
+            why = f"As on main, because they don't build with its code: {', '.join(sorted(left_out))}."
+    for test in runnable:
+        passed = [entry for entry in records() if entry.get("case") == cases[test] and not entry.get("changed")
+                  and entry.get("result") == "PASS"]
+        if passed and not failed:
+            why_not = "It passed with the code of main and the test code of the change, so it doesn't show the bug."
+            notes[cases[test]] = f"{why} {why_not}".strip()
         else:
-            record(log, main)
-            why = ""
-        for key in runnable:
-            passed = [entry for entry in records() if entry.get("case") == cases[key] and not entry.get("changed")
-                      and entry.get("result") == "PASS"]
-            notes[cases[key]] = why or ("It passed with the code of main and the test code of the change, so it "
-                                        "doesn't show the bug." if passed else "")
+            notes[cases[test]] = why
     with records_path().open("a") as output:
         for case, note in notes.items():
-            output.write(json.dumps({"case": case, "note": note, "main_tree": main}) + "\n")
+            output.write(json.dumps({"case": case, "note": note, "main_tree": key}) + "\n")
 
 
 def prove():
@@ -498,8 +543,9 @@ def proofs():
         fixed = [entry for entry in same if entry["changed"]]
         passed = bool(fixed) and fixed[-1]["result"] == "PASS"
         if red and passed:
+            aside = f" {notes[case_of(cases, test)]}" if notes.get(case_of(cases, test)) else ""
             found.append((test, True, "failed while the code outside tests was as on main, and passed, unchanged, "
-                          f"with the change. It failed with:\n{red[-1]['said']}"))
+                          f"with the change.{aside} It failed with:\n{red[-1]['said']}"))
             continue
         if not same:
             why = "it was changed after its last run"

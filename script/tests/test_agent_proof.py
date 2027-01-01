@@ -20,6 +20,7 @@ echo "$*" >> "$FAKE_RUNS"
 sources() { find crates -name '*.rs' -exec cat {} +; }
 if sources | grep -q 'added_by_the_fix()' && ! sources | grep -q 'fn added_by_the_fix'; then
   echo "error[E0425]: cannot find function \\`added_by_the_fix\\` in this scope"
+  grep -rl 'added_by_the_fix()' crates | sed 's/.*/  --> &:1:1/'
   exit 101
 fi
 if [[ "$*" == *" --no-run"* ]]; then exit; fi
@@ -145,6 +146,11 @@ class ProofTest(unittest.TestCase):
              main, {source: fixed + "fn added_by_the_fix() {}\n",
                     checks: TEST.replace("menu_is_closed()", "added_by_the_fix()")},
              "don't compile with the code of main"),
+            ("other test code uses a name that the fix adds",
+             {**main, source: main[source] + "#[cfg(test)]\nmod probe;\n", CRATE + "src/probe.rs": "// helpers\n"},
+             {source: fixed + "#[cfg(test)]\nmod probe;\nfn added_by_the_fix() {}\n", checks: TEST,
+              CRATE + "src/probe.rs": "fn probe() { added_by_the_fix() }\n"},
+             None),
             ("the test stands in a file that the change adds with its code",
              main, {source: fixed + "mod new;\n", CRATE + "src/new.rs": inline(FIXED, TEST)},
              "can't be run on the code of main"),
@@ -165,6 +171,8 @@ class ProofTest(unittest.TestCase):
                 else:
                     self.assertEqual(shown, "editor tests::menu_closes", facts)
                     self.assertIn("меню 🙂 stays open", facts, "the reviewer judges the failure")
+                    said = "As on main, because they don't build with its code: crates/editor/src/probe.rs"
+                    self.assertEqual(said in facts, name.startswith("other test code"), facts)
 
     def test_it_runs_only_the_new_tests_and_only_while_proof_is_missing(self):
         source = CRATE + "src/editor.rs"
