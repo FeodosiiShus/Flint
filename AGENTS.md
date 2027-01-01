@@ -23,10 +23,10 @@ Every change goes this way, on a Mac and in a cloud session. The `ship-change` s
 
 # Who writes the code
 
-In a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`), and only there, give every task that changes code to the workflow "Agent task" with the skill `delegate`, without being asked. A cheap model writes the change there, others review it, CI checks it, and the run merges it and closes the issue. You choose what is next, make the text of the task clear, watch, and improve the workflow when it makes a mistake. You don't write, fix or review the change.
+In a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`), give every task that changes code to the workflow "Agent task" with the skill `delegate`, without being asked. In any other session, of Claude or of Codex, do that when the user asks to delegate, to orchestrate or to run the factory. A cheap model writes the change there, others review it, CI checks it, and the run merges it and closes the issue. You choose what is next, make the text of the task clear, watch, and improve the workflow when it makes a mistake. You don't write, fix or review the change.
 
-- Take two or three issues at a time, bring them to the merge, then take the next ones.
-- Write the code yourself when the user says so, when the change is a few lines, when it is the workflow itself, or when you can't start it. If it failed twice at the same task, start a new session as the skill says.
+- Take four to six issues at a time, no two of them in the same crate, bring them to the merge, then take the next ones.
+- Write the code yourself when the user says so, when the change is a few lines, when it is the workflow itself, or when you can't start it. If it failed twice at the same task, look for the reason in the workflow before a third run, as the skill says.
 - A prompt that starts with `Stage:` is the worker itself: do the task, don't hand it on.
 
 # Tools before scripts
