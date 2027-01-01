@@ -645,6 +645,51 @@ fn out_of_range_vocabulary_ids_do_not_panic() {
     assert_eq!(vocab.find("🚀привіт"), None);
 }
 
+#[test]
+fn corrupt_snapshot_decode_does_not_panic() {
+    let web = crate::ngram::web::web_prior().expect("the built-in data decodes");
+    let mut model = crate::ngram::model::Model::new(crate::ngram::model::Params::default(), web);
+    model.learn(
+        "будь ласка перевірте модуль 🚀",
+        "будь ласка перевірте модуль 🚀",
+    );
+    model.learn("please check parser 🙂", "please check parser 🙂");
+    let bytes = crate::ngram::snapshot::encode(&model).expect("encode");
+    let decoded =
+        crate::ngram::snapshot::decode(&bytes, crate::ngram::model::Params::default(), web);
+    assert!(decoded.is_ok());
+
+    for cut in [0, 1, 7, 8, 11, 12, bytes.len().saturating_sub(1)] {
+        let _ = crate::ngram::snapshot::decode(
+            &bytes[..cut],
+            crate::ngram::model::Params::default(),
+            web,
+        );
+    }
+
+    let mut bad_magic = bytes.clone();
+    if let Some(b) = bad_magic.get_mut(0) {
+        *b ^= 0xff;
+    }
+    let _ = crate::ngram::snapshot::decode(&bad_magic, crate::ngram::model::Params::default(), web);
+
+    let mut bad_version = bytes.clone();
+    for i in 8..12 {
+        if let Some(b) = bad_version.get_mut(i) {
+            *b = 0xff;
+        }
+    }
+    let _ =
+        crate::ngram::snapshot::decode(&bad_version, crate::ngram::model::Params::default(), web);
+
+    let mut bad_payload = bytes.clone();
+    if let Some(b) = bad_payload.last_mut() {
+        *b ^= 0xff;
+    }
+    let _ =
+        crate::ngram::snapshot::decode(&bad_payload, crate::ngram::model::Params::default(), web);
+}
+
 /// Goes through the real `NSSpellChecker`, whose first answer can take longer
 /// than the checker waits.
 #[cfg(target_os = "macos")]
