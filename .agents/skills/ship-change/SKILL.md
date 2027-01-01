@@ -66,6 +66,7 @@ When a check fails:
 - While a pull request conflicts with `main`, GitHub starts no checks for it, not even after a push. Merge `origin/main` into the branch and push.
 - Never remove or weaken a rule, a limit or a check to get green. A pull request that does this without its task asking for it isn't merged, whoever wrote it: change the code instead.
 - `warm-cache.yml` builds `main` after every merge. If it fails because two pull requests don't fit together, fix `main` before any other work.
+- "Sample main" runs all Linux tests on the newest `main` every few hours, because two changes that passed alone can fail together. Nothing waits for it. If a test fails there, find out whether it fails with each of the changes alone, and fix `main` before other work. `script/sample-main window --from <UTC> --to <UTC>` lists what was tested.
 - Never wait for the workflow "Performance", neither before a merge nor after it. If you hear that it is red, finish what you are doing first. Then fix the slowdown with the `gpui-bench` skill, in the same pull request or in a new one if that is merged. If the slowdown is the price of a feature, write the numbers and the reason into the pull request and tell the user.
 - Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run the workflow on that branch, and take the commit out again before you turn on auto-merge.
 

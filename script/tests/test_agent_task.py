@@ -591,6 +591,17 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(stages, WHOLE.split(), result.stderr)
         self.assertEqual(self.left["verdict"], "UNPROVEN\n", result.stderr)
 
+    def test_a_branch_goes_on_with_a_proof_also_when_nobody_named_the_cause(self):
+        # Another run has left only the branch, and with red checks a fix comes before the first review.
+        fixed = {"crates/editor/editor.rs": "fn open() {close();}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                 f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
+        for name, logs, expected in [("green", None, WHOLE), ("red checks", {"Tests": "error: too long"}, "fix review")]:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(GO_ON="true", branch=fixed, logs=logs, FAKE_PROOF=SHOWN, FAKE_BUG="close();")
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(self.left["verdict"], "PASS\n", self.left["history.md"])
+                self.assertIn("меню 🙂 stays open", "".join(self.prompts.values()), "the reviewer judges the failure")
+
     def test_the_reviewer_hears_the_cause_and_which_new_tests_never_failed(self):
         code = """#[gpui::test]
 async fn seen_red(cx: &mut TestAppContext) {}

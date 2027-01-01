@@ -152,7 +152,7 @@ done
 # Where no run shows that a test reproduces a bug, script/agent-proof runs the new tests on the code of main.
 # Not next to the reviewers or Clippy: it changes the files that they read, and they judge what it shows.
 prove() {
-    if [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ]; then return; fi
+    if [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ] && { [ -z "$unknown" ] || [ -n "$judged" ]; }; then return; fi
     "$AGENT_TASK_PROOF" prove >&2 || echo "The proof could not be run." >&2
 }
 
@@ -608,7 +608,11 @@ $(suspicious)"
 
 judged=""
 wrong=""
+unknown=""
 if [ "${GO_ON:-false}" = "true" ]; then
+    # A branch without notes of an earlier round: no writer has named a cause, and no reviewer has said whether
+    # this is a bug. The first reviewer needs the proof to judge it.
+    if [ ! -s "$history" ]; then unknown=1; fi
     # It also says what CI said.
     if [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
         wrong="$(tail -n +2 "$review")"
