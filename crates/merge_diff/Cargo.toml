@@ -16,4 +16,5 @@ path = "src/merge_diff.rs"
 doctest = false
 
 [dev-dependencies]
+anyhow.workspace = true
 serde_json.workspace = true

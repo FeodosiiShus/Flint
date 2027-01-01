@@ -20,7 +20,9 @@ call = " ".join(arguments)
 if scenario.get("broken") and scenario["broken"] in call:
     print("HTTP 502: Bad Gateway", file=sys.stderr)
     sys.exit(1)
-if arguments[:2] == ["run", "list"]:
+if arguments[:2] == ["run", "list"] and "checks.yml" in arguments:
+    print(json.dumps(scenario.get("checks", {}).get(arguments[arguments.index("--branch") + 1], [])))
+elif arguments[:2] == ["run", "list"]:
     print(json.dumps(scenario["runs"]))
 elif arguments[:2] == ["pr", "list"]:
     print(json.dumps(scenario["pulls"]))
@@ -43,8 +45,8 @@ def run(number, title, conclusion="success", created="2026-12-31T19:00:00Z"):
             "headSha": "f" * 40, "status": "completed", "url": f"https://github.com/o/r/actions/runs/{number}"}
 
 
-class AgentOutcomesTests(unittest.TestCase):
-    def outcomes(self, until="2026-12-31T20:30:00Z", **changes):
+class Reports(unittest.TestCase):
+    def outcomes(self, *options, until="2026-12-31T20:30:00Z", **changes):
         with tempfile.TemporaryDirectory() as folder:
             gh = Path(folder) / "gh"
             gh.write_text(FAKE_GH)
@@ -53,13 +55,15 @@ class AgentOutcomesTests(unittest.TestCase):
             scenario.write_text(json.dumps(RECORDED | changes))
             environment = os.environ | {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "FAKE_GH": str(scenario)}
             window = ["--from", "2026-12-31T14:38:00Z", "--to", "2026-12-31T19:29:59Z", "--until", until]
-            return subprocess.run(["python3", "-B", str(SCRIPT), *window], env=environment, capture_output=True, text=True)
+            return subprocess.run(["python3", "-B", str(SCRIPT), *window, *options], env=environment, capture_output=True, text=True)
 
-    def report(self, **changes):
-        finished = self.outcomes(**changes)
+    def report(self, *options, **changes):
+        finished = self.outcomes(*options, **changes)
         self.assertEqual(finished.returncode, 0, finished.stderr)
         return finished.stdout
 
+
+class AgentOutcomesTests(Reports):
     def rows(self, report):
         """The table by issue: attempts, result, and the whole row."""
         cells = [[cell.strip() for cell in line.split("|")[1:-1]] for line in report.splitlines() if line.startswith("| #")]
@@ -265,6 +269,120 @@ class AgentOutcomesTests(unittest.TestCase):
                 self.assertNotEqual(finished.returncode, 0)
                 self.assertEqual(finished.stdout, "")
                 self.assertIn("502", finished.stderr)
+
+
+def clock(minute):
+    """A time of 2026-12-31, counted in minutes from 19:00."""
+    return None if minute is None else f"2026-12-31T{19 + minute // 60}:{minute % 60:02}:00Z"
+
+
+def timed(number, name, start, end, conclusion="success", attempt=1, work=None):
+    """A job from one minute to another. `work` is when its session wrote, if the job has such a step."""
+    steps = [{"name": "Set up Rust", "conclusion": "success", "started_at": clock(start), "completed_at": clock(start)}]
+    if work:
+        steps.append({"name": "Write, review and fix", "conclusion": "success",
+                      "started_at": clock(work[0]), "completed_at": clock(work[1])})
+    return {"id": number, "name": name, "conclusion": conclusion, "run_attempt": attempt, "steps": steps,
+            "started_at": clock(start), "completed_at": clock(end)}
+
+
+class TimingTests(Reports):
+    """Where the time of the attempts went, in minutes."""
+
+    def timing(self, jobs, runs=None, until="2026-12-31T20:30:00Z", **changes):
+        runs = runs or [run(7, "Agent task: 901")]
+        report = self.report("--timing", until=until, runs=runs, jobs=jobs, **({"pulls": []} | changes))
+        before, found, timing = report.partition("\n## Timing\n")
+        self.assertTrue(found, report)
+        self.assertEqual(before.rstrip(), self.report(until=until, runs=runs, jobs=jobs, **({"pulls": []} | changes)).rstrip())
+        return timing
+
+    def table(self, text, first):
+        """The rows of the table whose first column has this name, each as a dictionary by column."""
+        lines = text[text.index(f"| {first} |"):].split("\n\n")[0].splitlines()
+        names, _, *rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in lines]
+        return [dict(zip(names, row, strict=True)) for row in rows]
+
+    def test_a_writer_and_its_publisher_share_their_time(self):
+        jobs = [timed(1, "Plan", 0, 1), timed(2, "issue-901 / Round 1 / Write the code", 2, 12, work=(5, 11)),
+                timed(3, "issue-901 / Round 1 / Push it and run the checks", 2, 14), timed(4, "issue-901 / Merge", 15, 17)]
+        checks = {"agent/issue-901-7": [{"createdAt": clock(13)}, {"createdAt": clock(9)}]}
+        timing = self.timing({"7": jobs}, checks=checks)
+        row = self.table(timing, "Issue")[0]
+        expected = {"Elapsed": "15", "Sum of jobs": "24", "Round 1": "12", "Setup": "3", "Work": "6", "Overlap": "10",
+                    "Round 2": "–", "Tail": "5", "First checks": "7", "Attempt": "first", "Result": "not merged"}
+        self.assertEqual({name: row[name] for name in expected}, expected)
+        self.assertIn("model, builds and tests", timing)
+
+    def test_a_partial_rerun_counts_once(self):
+        first = [timed(1, "issue-901 / Round 1 / Write the code", 0, 20, work=(5, 19)), timed(2, "issue-901 / Merge", 21, 23, "failure")]
+        again = [first[0] | {"id": 11, "run_attempt": 2}, timed(12, "issue-901 / Merge", 40, 44, attempt=2)]
+        rows = self.table(self.timing({"7": first + again}), "Issue")
+        self.assertEqual([(row["Attempt"], row["Elapsed"], row["Work"]) for row in rows], [("first", "23", "14"), ("repeat", "4", "–")])
+
+    def test_issues_of_a_sweep_have_their_own_time(self):
+        jobs = [timed(1, "Pick up", 0, 1), timed(2, "issue-901 / Round 1 / Write the code", 2, 12, work=(3, 12)),
+                timed(3, "issue-902 / Round 1 / Write the code", 2, 32, work=(3, 32)),
+                timed(4, "issue-902 / Round 2 / Write the code", 33, 43, work=(35, 43))]
+        later = [timed(5, "issue-902 / Round 1 / Write the code", 50, 60, work=(51, 60))]
+        runs = [run(7, "Agent task: pickup"), run(8, "Agent task: 902", created=clock(20)) | {"headSha": "e" * 40}]
+        timing = self.timing({"7": jobs, "8": later}, runs)
+        self.assertEqual([(row["Issue"], row["Attempt"], row["Elapsed"], row["Round 2"]) for row in self.table(timing, "Issue")],
+                         [("#901", "first", "10", "–"), ("#902", "first", "41", "10"), ("#902", "repeat", "10", "–")])
+        measures = {row["Minutes"]: row for row in self.table(timing, "Minutes")}
+        self.assertEqual(measures["Elapsed"], {"Minutes": "Elapsed", "First attempts": "n=2, p50 10, p90 41", "Repeats": "n=1, p50 10, p90 10"})
+        self.assertEqual(measures["Round 2"]["Repeats"], "n=0")
+        revisions = {row["Revision"]: row for row in self.table(timing, "Revision")}
+        self.assertEqual(revisions["f" * 10]["Elapsed, first"], "n=2, p50 10, p90 41")
+        self.assertEqual(revisions["f" * 10]["Elapsed, repeats"], "n=0")
+        self.assertEqual(revisions["e" * 10]["Elapsed, repeats"], "n=1, p50 10, p90 10")
+
+    def test_one_session_for_two_issues_is_counted_once(self):
+        jobs = [timed(1, "issues-901-902 / Write the code", 0, 10)]
+        timing = self.timing({"7": jobs}, [run(7, "Agent task: issues-901-902")])
+        self.assertEqual([row["Issue"] for row in self.table(timing, "Issue")], ["#901 #902"])
+        self.assertIn("| Elapsed | n=1, p50 10, p90 10 |", timing)
+
+    def test_work_that_still_runs_is_cut_and_not_in_the_percentiles(self):
+        for end in (None, 120):
+            with self.subTest(end=end):
+                jobs = [timed(1, "issue-901 / Round 1 / Write the code", 60, end, None if end is None else "success", work=(70, end))]
+                timing = self.timing({"7": jobs}, until=clock(90))
+                row = self.table(timing, "Issue")[0]
+                self.assertEqual([row[name] for name in ("Elapsed", "Sum of jobs", "Setup", "Work", "Tail", "Result")],
+                                 ["≥30", "≥30", "10", "≥20", "–", "still running"])
+                measures = {row["Minutes"]: row["First attempts"] for row in self.table(timing, "Minutes")}
+                self.assertEqual((measures["Elapsed"], measures["Setup"]), ("n=0", "n=1, p50 10, p90 10"))
+
+    def test_what_github_does_not_say_is_unknown_and_not_zero(self):
+        broken = timed(1, "issue-901 / Round 1 / Write the code", 0, 4, "failure")
+        broken["steps"].append({"name": "Write, review and fix", "conclusion": "skipped", "started_at": clock(4), "completed_at": clock(4)})
+        # The checks belong to another branch, so nobody can say when this attempt had its first.
+        timing = self.timing({"7": [broken]}, checks={"agent/issue-901-77": [{"createdAt": clock(2)}]})
+        row = self.table(timing, "Issue")[0]
+        self.assertEqual([row[name] for name in ("Elapsed", "Setup", "Work", "Overlap", "First checks")], ["4", "–", "–", "–", "–"])
+        measures = {row["Minutes"]: row["First attempts"] for row in self.table(timing, "Minutes")}
+        self.assertEqual((measures["Work"], measures["First checks"]), ("n=0", "n=0"))
+
+    def test_checks_count_for_the_attempt_that_started_them(self):
+        first = [timed(1, "issue-901 / Round 1 / Write the code", 0, 20, work=(5, 19))]
+        again = [timed(2, "issue-901 / Round 1 / Write the code", 30, 50, attempt=2, work=(35, 49))]
+        checks = {"agent/issue-901-7": [{"createdAt": clock(minute)} for minute in (42, 12, 8)]}
+        rows = self.table(self.timing({"7": first + again}, checks=checks), "Issue")
+        self.assertEqual([row["First checks"] for row in rows], ["8", "12"])
+
+    def test_a_handoff_is_no_merge(self):
+        jobs = [timed(1, "issue-901 / Round 1 / Write the code", 0, 20), timed(2, "issue-901 / Merge", 21, 22, "failure")]
+        notes = {"2": [{"annotation_level": "failure", "message": "Human review required: it touches the checks 🙂."}]}
+        pull = {"number": 950, "state": "OPEN", "mergedAt": None, "headRefName": "agent/issue-901-7", "body": "",
+                "closingIssuesReferences": [{"number": 901}]}
+        merged = pull | {"state": "MERGED", "mergedAt": clock(40)}
+        for linked, results in ((pull, "waits for a person"), (merged, "merged, after a person took it over")):
+            with self.subTest(results):
+                timing = self.timing({"7": jobs}, pulls=[linked], annotations=notes)
+                self.assertEqual(self.table(timing, "Issue")[0]["Result"], results)
+        timing = self.timing({"7": jobs[:1]}, pulls=[merged])
+        self.assertEqual(self.table(timing, "Issue")[0]["Result"], "merged")
 
 
 if __name__ == "__main__":

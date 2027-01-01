@@ -2,7 +2,8 @@ use crate::by_word::trim_spaces_corrector;
 use crate::diff::{ChangeBuilder, FairDiff, diff};
 use crate::range::DiffRange;
 use crate::text::{
-    ComparisonPolicy, expand_whitespaces_forward, is_punctuation, is_white_space_code_point,
+    ComparisonPolicy, TwoTexts, expand_whitespaces_forward, is_punctuation,
+    is_white_space_code_point,
 };
 use crate::{CancellationChecker, ComparisonError};
 
@@ -179,14 +180,24 @@ fn compare_two_step(
     )
 }
 
-fn expand_forward_whitespaces(
-    code_points1: &CodePointsOffsets,
-    code_points2: &CodePointsOffsets,
-    text1: &str,
-    text2: &str,
-    change: &DiffRange,
+struct ExpandForwardInput<'a> {
+    code_points1: &'a CodePointsOffsets,
+    code_points2: &'a CodePointsOffsets,
+    text1: &'a str,
+    text2: &'a str,
+    change: &'a DiffRange,
     left: bool,
-) -> usize {
+}
+
+fn expand_forward_whitespaces(input: ExpandForwardInput<'_>) -> usize {
+    let ExpandForwardInput {
+        code_points1,
+        code_points2,
+        text1,
+        text2,
+        change,
+        left,
+    } = input;
     let offset1 = if change.start1 == 0 {
         0
     } else {
@@ -198,15 +209,12 @@ fn expand_forward_whitespaces(
         code_points2.ends[change.start2 - 1]
     };
     let start = if left { offset1 } else { offset2 };
-    start
-        + expand_whitespaces_forward(
-            text1.as_bytes(),
-            text2.as_bytes(),
-            offset1,
-            offset2,
-            text1.len(),
-            text2.len(),
-        )
+    let texts = TwoTexts {
+        first: text1.as_bytes(),
+        second: text2.as_bytes(),
+    };
+    let range = DiffRange::new(offset1, text1.len(), offset2, text2.len());
+    start + expand_whitespaces_forward(texts, &range)
 }
 
 fn compare_ignore_whitespaces(
@@ -220,14 +228,14 @@ fn compare_ignore_whitespaces(
     let mut ranges = Vec::new();
     for change in &changes.changes {
         let (start_offset1, end_offset1) = if change.start1 == change.end1 {
-            let offset = expand_forward_whitespaces(
-                &code_points1,
-                &code_points2,
+            let offset = expand_forward_whitespaces(ExpandForwardInput {
+                code_points1: &code_points1,
+                code_points2: &code_points2,
                 text1,
                 text2,
                 change,
-                true,
-            );
+                left: true,
+            });
             (offset, offset)
         } else {
             (
@@ -236,14 +244,14 @@ fn compare_ignore_whitespaces(
             )
         };
         let (start_offset2, end_offset2) = if change.start2 == change.end2 {
-            let offset = expand_forward_whitespaces(
-                &code_points1,
-                &code_points2,
+            let offset = expand_forward_whitespaces(ExpandForwardInput {
+                code_points1: &code_points1,
+                code_points2: &code_points2,
                 text1,
                 text2,
                 change,
-                false,
-            );
+                left: false,
+            });
             (offset, offset)
         } else {
             (
