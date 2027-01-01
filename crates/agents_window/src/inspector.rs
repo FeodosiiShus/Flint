@@ -39,6 +39,7 @@ mod change_refresh;
 mod changes;
 mod changes_view;
 mod diff_comment;
+mod diff_note_blocks;
 mod diff_notes;
 mod disk_sync;
 mod disk_watch;
@@ -49,6 +50,7 @@ mod file_view;
 mod media;
 mod messages;
 mod moved_files;
+mod outdated_notes;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
@@ -202,6 +204,7 @@ pub struct Inspector {
     loading: LoadingGate,
     focus_handle: FocusHandle,
     tabs_scroll: ScrollHandle,
+    outdated_scroll: ScrollHandle,
     placed_width: Option<Pixels>,
     layout: PanelLayout,
     #[cfg(test)]
@@ -278,6 +281,7 @@ impl Inspector {
             loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
             tabs_scroll: ScrollHandle::new(),
+            outdated_scroll: ScrollHandle::new(),
             placed_width: None,
             layout: PanelLayout::Beside,
             #[cfg(test)]

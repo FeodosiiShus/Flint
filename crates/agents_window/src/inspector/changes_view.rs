@@ -17,8 +17,8 @@ use editor::{
 use fs::Fs;
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Subscription, Task,
-    WeakEntity, Window,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Focusable as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use language::{
     Buffer, BufferId, Capability, LanguageRegistry, Point, language_settings::SoftWrap,
@@ -284,8 +284,8 @@ impl ChangesView {
             .iter()
             .map(|desired| desired.path.clone())
             .collect::<HashSet<_>>();
-        let mut changed = self.remove_missing(&paths, cx);
-        changed |= self.reconcile(&desired, cx);
+        let mut changed = self.remove_missing(&paths, window, cx);
+        changed |= self.reconcile(&desired, window, cx);
         if changed {
             self.notify_editor(cx);
             self.after_editor_changed(window, cx);
@@ -300,7 +300,12 @@ impl ChangesView {
         self.start_work(window, cx);
     }
 
-    fn remove_missing(&mut self, paths: &HashSet<PathBuf>, cx: &mut Context<Self>) -> bool {
+    fn remove_missing(
+        &mut self,
+        paths: &HashSet<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let editor = self.editor.clone();
         let mut changed = false;
         self.files.retain(|entry| {
@@ -317,30 +322,62 @@ impl ChangesView {
         if changed {
             // Notes of a file that left the diff lose their block; the note
             // itself stays and is shown again when its line comes back.
-            self.forget_blocks_for_missing_paths(paths, cx);
+            self.forget_blocks_for_missing_paths(paths, window, cx);
         }
         changed
     }
 
     /// Removes the shown blocks of notes whose path is absent, so the note
-    /// can be shown again when its file comes back.
+    /// can be shown again when its file comes back. When that tears down
+    /// the note field the user is typing in, the keyboard is parked on
+    /// what remains: the diff editor, or the next outdated Delete.
     pub(super) fn forget_blocks_for_missing_paths(
         &mut self,
         paths: &HashSet<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.diff_notes
+        let torn_down = self
+            .diff_notes
             .remove_blocks_for(&|path| !paths.contains(path), cx);
+        self.park_focus_if_field_torn_down(torn_down, window, cx);
     }
 
     /// Removes the shown blocks of notes of one path, for when its buffer
-    /// is replaced.
-    pub(super) fn forget_blocks_for_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.diff_notes
+    /// is replaced, parking the keyboard the same way.
+    pub(super) fn forget_blocks_for_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let torn_down = self
+            .diff_notes
             .remove_blocks_for(&|note_path| note_path == path, cx);
+        self.park_focus_if_field_torn_down(torn_down, window, cx);
     }
 
-    fn reconcile(&mut self, desired: &[DesiredFile], cx: &mut Context<Self>) -> bool {
+    fn park_focus_if_field_torn_down(
+        &mut self,
+        torn_down: Option<gpui::Entity<editor::Editor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = torn_down else {
+            return;
+        };
+        let handle = field.read(cx).focus_handle(cx);
+        if handle.is_focused(window) || handle.contains_focused(window, cx) {
+            self.park_focus_after_delete(cx.weak_entity(), window, cx);
+        }
+    }
+
+    fn reconcile(
+        &mut self,
+        desired: &[DesiredFile],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut notes = Vec::new();
         let mut changed = false;
         for wanted in desired {
@@ -368,13 +405,19 @@ impl ChangesView {
             }
         }
         for (wanted, note_text) in notes {
-            self.install_note(&wanted, &note_text, cx);
+            self.install_note(&wanted, &note_text, window, cx);
             changed = true;
         }
         changed
     }
 
-    fn install_note(&mut self, desired: &DesiredFile, note_text: &str, cx: &mut Context<Self>) {
+    fn install_note(
+        &mut self,
+        desired: &DesiredFile,
+        note_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let editor = self.editor.clone();
         let existing = self
             .files
@@ -439,7 +482,7 @@ impl ChangesView {
         };
         let mut replaced = false;
         if let Some(index) = existing {
-            self.forget_blocks_for_path(&desired.path, cx);
+            self.forget_blocks_for_path(&desired.path, window, cx);
             if let Some(slot) = self.files.get_mut(index) {
                 *slot = entry;
                 replaced = true;
@@ -563,7 +606,7 @@ impl ChangesView {
             return Step::Idle;
         };
         if let Some(note_text) = desired.note.clone() {
-            self.install_note(&desired, &note_text, cx);
+            self.install_note(&desired, &note_text, window, cx);
             self.notify_editor(cx);
             self.after_editor_changed(window, cx);
             if self.pending_reveal.as_deref() == Some(desired.path.as_path()) {
@@ -640,7 +683,7 @@ impl ChangesView {
         let diff = text_diff.diff.clone();
         let remove_old = update.remove_old_excerpt.clone();
         if remove_old.is_some() {
-            self.forget_blocks_for_path(&update.desired.path, cx);
+            self.forget_blocks_for_path(&update.desired.path, window, cx);
         }
         editor.update(cx, |editor, cx| {
             if let Some(old_key) = remove_old {

@@ -13,6 +13,19 @@ fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
     })
 }
 
+/// Tab moves to the next tab stop anywhere in the changes view, so a saved
+/// note's Edit and Delete are reachable from the diff and from each other.
+fn tab_capture(this: gpui::Div) -> gpui::Div {
+    this.capture_action(|_: &editor::actions::Tab, window, cx| {
+        window.focus_next(cx);
+        cx.stop_propagation();
+    })
+    .capture_action(|_: &editor::actions::Backtab, window, cx| {
+        window.focus_prev(cx);
+        cx.stop_propagation();
+    })
+}
+
 impl Inspector {
     fn range_choice(
         &self,
@@ -202,6 +215,8 @@ impl Inspector {
             ))
             .child(self.range_choice(ChangesRange::Branch, "Branch", "changes-range-branch", cx));
 
+        let outdated = self.outdated_note_rows(cx);
+
         let changes = if self.changes.is_empty() {
             div()
                 .debug_selector(|| "inspector-changes-empty".into())
@@ -216,7 +231,7 @@ impl Inspector {
                 .into_any_element()
         };
 
-        v_flex()
+        tab_capture(v_flex())
             .w_full()
             .min_w_0()
             .min_h_0()
@@ -224,19 +239,22 @@ impl Inspector {
             .overflow_hidden()
             .child(range_row)
             .child(div().w_full().flex_none().px(px(8.)).child(header))
+            .children(outdated)
             .children(error_line)
-            .child(
-                div()
-                    .id("inspector-changes")
-                    .debug_selector(|| "inspector-changes".into())
-                    .relative()
-                    .w_full()
-                    .min_w_0()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(changes),
-            )
+            .child(self.changes_container(changes))
+            .into_any_element()
+    }
+    fn changes_container(&self, changes: AnyElement) -> AnyElement {
+        div()
+            .id("inspector-changes")
+            .debug_selector(|| "inspector-changes".into())
+            .relative()
+            .w_full()
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(changes)
             .into_any_element()
     }
 }
