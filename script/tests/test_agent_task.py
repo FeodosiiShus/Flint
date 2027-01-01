@@ -568,6 +568,16 @@ class AgentTaskTest(unittest.TestCase):
                 self.run_task(review="FAIL", FAKE_WRITES=STEPS + feature + writes)
                 self.assertEqual("Nobody has taken this task for a bug fix" in self.prompts["reviewfixes"], asked)
 
+    def test_reviewers_hear_that_no_bug_is_no_answer_once_the_change_needs_a_proof(self):
+        # A task asked for tests, and the writer found a bug with them. The test that proved it was there, but every
+        # reviewer wrote "no bug" because of the text of the task, which never passes then.
+        feature = f"code 'close();' '{ASSERTION}'\n"
+        for name, writes, needed in [("a cause is named", "", True), ("none is", 'rm "$AGENT_TASK_WORK/cause.md"\n', False)]:
+            with self.subTest(name):
+                self.run_task(review="FAIL", FAKE_WRITES=STEPS + feature + writes)
+                for stage in ("reviewtask", "reviewfixes"):
+                    self.assertEqual("This change needs a proof" in self.prompts[stage], needed, stage)
+
     def test_a_fix_that_names_a_cause_makes_no_bug_of_a_task_that_a_reviewer_took_for_a_feature(self):
         feature = STEPS + f"code 'close();' '{ASSERTION}'\n" + 'rm "$AGENT_TASK_WORK/cause.md"\n'
         # A branch with red checks is fixed before anybody has judged the task.
@@ -696,6 +706,19 @@ fn no_test() {}"""
         self.assertEqual(self.left["verdict"], "STOPPED\n")
         self.assertIn("Say what happens to the draft.", self.left["history.md"])
         self.assertEqual(patch, "", "nothing half-done goes on")
+
+    def test_a_writer_that_gives_up_with_red_tests_leaves_its_work_to_the_others(self):
+        result, stages, patch = self.run_task(
+            review="FAIL", FAKE_STOPS="The push 🙂 isn't finished.", FAKE_WRITES=f"""
+echo "$FAKE_CODE" > code
+echo "$FAKE_STOPS" > "$AGENT_TASK_WORK/stopped.md"
+mkdir -p "$AGENT_TASK_WORK/runs"
+echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+""", LAST_CALL="0", VERY_LAST_CALL="0", WRITE_LIMIT="100")
+        self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
+        self.assertIn("The push 🙂 isn't finished.", self.prompts["reviewtask"])
+        self.assertIn("fixed", patch)
+        self.assertEqual(self.left["verdict"], "PASS\n")
 
     def test_the_crates_of_the_task_are_built_while_the_model_reads(self):
         cases = [

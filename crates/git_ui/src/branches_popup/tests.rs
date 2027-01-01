@@ -758,6 +758,7 @@ mod checkout_outcomes;
 mod integrate_outcomes;
 mod labels;
 mod ref_outcomes;
+mod view_outcomes;
 
 #[gpui::test]
 async fn tags_can_be_marked_as_favorites(cx: &mut TestAppContext) {
@@ -1923,12 +1924,12 @@ fn fetch_failures_name_the_repository_only_with_several_repositories() {
         SharedString::from("api"),
         "fatal: could not read from remote".to_string(),
     )];
-    let single = delegate::fetch_result_notice(&failures, false);
+    let single = fetch_notice::fetch_result_notice(&failures, false);
     assert_eq!(single.title.as_deref(), Some("Fetch failed"));
     assert_eq!(&*single.message, "fatal: could not read from remote");
-    let several = delegate::fetch_result_notice(&failures, true);
+    let several = fetch_notice::fetch_result_notice(&failures, true);
     assert_eq!(&*several.message, "api: fatal: could not read from remote");
-    let success = delegate::fetch_result_notice(&[], true);
+    let success = fetch_notice::fetch_result_notice(&[], true);
     assert_eq!(success.title.as_deref(), Some("Fetch successful"));
     assert!(success.message.is_empty());
 
@@ -1939,7 +1940,7 @@ fn fetch_failures_name_the_repository_only_with_several_repositories() {
         ),
         (SharedString::from("мой репо"), String::new()),
     ];
-    let several = delegate::fetch_result_notice(&failures, true);
+    let several = fetch_notice::fetch_result_notice(&failures, true);
     assert_eq!(&*several.message, "api: fatal: could not read\nмой репо: ");
 }
 
