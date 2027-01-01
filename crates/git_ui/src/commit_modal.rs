@@ -32,14 +32,17 @@ const FOOTER_HEIGHT: Pixels = px(51.);
 /// The gap between the branch row, the message field and the lists below them.
 const SECTION_GAP: Pixels = px(12.);
 
+/// What the window that opened the dialog adds to it, present only when that
+/// window is not the editor's: the folder the commit goes to, named in the
+/// dialog, and one line that the agent may still change files.
+struct OpeningContext {
+    folder: std::path::PathBuf,
+    agent_working_note: Option<SharedString>,
+}
+
 pub struct CommitModal {
     git_panel: Entity<GitPanel>,
-    /// The folder the commit goes to, named in the dialog when it is not the project's
-    /// repository. `None` in the editor, where the branch row already says where it goes.
-    commit_folder: Option<std::path::PathBuf>,
-    /// One line that the agent may still change files, asked for by the window that
-    /// opened the dialog. `None` in the editor.
-    agent_working_note: Option<SharedString>,
+    opening_context: Option<OpeningContext>,
     message_field: Entity<InputField>,
     field_editor: Entity<Editor>,
     /// Stays the same when the editor is replaced, so that the modal layer keeps track of it.
@@ -265,12 +268,14 @@ impl CommitModal {
             }
             modal_layer.toggle_modal(window, cx, move |window, cx| {
                 let mut modal = CommitModal::new(git_panel, window, cx);
-                modal.commit_folder = Some(folder);
-                if agent_working {
-                    modal.agent_working_note = Some(SharedString::new_static(
-                        "The agent is still working here; files may still change.",
-                    ));
-                }
+                modal.opening_context = Some(OpeningContext {
+                    folder,
+                    agent_working_note: agent_working.then(|| {
+                        SharedString::new_static(
+                            "The agent is still working here; files may still change.",
+                        )
+                    }),
+                });
                 modal
             });
         });
@@ -328,8 +333,7 @@ impl CommitModal {
 
         Self {
             git_panel,
-            commit_folder: None,
-            agent_working_note: None,
+            opening_context: None,
             message_field,
             field_editor,
             focus_handle,

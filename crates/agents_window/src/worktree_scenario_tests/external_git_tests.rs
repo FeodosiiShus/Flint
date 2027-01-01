@@ -117,7 +117,7 @@ impl AgentsTest {
     /// Real time for the events of the file system to arrive, then test time for the reads
     /// that they ask for.
     #[allow(clippy::disallowed_methods)]
-    async fn let_time_pass(&mut self) {
+    pub(super) async fn let_time_pass(&mut self) {
         std::thread::sleep(Duration::from_millis(20));
         self.cx.executor().advance_clock(Duration::from_millis(500));
         self.cx.run_until_parked();

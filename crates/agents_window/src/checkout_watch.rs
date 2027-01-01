@@ -216,6 +216,10 @@ impl AgentsWindow {
                 checkouts.repository_roots_pending = pending;
                 this.checkouts = checkouts;
                 this.checkouts_folder = Some(folder.clone());
+                #[cfg(test)]
+                {
+                    this.checkout_shows += 1;
+                }
                 this.sync_sidebar(cx);
                 cx.notify();
                 Some((this.window_handle, form_is_stale))

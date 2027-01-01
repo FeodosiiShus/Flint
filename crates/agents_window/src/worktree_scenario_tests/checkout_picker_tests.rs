@@ -291,16 +291,28 @@ async fn a_failed_branch_worktree_creation_keeps_its_error(cx: &mut TestAppConte
     test.cx.simulate_input("remote-topic");
     wait_for_bounds(&mut test, "checkout-branch-origin/remote-topic").await;
     test.click("checkout-branch-origin/remote-topic");
+    // Captured before the start: the re-read it triggers on failure may already
+    // have been shown by the time the error is visible.
+    let shows_before = test.view.read_with(&test.cx, |this, _| this.checkout_shows);
     test.start().await;
     assert!(test.error().is_some(), "the failed fetch is shown");
 
-    for _ in 0..100 {
-        test.cx.run_until_parked();
-        test.cx
-            .executor()
-            .timer(std::time::Duration::from_millis(10))
-            .await;
+    // The failed start re-reads the folder's checkouts (`select_folder` →
+    // `read_checkouts` → `show_checkouts`); wait until that re-read has been
+    // shown before judging whether it kept the error. Showing is counted in
+    // tests because an unchanged listing replaces neither the checkouts nor
+    // the form's refs, so only the count proves the re-read landed.
+    for _ in 0..500 {
+        if test.view.read_with(&test.cx, |this, _| this.checkout_shows) > shows_before {
+            break;
+        }
+        test.let_time_pass().await;
     }
+    let shows_after = test.view.read_with(&test.cx, |this, _| this.checkout_shows);
+    assert!(
+        shows_after > shows_before,
+        "the checkouts are read again after the failed start ({shows_before} -> {shows_after})"
+    );
     test.draw();
     assert!(
         test.error().is_some(),

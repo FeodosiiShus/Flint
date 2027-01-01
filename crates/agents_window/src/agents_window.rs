@@ -866,6 +866,10 @@ pub struct AgentsWindow {
     selected_folder: Option<PathBuf>,
     checkouts: FolderCheckouts,
     checkouts_folder: Option<PathBuf>,
+    /// How often the folder's checkouts were shown, for tests: the re-read after
+    /// a failed start lands here even when nothing it lists changed.
+    #[cfg(test)]
+    checkout_shows: usize,
     /// How to start each harness, or `None` when it is not installed.
     installed: Vec<(Harness, Option<AgentCommand>)>,
     /// Whether `installed` is known yet: until then no harness is reported as missing.
@@ -1104,7 +1108,7 @@ impl AgentsWindow {
                 this.store.read(cx).flush()
             }),
             cx.on_release(|this, cx| {
-                git_ui::commit_dialog_forget_idle_in(&this.commit_layers.modal_layer(), cx);
+                git_ui_core::forget_idle_panels_in(&this.commit_layers.modal_layer(), cx);
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
                 this.clear_session_activity(cx);
@@ -1161,6 +1165,8 @@ impl AgentsWindow {
             selected_folder: None,
             checkouts: FolderCheckouts::default(),
             checkouts_folder: None,
+            #[cfg(test)]
+            checkout_shows: 0,
             installed: Harness::ALL
                 .iter()
                 .map(|harness| (*harness, None))

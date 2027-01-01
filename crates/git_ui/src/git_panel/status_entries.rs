@@ -5,8 +5,8 @@ use super::*;
 impl GitPanel {
     pub(crate) fn update_status_entries(&mut self, cx: &mut Context<Self>) {
         self.active_repository = self
-            .detached_repository
-            .clone()
+            .detached_repository()
+            .cloned()
             .or_else(|| self.project.read(cx).active_repository(cx));
         self.abandon_stale_amend(cx);
         self.status_entries.clear();

@@ -198,13 +198,13 @@ impl GitPanel {
     pub fn is_loading_commit_message(&self) -> bool {
         self.active_repository.is_some()
             && (self._commit_message_buffer_subscription.is_none()
-                || (self.detached_repository.is_some() && self.commit_buffer_error.is_some()))
+                || (self.is_detached() && self.commit_buffer_error.is_some()))
     }
 
     /// Whether the stand-in buffer is shown after a failed load, so nothing
     /// may commit from it: a detached panel, whose stand-in has no draft.
     pub(crate) fn commit_blocked_by_buffer_error(&self) -> bool {
-        self.detached_repository.is_some() && self.commit_buffer_error.is_some()
+        self.is_detached() && self.commit_buffer_error.is_some()
     }
 
     pub(super) fn message_has_template_or_merge_comment_lines(
@@ -284,7 +284,7 @@ impl GitPanel {
     pub(super) fn serialize(&mut self, cx: &mut Context<Self>) {
         // A detached panel borrowed a workspace only to open its dialog; its drafts
         // belong to no editor window, so they are not serialized under that workspace.
-        if self.detached_repository.is_some() {
+        if self.is_detached() {
             return;
         }
         let signoff_enabled = self.signoff_enabled;

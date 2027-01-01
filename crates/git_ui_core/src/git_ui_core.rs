@@ -125,6 +125,31 @@ pub fn open_file_history(
     opener(workspace, path, window, cx);
 }
 
+type IdlePanelForgetter = dyn Fn(&Entity<ModalLayer>, &mut App) + Send + Sync;
+
+struct IdlePanelForgetterGlobal(std::rc::Rc<IdlePanelForgetter>);
+
+impl Global for IdlePanelForgetterGlobal {}
+
+/// Installs what forgets the idle detached panels hosted in a layer, so a window
+/// that hosts one can drop it without depending on the crate that owns it.
+pub fn set_idle_panel_forgetter(
+    forgetter: impl Fn(&Entity<ModalLayer>, &mut App) + Send + Sync + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(IdlePanelForgetterGlobal(Rc::new(forgetter)));
+}
+
+/// Forgets the idle detached panels hosted in `layer`; a no-op until installed.
+pub fn forget_idle_panels_in(layer: &Entity<ModalLayer>, cx: &mut App) {
+    if let Some(forgetter) = cx
+        .try_global::<IdlePanelForgetterGlobal>()
+        .map(|g| g.0.clone())
+    {
+        forgetter(layer, cx);
+    }
+}
+
 /// Opens the commit dialog for `repository`, over the window that asked, naming `folder`
 /// as the folder it commits in. Installed by the crate that owns the dialog; until then
 /// [`open_commit_dialog_with_panel`] is a no-op. The caller decides which repository a

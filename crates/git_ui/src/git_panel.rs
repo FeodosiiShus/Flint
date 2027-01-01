@@ -17,6 +17,7 @@ use crate::git_tool_window::GitToolWindow;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
 mod commit_buffer;
 mod commit_button;
+mod detached;
 mod detached_idle;
 mod register_actions;
 mod status_entries;
@@ -318,13 +319,8 @@ pub struct GitPanel {
     /// repository, so that text typed for one can't reach another.
     loading_commit_buffers: HashMap<EntityId, Entity<Buffer>>,
     pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
-    /// Set only on the panel a commit dialog of another window owns: the one repository
-    /// it works in, instead of the project's active one, for its whole life.
-    pub(crate) detached_repository: Option<Entity<Repository>>,
-    /// The layer of the window that opened this panel's dialog, hosting its
-    /// remote work. `None` for a plain editor panel.
-    pub(crate) remote_host: Option<(Entity<ModalLayer>, gpui::AnyWindowHandle)>,
-    pub(crate) detached_work_pending: bool,
+    /// Set only on the panel a commit dialog of another window owns.
+    pub(crate) detached: Option<detached::DetachedPanel>,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
     /// The hidden Git Commit Message language, whose # lines are message text, not comments.
@@ -538,9 +534,7 @@ impl GitPanel {
                 reopen_commit_buffer_task: Task::ready(()),
                 loading_commit_buffers: HashMap::default(),
                 pending_commit_modal: None,
-                detached_repository: detached,
-                remote_host: None,
-                detached_work_pending: false,
+                detached: detached.map(detached::DetachedPanel::new),
                 workspace: workspace_handle,
                 commit_template: None,
                 git_commit_message_language: None,
@@ -897,13 +891,13 @@ impl GitPanel {
         let options = self.commit_options();
         let Some(completion) = self.commit_changes_with_completion(options, false, window, cx)
         else {
-            if self.detached_repository.is_some() {
+            if self.is_detached() {
                 crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
             }
             return;
         };
-        if self.detached_repository.is_some() {
-            self.detached_work_pending = true;
+        if self.is_detached() {
+            self.set_detached_work_pending(true);
             crate::commit_dialog::remember(&cx.entity(), cx);
         }
         let window_handle = window.window_handle();
@@ -934,8 +928,8 @@ impl GitPanel {
                     Ok(false) => {
                         // The push never started; nothing else will forget it.
                         if let Err(error) = this.update(cx, |this, cx| {
-                            this.detached_work_pending = false;
-                            if this.detached_repository.is_some() {
+                            this.set_detached_work_pending(false);
+                            if this.is_detached() {
                                 crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
                             }
                         }) {
@@ -945,8 +939,8 @@ impl GitPanel {
                     Err(error) => {
                         log::error!("could not start the push of a detached panel: {error:#}");
                         if let Err(error) = this.update(cx, |this, cx| {
-                            this.detached_work_pending = false;
-                            if this.detached_repository.is_some() && this.is_detached_idle() {
+                            this.set_detached_work_pending(false);
+                            if this.is_detached() && this.is_detached_idle() {
                                 crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
                             }
                         }) {
@@ -956,8 +950,8 @@ impl GitPanel {
                 }
             } else {
                 if let Err(error) = this.update(cx, |this, cx| {
-                    this.detached_work_pending = false;
-                    if this.detached_repository.is_some() {
+                    this.set_detached_work_pending(false);
+                    if this.is_detached() {
                         crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
                     }
                 }) {
@@ -1713,7 +1707,7 @@ impl GitPanel {
     ) {
         if let Some(repository) = self.active_repository.clone()
             && !self.push_repository(repository, force_push, select_remote, window, cx)
-            && self.detached_repository.is_some()
+            && self.is_detached()
         {
             crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
         }
@@ -1750,7 +1744,7 @@ impl GitPanel {
             }
         };
         let remote = self.get_remote(repo.clone(), select_remote, true, window, cx);
-        let remote_host = self.remote_host.clone();
+        let remote_host = self.remote_host().cloned();
         let context = BranchContext::new(self.workspace.clone(), repo);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -1871,7 +1865,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> AskPassDelegate {
         let workspace = self.workspace.clone();
-        let layer = self.remote_host.as_ref().map(|(layer, _)| layer.clone());
+        let layer = self.remote_host().map(|(layer, _)| layer.clone());
         let operation = operation.into();
         let window = window.window_handle();
         AskPassDelegate::new_with_cancellation(
@@ -1935,8 +1929,8 @@ impl GitPanel {
 
     fn clear_remote_operation(&mut self, cx: &mut Context<Self>) {
         self.pending_remote_operation.take();
-        self.detached_work_pending = false;
-        if self.detached_repository.is_some() {
+        self.set_detached_work_pending(false);
+        if self.is_detached() {
             crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
         }
         cx.notify();
@@ -1951,7 +1945,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> impl Future<Output = anyhow::Result<Option<Remote>>> + use<> {
         let workspace = self.workspace.clone();
-        let layer = self.remote_host.as_ref().map(|(layer, _)| layer.clone());
+        let layer = self.remote_host().map(|(layer, _)| layer.clone());
         let mut cx = window.to_async(cx);
 
         async move {
@@ -2044,8 +2038,8 @@ impl GitPanel {
 
     fn schedule_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let new_active_repository = self
-            .detached_repository
-            .clone()
+            .detached_repository()
+            .cloned()
             .or_else(|| self.project.read(cx).active_repository(cx));
         let active_repository_changed = self.active_repository.as_ref().map(Entity::entity_id)
             != new_active_repository.as_ref().map(Entity::entity_id);

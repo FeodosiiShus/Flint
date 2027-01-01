@@ -47,9 +47,9 @@ pub(crate) fn stash_draft_and_forget_idle(
     entity: &Entity<GitPanel>,
     cx: &mut App,
 ) {
-    if panel.detached_repository.is_some() && panel.is_loading_commit_message() {
+    if panel.is_detached() && panel.is_loading_commit_message() {
         let draft = panel.commit_message_buffer(cx).read(cx).text();
-        let folder = panel.detached_repository.as_ref().map(|repository| {
+        let folder = panel.detached_repository().map(|repository| {
             repository
                 .read(cx)
                 .work_directory_abs_path
@@ -73,10 +73,7 @@ pub(crate) fn forget_idle_hosted_in(layer: &Entity<ModalLayer>, cx: &mut App) {
     let panels: Vec<Entity<GitPanel>> = cx.global_mut::<DetachedPanels>().alive.clone();
     for panel in panels {
         let hosted = panel.read_with(cx, |panel, _| {
-            panel
-                .remote_host
-                .as_ref()
-                .is_some_and(|(host, _)| host == layer)
+            panel.remote_host().is_some_and(|(host, _)| host == layer)
         });
         if !hosted {
             continue;
@@ -170,7 +167,7 @@ pub(crate) fn open_dialog(
         })?;
     remember(&panel, cx);
     panel.update(cx, |panel, _| {
-        panel.remote_host = Some((modal_layer.clone(), window.window_handle()));
+        panel.set_remote_host(Some((modal_layer.clone(), window.window_handle())));
     });
     if modal_layer.read(cx).has_active_modal() {
         return Ok((workspace, panel));
