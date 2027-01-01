@@ -196,7 +196,7 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(self.proof("shown").strip(), "editor tests::menu_closes")
         facts = self.proof("facts")
         self.assertIn("- editor tests::menu_closes: qualifies", facts)
-        self.assertIn("- 3 more tests do not qualify", facts, "the reviewer knows that the list is cut")
+        self.assertIn("- 3 more tests are left out here", facts, "the reviewer knows that the list is cut")
 
     def test_it_runs_only_the_new_tests_and_only_while_proof_is_missing(self):
         source = CRATE + "src/editor.rs"
