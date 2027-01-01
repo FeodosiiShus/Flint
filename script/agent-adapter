@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The adapter for the workflow "Agent task", which doesn't use it yet: nginx holds the key of the model's
-# provider and passes requests on to it, and the writer gets an address and a token that only this adapter
-# takes. It keeps the key from the writer only if the writer is another user, without sudo and without the
-# container engine: https://github.com/FeodosiiShus/Flint/issues/795
+# The adapter for the workflow "Agent task": nginx holds the key of the model's provider and passes requests
+# on to it, and a session gets an address and a token that only this adapter takes. It keeps the key from the
+# session only if that can read neither the folder nor the processes of the adapter: script/agent-omp runs omp
+# in a namespace for that. https://github.com/FeodosiiShus/Flint/issues/795
 #
 # Usage: script/agent-adapter start <folder> <port> <provider host:port> <provider path> [<CA file>]
 #        script/agent-adapter token <seconds that it is valid>
@@ -109,6 +109,25 @@ http {
             limit_req zone=run burst=$((most - 1)) nodelay;
             limit_req_status 403;
             proxy_pass https://provider${path}/v1/messages/count_tokens;
+        }
+        # omp asks in the form that the model has, and for the models that there are.
+        location = /v1/chat/completions {
+            limit_except POST { deny all; }
+            limit_req zone=run burst=$((most - 1)) nodelay;
+            limit_req_status 403;
+            proxy_pass https://provider${path}/v1/chat/completions;
+        }
+        location = /v1/responses {
+            limit_except POST { deny all; }
+            limit_req zone=run burst=$((most - 1)) nodelay;
+            limit_req_status 403;
+            proxy_pass https://provider${path}/v1/responses;
+        }
+        location = /v1/models {
+            limit_except GET { deny all; }
+            limit_req zone=run burst=$((most - 1)) nodelay;
+            limit_req_status 403;
+            proxy_pass https://provider${path}/v1/models;
         }
         location / {
             return 404 '{"type":"error","error":{"type":"not_found_error","message":"adapter: this path is not passed on"}}';
