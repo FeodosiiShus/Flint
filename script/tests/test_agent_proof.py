@@ -181,6 +181,23 @@ class ProofTest(unittest.TestCase):
                     said = "As on main, because they don't build with its code: crates/editor/src/probe.rs"
                     self.assertEqual(said in facts, name.startswith("other test code"), facts)
 
+    def test_the_test_that_proves_the_bug_is_named_also_when_many_others_come_before_it(self):
+        source = CRATE + "src/editor.rs"
+        others = [f"a_case_{letter}" for letter in "abcdefghij"]
+        tests = "".join(TEST.replace("menu_closes", name) for name in [*others, "menu_closes"])
+        self.repository({source: PRODUCTION}, {source: PRODUCTION + tests})
+        for code, result in [(PRODUCTION, "FAIL"), (FIXED, "PASS")]:
+            self.write({source: code + tests})
+            self.git("add", "--all")
+            log = self.work / "log"
+            log.write_text("".join(f"    PASS [   0.005s] (1/1) editor tests::{name}\n" for name in others)
+                           + f"    {result} [   0.005s] (1/1) editor tests::menu_closes\n")
+            self.proof("record", str(log), self.git("write-tree").strip())
+        self.assertEqual(self.proof("shown").strip(), "editor tests::menu_closes")
+        facts = self.proof("facts")
+        self.assertIn("- editor tests::menu_closes: qualifies", facts)
+        self.assertIn("- 3 more tests do not qualify", facts, "the reviewer knows that the list is cut")
+
     def test_it_runs_only_the_new_tests_and_only_while_proof_is_missing(self):
         source = CRATE + "src/editor.rs"
         self.repository({source: PRODUCTION}, {source: FIXED + TEST})
