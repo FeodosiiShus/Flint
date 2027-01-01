@@ -5,6 +5,7 @@ extend-exclude = [
   # Misspellings that the spelling correction of predictive typing is tested with.
   "crates/predictive_text/src/tests.rs",
   "crates/predictive_text/src/ngram/hygiene.rs",
+  "crates/predictive_text/src/ngram/hygiene_tests.rs",
   "crates/agents_window/src/typing/engine.rs",
   "crates/agents_window/src/thread_view/composer_tests/typing_tests.rs",
   "crates/agents_window/src/typing/engine.rs",
