@@ -45,18 +45,17 @@ impl Inspector {
     }
 
     pub(crate) fn set_filter(&mut self, query: String, cx: &mut Context<Self>) {
-        self.file_tree.filter.set_query(query);
+        let trimmed = query.trim().to_string();
+        self.file_tree.filter.begin_search(query);
         self.file_tree.display.invalidate_rows();
-        let query = self.file_tree.filter.trimmed_query();
-        if query.is_empty() {
+        if trimmed.is_empty() {
             self.file_tree.filter.cancel_running();
             self.file_tree.filter.finish_empty_search();
             self.file_tree.selection.clear();
             cx.notify();
             return;
         }
-        self.file_tree.filter.begin_search();
-        self.start_filter_search(query, false, cx);
+        self.start_filter_search(trimmed, false, cx);
         cx.notify();
     }
 
@@ -123,13 +122,16 @@ impl Inspector {
                     }
                 }
                 let selected = keep_selection
-                    .then(|| this.file_tree.selection.focused.clone())
+                    .then(|| this.file_tree.selection.focused().map(Path::to_path_buf))
                     .flatten()
                     .filter(|selected| results.iter().any(|result| &result.path == selected))
                     .or_else(|| results.first().map(|result| result.path.clone()));
-                this.file_tree.selection.focused = selected;
+                match selected {
+                    Some(path) => this.file_tree.selection.focus(&path),
+                    None => this.file_tree.selection.clear_focused(),
+                }
                 if !keep_selection {
-                    this.file_tree.selection.marked.clear();
+                    this.file_tree.selection.clear_marks();
                     this.file_tree.display.scroll_to_top();
                 }
                 this.file_tree.filter.finish_search(FinishedSearch {
@@ -157,8 +159,8 @@ impl Inspector {
     }
 
     pub(crate) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_tree.selection.focused = None;
-        self.file_tree.selection.marked.clear();
+        self.file_tree.selection.clear_focused();
+        self.file_tree.selection.clear_marks();
         self.file_tree.filter.clear_editor(window, cx);
         self.file_tree
             .filter
@@ -174,7 +176,8 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_tree.filter.query().is_empty() && self.file_tree.selection.focused.is_none() {
+        if self.file_tree.filter.query().is_empty() && self.file_tree.selection.focused().is_none()
+        {
             cx.propagate();
         } else {
             self.clear_filter(window, cx);

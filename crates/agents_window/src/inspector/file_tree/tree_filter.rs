@@ -14,7 +14,7 @@ pub(in crate::inspector) struct FinishedSearch {
     pub(in crate::inspector) building: bool,
 }
 
-pub(in crate::inspector) struct TreeFilter {
+pub(crate) struct TreeFilter {
     editor: Entity<Editor>,
     query: String,
     results: Vec<FilterMatch>,
@@ -62,12 +62,30 @@ impl TreeFilter {
         !self.query.trim().is_empty()
     }
 
-    pub(in crate::inspector) fn set_query(&mut self, query: String) {
+    pub(in crate::inspector) fn begin_search(&mut self, query: String) {
         self.query = query;
+        self.results.clear();
+        self.searching = true;
     }
 
-    pub(in crate::inspector) fn trimmed_query(&self) -> String {
-        self.query.trim().to_string()
+    pub(in crate::inspector) fn focus_editor(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<crate::inspector::Inspector>,
+    ) {
+        self.editor.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Whether the filter field has the focus, and whether it is being
+    /// searched in (focused with text).
+    pub(in crate::inspector) fn focus_state(
+        &self,
+        window: &gpui::Window,
+        cx: &gpui::App,
+    ) -> (bool, bool) {
+        let focused = self.editor.focus_handle(cx).is_focused(window);
+        let searching = focused && !self.editor.read(cx).text(cx).trim().is_empty();
+        (focused, searching)
     }
 
     pub(in crate::inspector) fn clear_editor(
@@ -78,11 +96,6 @@ impl TreeFilter {
         self.editor.update(cx, |editor, cx| {
             editor.set_text("", window, cx);
         });
-    }
-
-    pub(in crate::inspector) fn begin_search(&mut self) {
-        self.results.clear();
-        self.searching = true;
     }
 
     pub(in crate::inspector) fn results(&self) -> &[FilterMatch] {
@@ -106,7 +119,7 @@ impl TreeFilter {
             self.outdated = true;
             return None;
         }
-        let query = self.trimmed_query();
+        let query = self.query.trim().to_string();
         if query.is_empty() {
             return None;
         }

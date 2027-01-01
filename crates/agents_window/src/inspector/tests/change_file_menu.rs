@@ -64,7 +64,7 @@ async fn the_tree_gives_way_to_a_file_in_a_narrow_panel(cx: &mut TestAppContext)
     let (inspector, cx) = open_inspector(fs, None, cx);
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.placed_width = Some(px(342.));
-        inspector.request_tree(cx);
+        inspector.file_tree.display.request(cx);
         inspector.open_file(path("README.md"), window, cx);
     });
     cx.run_until_parked();

@@ -32,7 +32,7 @@ fn tab_editor(inspector: &Inspector, file: &Path) -> Option<Entity<SplittableEdi
 }
 
 fn request_tree(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) {
-    inspector.update(cx, |inspector, cx| inspector.request_tree(cx));
+    inspector.update(cx, |inspector, cx| inspector.file_tree.display.request(cx));
     cx.run_until_parked();
     draw(cx);
 }
@@ -345,7 +345,11 @@ async fn f2_renames_the_selected_tree_row_with_the_tree_key_context(cx: &mut Tes
     request_tree(&inspector, cx);
     click_at(cx, "inspector-tree-b.txt");
     cx.update(|window, cx| {
-        let context = inspector.read(cx).tree_key_context(window, cx);
+        let context = inspector.read(cx).file_tree.key_context(
+            window,
+            cx,
+            inspector.read(cx).name_edit().is_some(),
+        );
         assert!(context.contains("InspectorTree"));
     });
     cx.simulate_keystrokes("f2");
@@ -448,7 +452,7 @@ async fn a_deleted_file_in_a_folder_with_one_subfolder_keeps_its_row(cx: &mut Te
         .await
         .expect("the file is there");
     inspector.update(cx, |inspector, cx| {
-        inspector.reload_directory(&path("src"), cx);
+        super::super::file_tree::reload_directory(inspector, &path("src"), cx);
     });
     cx.run_until_parked();
     set_inspector_changes(

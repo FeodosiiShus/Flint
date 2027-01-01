@@ -14,8 +14,8 @@ use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ImageSource, Pixels, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, px,
-    uniform_list,
+    ImageSource, KeyContext, Pixels, ScrollHandle, SharedString, Subscription, Task, WeakEntity,
+    Window, px, uniform_list,
 };
 use language::{Buffer, LanguageRegistry};
 use media_viewer::{ImageView, VideoView};
@@ -46,7 +46,7 @@ mod disk_sync;
 mod disk_watch;
 mod editor_files;
 mod file_actions;
-mod file_tree;
+pub(crate) mod file_tree;
 mod file_view;
 mod media;
 mod messages;
@@ -418,7 +418,7 @@ impl Inspector {
             self.active_file = Some(path);
         }
         if self.file_tree.settings.auto_reveal_entries() {
-            self.reveal_in_tree(&reveal_path, cx);
+            file_tree::reveal_path(self, &reveal_path, cx);
         }
         cx.notify();
     }
@@ -574,7 +574,7 @@ impl Render for Inspector {
         }
         self.loading.set_loading(self.is_loading(), cx);
         let width = self.width(window);
-        let show_tree = self.shows_tree();
+        let show_tree = self.file_tree.display.shows_tree();
         let shown_file = match &self.shown_before {
             Some(before) if !self.loading.placeholder_visible() => before,
             Some(_) | None => &self.active_file,

@@ -1,18 +1,18 @@
 use super::*;
 use crate::text_style::{AgentText, text_field};
 use editor::{EditorEvent, MultiBufferOffset};
-use fs::{CopyOptions, CreateOptions, RemoveOptions, RenameOptions, copy_recursive};
-use gpui::{PromptLevel, ScrollStrategy};
+use fs::copy_recursive;
+use gpui::ScrollStrategy;
 use util::{paths::PathStyle, rel_path::RelPath};
 
 use super::file_tree::TreeRow;
 
-mod helpers;
+pub(super) mod helpers;
 mod menus;
-pub(super) use helpers::same_path_ignoring_case;
 use helpers::{
-    disjoint_paths, duplicate_one, name_edit_selection_end, refuse_unsaved_changes, removal_detail,
-    rename_case_only, resolve_edit_name, show_error,
+    NameEditTarget, case_only_change, disjoint_paths, duplicate_one, name_edit_selection_end,
+    partition_existing_paths, refuse_unsaved_changes, resolve_edit_name, resolve_name_target,
+    show_error, spawn_name_edit, spawn_trash_confirmation,
 };
 pub(crate) use menus::{
     PathMenuAction, PathMenuActions, extend_path_menu, path_menu, reveal_in_file_manager,
@@ -53,11 +53,6 @@ pub(super) struct FileActions {
     name_editor: Entity<Editor>,
     validation: ValidationState,
     _name_subscription: Subscription,
-}
-
-enum NameEditOutcome {
-    Created { path: PathBuf, is_directory: bool },
-    Renamed { from: PathBuf, to: PathBuf },
 }
 
 impl FileActions {
@@ -237,21 +232,12 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vanished = paths
-            .iter()
-            .filter(|path| !self.fs.path_exists(path))
-            .cloned()
-            .collect::<Vec<_>>();
+        let (vanished, paths) = partition_existing_paths(self.fs.as_ref(), paths);
         if !vanished.is_empty() {
-            self.forget_selection_under(&vanished);
-            self.remove_paths_from_filter(&vanished);
+            self.file_tree.forget_selection_under(&vanished);
+            self.file_tree.remove_paths_from_filter(&vanished);
             cx.notify();
         }
-        let existing = paths
-            .into_iter()
-            .filter(|path| self.fs.path_exists(path))
-            .collect();
-        let paths = disjoint_paths(existing);
         if paths.is_empty() {
             return;
         }
@@ -262,81 +248,7 @@ impl Inspector {
             refuse_unsaved_changes(path, "moving it to Trash", window, cx);
             return;
         }
-        let names = paths.iter().map(|path| file_name(path)).collect::<Vec<_>>();
-        let message = match names.as_slice() {
-            [name] => format!("Do you want to trash “{name}”?"),
-            _ => format!("Do you want to trash the following {} files?", names.len()),
-        };
-        let detail = removal_detail(&names, cx);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            detail.as_deref(),
-            &["Trash", "Cancel"],
-            cx,
-        );
-        let fs = self.fs.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
-            let (trashed, failures) = cx
-                .background_spawn(async move {
-                    let mut trashed = Vec::new();
-                    let mut failures = Vec::new();
-                    for path in paths {
-                        match fs
-                            .trash(
-                                &path,
-                                RemoveOptions {
-                                    recursive: true,
-                                    ignore_if_not_exists: false,
-                                },
-                            )
-                            .await
-                        {
-                            Ok(_) => trashed.push(path),
-                            Err(error) => failures.push((path, format!("{error:#}"))),
-                        }
-                    }
-                    (trashed, failures)
-                })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                this.forget_selection_under(&trashed);
-                this.remove_paths_from_filter(&trashed);
-                for path in &trashed {
-                    this.close_tabs_under(path, window, cx);
-                    if let Some(parent) = path.parent() {
-                        this.reload_directory(parent, cx);
-                    }
-                }
-                if !trashed.is_empty() {
-                    this.check_deleted_files(window, cx);
-                }
-                if !failures.is_empty() {
-                    let total = trashed.len() + failures.len();
-                    let message = if failures.len() == 1 && total == 1 {
-                        "Could not move the file to Trash".to_string()
-                    } else {
-                        format!(
-                            "Could not move {} of {} files to Trash",
-                            failures.len(),
-                            total
-                        )
-                    };
-                    let detail = failures
-                        .into_iter()
-                        .map(|(path, error)| format!("{}: {error}", path.display()))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    show_error(window, cx, &message, Some(detail));
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        spawn_trash_confirmation(self, window, cx, paths);
     }
 
     pub(super) fn duplicate_paths(
@@ -367,11 +279,12 @@ impl Inspector {
             this.update_in(cx, |this, window, cx| {
                 for (_, target) in &created {
                     if let Some(parent) = target.parent() {
-                        this.reload_directory(parent, cx);
+                        super::file_tree::reload_directory(this, parent, cx);
                     }
                 }
                 if let Some((_, last)) = created.last() {
-                    this.select_path(last, cx);
+                    let rows = this.tree_rows();
+                    this.file_tree.select_path(last, &rows);
                 }
                 if !failures.is_empty() {
                     let detail = failures
@@ -443,9 +356,8 @@ impl Inspector {
             self.file_tree.listings.expand(&ancestor);
             self.load_directory(ancestor, cx);
         }
-        if replaces.is_none() {
-            self.reload_directory(&directory, cx);
-        }
+        let reloads = replaces.is_none();
+        let edit_directory = directory.clone();
         self.file_actions.name_editor.update(cx, |editor, cx| {
             editor.set_text(name, window, cx);
             editor.change_selections(Default::default(), window, cx, |selections| {
@@ -461,6 +373,9 @@ impl Inspector {
         });
         self.file_actions.validation = ValidationState::None;
         self.file_tree.display.invalidate_rows();
+        if reloads {
+            super::file_tree::reload_directory(self, &edit_directory, cx);
+        }
         let shows_name_edit = self
             .tree_rows()
             .iter()
@@ -537,137 +452,17 @@ impl Inspector {
         if matches!(self.file_actions.validation, ValidationState::Error(_)) {
             return;
         }
-        let Some((relative, ends_with_separator)) = resolve_edit_name(&filename) else {
-            self.file_actions.validation = ValidationState::Warning(
-                "File or directory name contains leading or trailing whitespace.".to_string(),
-            );
-            cx.notify();
-            return;
-        };
-        let is_directory = edit.is_directory || (edit.replaces.is_none() && ends_with_separator);
-        let target = edit.directory.join(&relative);
-        if let Some(replaces) = &edit.replaces {
-            if *replaces == target {
-                self.cancel_name_edit(window, cx);
-                return;
+        match resolve_name_target(self.fs.as_ref(), &edit, &filename) {
+            NameEditTarget::Ready(ready) => spawn_name_edit(self, window, cx, ready),
+            NameEditTarget::Cancel => self.cancel_name_edit(window, cx),
+            NameEditTarget::Taken(relative) => self.taken_name_error(&relative, cx),
+            NameEditTarget::Unresolvable => {
+                self.file_actions.validation = ValidationState::Warning(
+                    "File or directory name contains leading or trailing whitespace.".to_string(),
+                );
+                cx.notify();
             }
-            if self.fs.path_exists(&target) && !self.is_case_only_change(replaces, &target) {
-                self.taken_name_error(&relative, cx);
-                return;
-            }
-        } else if self.fs.path_exists(&target) {
-            self.taken_name_error(&relative, cx);
-            return;
         }
-        let case_only = edit
-            .replaces
-            .as_ref()
-            .is_some_and(|replaces| self.is_case_only_change(replaces, &target));
-        let old_name = edit.replaces.as_deref().map(file_name).unwrap_or_default();
-        let failure_message = match (&edit.replaces, is_directory) {
-            (Some(_), _) => format!("Could not rename “{old_name}”"),
-            (None, true) => "Could not create the folder".to_string(),
-            (None, false) => "Could not create the file".to_string(),
-        };
-        let base_directory = edit.directory;
-        let replaces = edit.replaces;
-        self.finish_name_edit(window, cx);
-        let fs = self.fs.clone();
-        let operation = cx.background_spawn(async move {
-            if let Some(from) = replaces {
-                if case_only {
-                    rename_case_only(fs.as_ref(), &from, &target).await?;
-                } else {
-                    if fs.metadata(&target).await?.is_some() {
-                        anyhow::bail!("“{}” already exists.", target.display());
-                    }
-                    fs.rename(
-                        &from,
-                        &target,
-                        RenameOptions {
-                            overwrite: false,
-                            ignore_if_exists: false,
-                            create_parents: true,
-                        },
-                    )
-                    .await?;
-                }
-                Ok::<_, anyhow::Error>(NameEditOutcome::Renamed { from, to: target })
-            } else {
-                if is_directory {
-                    if fs.metadata(&target).await?.is_some() {
-                        anyhow::bail!("“{}” already exists.", target.display());
-                    }
-                    fs.create_dir(&target).await?;
-                } else {
-                    if let Some(parent) = target.parent() {
-                        fs.create_dir(parent).await?;
-                    }
-                    fs.create_file(
-                        &target,
-                        CreateOptions {
-                            overwrite: false,
-                            ignore_if_exists: false,
-                        },
-                    )
-                    .await?;
-                }
-                Ok(NameEditOutcome::Created {
-                    path: target,
-                    is_directory,
-                })
-            }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = operation.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(NameEditOutcome::Created { path, is_directory }) => {
-                    this.reload_directory(&base_directory, cx);
-                    if let Some(parent) = path.parent()
-                        && parent != base_directory
-                    {
-                        this.reload_directory(parent, cx);
-                    }
-                    this.reveal_in_tree(&path, cx);
-                    this.select_path(&path, cx);
-                    if !is_directory {
-                        this.open_file(path, window, cx);
-                    }
-                    cx.notify();
-                }
-                Ok(NameEditOutcome::Renamed { from, to }) => {
-                    this.rename_tabs(&from, &to, cx);
-                    this.forget_selection_under(std::slice::from_ref(&from));
-                    this.rename_tree_state(&from, &to);
-                    let old_parent = from
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_else(|| base_directory.clone());
-                    let new_parent = to
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_else(|| base_directory.clone());
-                    this.reload_directory(&old_parent, cx);
-                    if new_parent != old_parent {
-                        this.reload_directory(&new_parent, cx);
-                    }
-                    if base_directory != old_parent && base_directory != new_parent {
-                        this.reload_directory(&base_directory, cx);
-                    }
-                    this.reveal_in_tree(&to, cx);
-                    this.select_path(&to, cx);
-                    this.sync_disk_watch(cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    show_error(window, cx, &failure_message, Some(format!("{error:#}")));
-                    this.reload_directory(&base_directory, cx);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn taken_name_error(&mut self, relative: &Path, cx: &mut Context<Self>) {
@@ -736,7 +531,7 @@ impl Inspector {
     }
 
     fn is_case_only_change(&self, old: &Path, new: &Path) -> bool {
-        old != new && !self.fs.is_path_case_sensitive(new) && same_path_ignoring_case(old, new)
+        case_only_change(self.fs.as_ref(), old, new)
     }
 
     fn is_directory_in_listings(&self, path: &Path) -> bool {

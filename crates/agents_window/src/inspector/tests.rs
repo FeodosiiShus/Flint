@@ -119,7 +119,7 @@ fn open_inspector(
             window,
             cx,
         );
-        inspector.request_tree(cx);
+        inspector.file_tree.display.request(cx);
         inspector
     })
 }
@@ -207,13 +207,25 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     inspector.update(cx, |inspector, cx| {
-        inspector.toggle_directory(path("src"), cx);
+        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+            for directory in to_load {
+                inspector.load_directory(directory, cx);
+            }
+        }
+        inspector.sync_disk_watch(cx);
+        cx.notify();
     });
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
         assert!(inspector.file_tree.listings.is_expanded(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
-        inspector.toggle_directory(path("src"), cx);
+        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+            for directory in to_load {
+                inspector.load_directory(directory, cx);
+            }
+        }
+        inspector.sync_disk_watch(cx);
+        cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
     });
 }
@@ -781,7 +793,7 @@ fn open_inspector_with_thread(
             window,
             cx,
         );
-        inspector.request_tree(cx);
+        inspector.file_tree.display.request(cx);
         inspector
     })
 }
@@ -1159,13 +1171,31 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
-        inspector.toggle_directory(path("src"), cx);
+        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+            for directory in to_load {
+                inspector.load_directory(directory, cx);
+            }
+        }
+        inspector.sync_disk_watch(cx);
+        cx.notify();
     });
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
-        inspector.toggle_directory(path("src"), cx);
+        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+            for directory in to_load {
+                inspector.load_directory(directory, cx);
+            }
+        }
+        inspector.sync_disk_watch(cx);
+        cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
-        inspector.toggle_directory(path("src"), cx);
+        if let Some(to_load) = inspector.file_tree.toggle_directory(&path("src")) {
+            for directory in to_load {
+                inspector.load_directory(directory, cx);
+            }
+        }
+        inspector.sync_disk_watch(cx);
+        cx.notify();
         assert!(inspector.file_tree.listings.is_expanded(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
     });
