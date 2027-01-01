@@ -181,6 +181,10 @@ class ProofTest(unittest.TestCase):
         self.repository({source: PRODUCTION}, {source: FIXED})
         self.proof("prove")
         self.assertFalse(self.runs.exists(), "there is no new test")
+        self.repository({source: PRODUCTION}, {source: FIXED + TEST})
+        (self.work / "proof-seconds").write_text("900")
+        self.proof("prove")
+        self.assertFalse(self.runs.exists(), "the time for proofs is used up")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@ with the code outside tests as on main, and passed, unchanged, with the fix.
 
   agent-proof prove    if no run shows that yet, runs the new and changed tests on the code of main with
                        only the test code of the change, for at most PROOF_LIMIT seconds, and then with
-                       the change. The code is as before when it returns.
+                       the change. The code is as before when it returns. All calls of a task on one machine take at
+                       most PROOF_TOTAL seconds together.
   agent-proof record <log of cargo-nextest> <tree of the code that ran>
   agent-proof facts    says what each new or extended test has proven, for the reviewer
   agent-proof shown    names those that failed without the fix and passed with it
@@ -411,8 +412,15 @@ def prove():
     cases = new_cases(tree)
     if not cases or any(proven for _, proven, _ in proofs()):
         return
+    # The job has little time to spare beyond its stages. The file stays on this machine.
+    spent_file = Path(os.environ["AGENT_TASK_WORK"], "proof-seconds")
+    spent = int(spent_file.read_text()) if spent_file.exists() else 0
+    left = min(int(os.environ.get("PROOF_LIMIT", "600")), int(os.environ.get("PROOF_TOTAL", "900")) - spent)
+    if left <= 0:
+        print("The time for proofs is used up.", file=sys.stderr)
+        return
     started = time.monotonic()
-    deadline = started + int(os.environ.get("PROOF_LIMIT", "600"))
+    deadline = started + left
     Path(os.environ["AGENT_TASK_WORK"], "runs").mkdir(parents=True, exist_ok=True)
     main = main_with_tests(tree)
     ran = all(entry.get("main_tree") != main for entry in records())
@@ -435,6 +443,7 @@ def prove():
         if not run_tests(again, log, deadline):
             record(log, tree)
     if ran:
+        spent_file.write_text(str(spent + round(time.monotonic() - started)))
         print(f"The proof took {time.monotonic() - started:.0f} s.", file=sys.stderr)
 
 

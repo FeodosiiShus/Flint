@@ -32,6 +32,7 @@ while [ "$#" -gt 0 ]; do
     --resume) session="continued"; test -e "$FAKE_SESSION-$2"; shift ;;
     --output-format) output="$2"; shift ;;
     --verbose) verbose=yes ;;
+    --add-dir) echo "$2" >> "$FAKE_STAGES.added"; shift ;;
     "Read(//proc/**)") proc=closed ;;
     --allowedTools) unattended=yes ;;
   esac
@@ -345,6 +346,8 @@ class AgentTaskTest(unittest.TestCase):
         self.prompts = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.prompt-*")}
         self.left = {path.name: path.read_text() for path in work.iterdir() if path.is_file()}
         self.rules = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.rules-*")}
+        added = root / "stages.added"
+        self.added = set(added.read_text().split()) if added.exists() else set()
         received = root / "stages.message"
         self.received = received.read_text() if received.exists() else ""
         models = (root / "models").read_text().split()
@@ -683,6 +686,12 @@ fn no_test() {}"""
                     self.assertIn(text, self.rules[stage], result.stderr)
                 for text in ("how to publish", "run Clippy", "name: gpui-test", "about git_ui", "cargo dylint"):
                     self.assertNotIn(text, self.rules[stage])
+        # Experiments have a folder of their own outside the project, which the writer may work in.
+        folder = self.rules["write"].partition("To try out git or another tool, work in ")[2].partition(",")[0]
+        self.assertTrue(folder.startswith("/"), folder)
+        self.assertNotIn("/repository", folder)
+        self.assertNotIn("/work", folder)
+        self.assertEqual(self.added, {folder}, "Claude Code is given the folder")
 
     def test_a_message_reaches_the_session_that_writes(self):
         message = "Прочти 🙂 this\nfirst"

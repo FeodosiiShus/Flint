@@ -367,7 +367,7 @@ AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
 export AGENT_TASK_CRATES
 {
     cat "${texts}/writer.md"
-    printf '\nTo try out git or another tool, work in %s, outside the project, with `git -C <folder>` or a script: Claude Code refuses `cd` followed by `git`.\n\n' "$experiments"
+    printf '\nTo try out git or another tool, work in %s, outside the project, with `git -C <folder>` or a script: Claude Code refuses `cd $VARIABLE` followed by `git`.\n\n' "$experiments"
     code_rules
     about_the_code
 } > "${AGENT_TASK_WORK}/writer.md"
