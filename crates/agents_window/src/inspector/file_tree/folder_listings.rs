@@ -156,11 +156,11 @@ impl FolderListings {
                     this.file_tree.display.invalidate_rows();
                     let load_context = LoadContext {
                         fs: fs.clone(),
-                        edit_directory: this.name_edit().map(|edit| edit.directory.clone()),
+                        edit_directory: this.file_actions.edit().map(|edit| edit.directory.clone()),
                     };
                     this.file_tree
                         .load_visible_children(&load_context, &directory, cx);
-                    let __edit = this.name_edit().cloned();
+                    let __edit = this.file_actions.edit().cloned();
                     let pending_rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
                     this.file_tree.display.finish_pending_reveal(&pending_rows);
                     if holds_one_folder {

@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -13,33 +14,60 @@ PRODUCTION = "fn open() {}\n"
 FIXED = "fn open() {close();}\n"
 CRATE = "crates/editor/"
 
-# Stands in for script/local-ci-tests: cargo-nextest on the code as it is in the folder now. The code is fixed
-# if a file says "close();". A test that names "added_by_the_fix" compiles only with code that has that name.
-FAKE_TESTS = """#!/usr/bin/env bash
-echo "$*" >> "$FAKE_RUNS"
-sources() { find crates -name '*.rs' -exec cat {} +; }
-if sources | grep -q 'added_by_the_fix()' && ! sources | grep -q 'fn added_by_the_fix'; then
-  echo "error[E0425]: cannot find function \\`added_by_the_fix\\` in this scope"
-  grep -rl 'added_by_the_fix()' crates | sed 's/.*/  --> &:1:1/'
-  exit 101
-fi
-if [[ "$*" == *" --no-run"* ]]; then exit; fi
-for name in $(sources | awk '/#\\[test\\]/ { test = 1; next } test && match($0, /fn [a-z_]+/) { print substr($0, RSTART + 3, RLENGTH - 3); test = 0 }'); do
-  if sources | grep -q 'close();' || sources | grep -q 'passes on main'; then
-    echo "    PASS [   0.005s] (1/1) editor tests::$name"
-  elif sources | grep -q 'hangs on main'; then
-    echo "    TIMEOUT [  60.005s] (1/1) editor tests::$name"
-  else
-    echo "    FAIL [   0.005s] (1/1) editor tests::$name"
-    echo "    thread panicked at editor.rs:6:9:"
-    echo "    меню 🙂 stays open"
-    failed="${failed:-} $name"
-  fi
-done
+# Stands in for script/local-ci-tests: cargo-nextest on the code as it is in the folder now, with the names that it
+# gives a test. The code is fixed if a file says "close();". A test that names "added_by_the_fix" compiles only
+# with code that has that name.
+FAKE_TESTS = """#!/usr/bin/env python3
+import os, re, sys
+from pathlib import Path
+
+call = " ".join(sys.argv[1:])
+with open(os.environ["FAKE_RUNS"], "a") as runs:
+    runs.write(call + "\\n")
+files = {path: path.read_text() for path in sorted(Path("crates").rglob("*.rs"))}
+code = "".join(files.values())
+if "added_by_the_fix()" in code and "fn added_by_the_fix" not in code:
+    print("error[E0425]: cannot find function `added_by_the_fix` in this scope")
+    for path, text in files.items():
+        if "added_by_the_fix()" in text:
+            print(f"  --> {path}:1:1")
+    sys.exit(101)
+if " --no-run" in call:
+    sys.exit()
+failed = []
+for path, text in files.items():
+    crate, folder, *below = path.with_suffix("").parts[1:]
+    binary = crate if folder == "src" else f"{crate}::{below[0]}"
+    outer = [] if below == [crate] or folder != "src" else below
+    inner, test = [], False
+    for line in text.splitlines():
+        if module := re.match("mod ([a-z_]+) [{]", line):
+            inner = [module[1]]
+        elif line == "}":
+            inner = []
+        test = test or "#[test]" in line
+        name = re.search("fn ([a-z_]+)", line)
+        if not test or not name:
+            continue
+        test = False
+        name = "::".join([*outer, *inner, name[1]])
+        if "test(=" in call and f"test(={name})" not in call:
+            continue
+        if "close();" in code or "passes on main" in code:
+            print(f"    PASS [   0.005s] (1/1) {binary} {name}")
+        elif "hangs on main" in code:
+            print(f"    TIMEOUT [  60.005s] (1/1) {binary} {name}")
+        else:
+            print(f"    FAIL [   0.005s] (1/1) {binary} {name}")
+            print("    thread panicked at editor.rs:6:9:\\n    меню 🙂 stays open")
+            failed.append(f"{binary} {name}")
 # At the end cargo-nextest names what failed once more, without the output.
-if [ -n "${failed:-}" ]; then printf '────────────\\n     Summary [   0.005s] 1 test run\\n'; fi
-for name in ${failed:-}; do echo "        FAIL [   0.005s] (1/1) editor tests::$name"; done
+if failed:
+    print("────────────\\n     Summary [   0.005s] 1 test run")
+for name in failed:
+    print(f"        FAIL [   0.005s] (1/1) {name}")
 """
+MANIFEST = '[package]\nname = "editor"\n\n[lib]\npath = "src/editor.rs"\n'
 
 
 class ProofTest(unittest.TestCase):
@@ -51,7 +79,7 @@ class ProofTest(unittest.TestCase):
         self.root, self.work, self.runs = root / "repository", root / "work", root / "runs"
         self.root.mkdir()
         self.work.mkdir()
-        self.write({"script/local-ci-tests": FAKE_TESTS, CRATE + "Cargo.toml": '[package]\nname = "editor"\n', **main})
+        self.write({"script/local-ci-tests": FAKE_TESTS, CRATE + "Cargo.toml": MANIFEST, **main})
         (self.root / "script/local-ci-tests").chmod(0o755)
         self.git("init", "--quiet")
         self.git("add", ".")
@@ -120,7 +148,7 @@ class ProofTest(unittest.TestCase):
             with self.subTest(name):
                 self.repository(main, {path: PRODUCTION + TEST, CRATE + "tests/proof.rs": TEST})
                 log = self.work / "log"
-                log.write_text("    FAIL [   0.005s] (1/1) editor tests::menu_closes\n")
+                log.write_text("    FAIL [   0.005s] (1/1) editor::proof menu_closes\n")
                 self.git("add", "--all")
                 self.proof("record", str(log), self.git("write-tree").strip())
                 changed = (self.work / "proof.jsonl").read_text()
@@ -175,19 +203,24 @@ class ProofTest(unittest.TestCase):
                     self.assertEqual(shown, "", facts)
                     self.assertIn(missing, facts)
                 else:
-                    self.assertEqual(shown, "editor tests::menu_closes", facts)
+                    at = "tests" if name == "the test stands in the file of the fix" else "editor_tests"
+                    self.assertEqual(shown.split(" ", 1)[1:], [f"editor {at}::menu_closes"], facts)
                     self.assertIn("меню 🙂 stays open", facts, "the reviewer judges the failure")
                     self.assertNotIn("Summary", facts, "only what the test said")
                     said = "As on main, because they don't build with its code: crates/editor/src/probe.rs"
                     self.assertEqual(said in facts, name.startswith("other test code"), facts)
 
-    def run_of(self, files, result):
+    def shown(self):
+        """The tests that prove the bug, without the ids of the proofs."""
+        return [line.split(" ", 1)[1] for line in self.proof("shown").splitlines()]
+
+    def run_of(self, files, result, test="editor editor_tests::menu_closes"):
         """Records a run of the test with these files."""
         self.write(files)
         self.git("add", "--all")
         tree = self.git("write-tree").strip()
         log = self.work / "run.log"
-        log.write_text(f"    {result} [   0.005s] (1/1) editor editor_tests::menu_closes\n    panicked at a.rs:1:1:\n    меню 🙂\n")
+        log.write_text(f"    {result} [   0.005s] (1/1) {test}\n    panicked at a.rs:1:1:\n    меню 🙂\n")
         self.proof("record", str(log), tree)
 
     def test_what_stands_in_a_literal_is_part_of_the_test_and_of_the_app(self):
@@ -232,7 +265,112 @@ class ProofTest(unittest.TestCase):
                 self.repository({source: app('"x  б"'), checks: ""}, {})
                 self.run_of({checks: before, source: app('"x  б"').replace("    ", "  // меню\n  ")}, "FAIL")
                 self.run_of({checks: after, source: app('"y"')}, "PASS")
-                self.assertEqual(self.proof("shown").strip(), "editor editor_tests::menu_closes", self.proof("facts"))
+                self.assertEqual(self.shown(), ["editor editor_tests::menu_closes"], self.proof("facts"))
+
+    def test_a_proof_counts_only_for_the_code_that_ran(self):
+        source, checks = CRATE + "src/editor.rs", CRATE + "src/editor_tests.rs"
+        probe, fixture = CRATE + "src/probe.rs", CRATE + "test_data/меню.txt"
+        app = lambda text: f"#[cfg(test)]\nmod editor_tests;\n#[cfg(test)]\nmod probe;\nfn open() {{ {text} }}\n"
+        main = {source: app(""), checks: "", probe: "fn menu_is_closed() -> bool { menu() }\n", fixture: "меню 🙂\n",
+                CRATE + "src/close.rs": "fn close() {}\n"}
+        test = "editor editor_tests::menu_closes"
+        unnoticed = [
+            ("nothing", {}),
+            ("layout and comments", {source: app("  close();  // меню 🙂\n"), checks: "// меню\n" + TEST}),
+            ("another test", {checks: TEST + TEST.replace("menu_closes", "another")}),
+            ("documentation", {"docs/menu.md": "меню\n"}),
+        ]
+        stale = [
+            ("another fix in the same file", {source: app("other();")}, "only with an earlier version of the fix"),
+            ("a fix of another file as well", {CRATE + "src/close.rs": "fn close() { hide(); }\n"},
+             "only with an earlier version of the fix"),
+            ("a helper", {probe: "fn menu_is_closed() -> bool { true }\n"}, "other test code was changed"),
+            ("a fixture", {fixture: "меню\n"}, "other test code was changed"),
+            ("the assertion", {checks: OTHER_TEST}, "it was changed after its last run"),
+        ]
+        for name, then, why in [(*case, "") for case in unnoticed] + stale:
+            with self.subTest(name):
+                self.repository(main, {})
+                self.run_of({checks: TEST}, "FAIL")
+                self.run_of({source: app("close();")}, "PASS")
+                self.assertEqual(self.shown(), [test])
+                self.write(then)
+                facts = self.proof("facts")
+                self.assertEqual(self.shown(), [] if why else [test], facts)
+                self.assertIn(why, facts)
+                if "earlier version" in why:
+                    self.run_of({}, "PASS")
+                    self.assertEqual(self.shown(), [test], "only the run with the fix was missing")
+
+        with self.subTest("a newer main"):
+            self.repository(main, {})
+            self.run_of({checks: TEST}, "FAIL")
+            self.run_of({source: app("close();")}, "PASS")
+            self.git("stash", "--quiet")
+            self.write({CRATE + "src/close.rs": "fn close() { hide(); }\n"})
+            self.git("commit", "--quiet", "--all", "--message", "Somebody else")
+            self.since = self.git("rev-parse", "HEAD").strip()
+            self.git("stash", "pop", "--quiet")
+            self.assertEqual(self.shown(), [])
+            self.assertIn("main has changed since", self.proof("facts"))
+
+        with self.subTest("a record of an older version of the job"):
+            self.repository(main, {})
+            self.run_of({checks: TEST}, "FAIL")
+            self.run_of({source: app("close();")}, "PASS")
+            path = self.work / "proof.jsonl"
+            kept = ("test", "case", "result", "said", "changed")
+            entries = [json.loads(line) for line in path.read_text().splitlines()]
+            path.write_text("".join(json.dumps({key: entry[key] for key in kept if key in entry}) + "\n" for entry in entries))
+            self.assertEqual(self.shown(), [])
+
+    def test_a_test_is_known_by_its_program_and_its_whole_path(self):
+        source = CRATE + "src/editor.rs"
+        main = {source: "#[cfg(test)]\nmod one;\n#[cfg(test)]\nmod two;\n" + PRODUCTION, CRATE + "src/one.rs": TEST,
+                CRATE + "src/two.rs": "", CRATE + "tests/window.rs": ""}
+        fixed = {source: main[source].replace(PRODUCTION, FIXED)}
+        cases = [
+            ("its own", "src/two.rs", "editor two::menu_closes", True),
+            ("the same name in another module", "src/two.rs", "editor one::menu_closes", False),
+            ("the same name in another program", "src/two.rs", "editor::window two::menu_closes", False),
+            ("only the end of the path", "src/two.rs", "editor menu_closes", False),
+            ("in a program of its own", "tests/window.rs", "editor::window menu_closes", True),
+            ("in the library instead", "tests/window.rs", "editor menu_closes", False),
+        ]
+        for name, path, ran, proven in cases:
+            with self.subTest(name):
+                self.repository(main, {})
+                self.run_of({CRATE + path: OTHER_TEST}, "FAIL", ran)
+                self.run_of(fixed, "PASS", ran)
+                self.assertEqual(self.shown(), [ran] if proven else [], self.proof("facts"))
+
+    def test_only_the_side_that_is_missing_runs_again(self):
+        source, checks, probe = CRATE + "src/editor.rs", CRATE + "src/editor_tests.rs", CRATE + "src/probe.rs"
+        declared = "#[cfg(test)]\nmod editor_tests;\n#[cfg(test)]\nmod probe;\n"
+        self.repository({source: declared + PRODUCTION, checks: "", probe: "// helpers\n"}, {source: declared + FIXED, checks: TEST})
+        sides = lambda: sorted(path.name.split("-")[0] for path in (self.work / "runs").iterdir())
+        self.proof("prove")
+        self.assertEqual(sides(), ["change", "main"])
+        first = self.proof("shown")
+        self.assertEqual(self.shown(), ["editor editor_tests::menu_closes"])
+        runs = self.runs.read_text()
+        self.proof("prove")
+        self.assertEqual(self.runs.read_text(), runs, "an unchanged task builds nothing")
+
+        self.write({source: declared + FIXED.replace("close();", "close(); hide();")})
+        self.assertEqual(self.proof("shown"), "")
+        self.proof("prove")
+        self.assertEqual(sides(), ["change", "change", "main"], "the code of main is as it was")
+        second = self.proof("shown")
+        self.assertEqual(self.shown(), ["editor editor_tests::menu_closes"])
+        self.assertNotEqual(first, second, "another proof has another id")
+        self.assertIn(f"(proof {second.split()[0]}): qualifies", self.proof("facts"))
+
+        self.write({probe: "fn menu_is_closed() {}\n"})
+        self.assertEqual(self.proof("shown"), "")
+        self.proof("prove")
+        self.assertEqual(sides(), ["change"] * 3 + ["main"] * 2, "both sides use the helper")
+        self.assertEqual(self.shown(), ["editor editor_tests::menu_closes"])
 
     def test_the_test_that_proves_the_bug_is_named_also_when_many_others_come_before_it(self):
         source = CRATE + "src/editor.rs"
@@ -243,12 +381,12 @@ class ProofTest(unittest.TestCase):
             self.write({source: code + tests})
             self.git("add", "--all")
             log = self.work / "log"
-            log.write_text("".join(f"    PASS [   0.005s] (1/1) editor tests::{name}\n" for name in others)
-                           + f"    {result} [   0.005s] (1/1) editor tests::menu_closes\n")
+            log.write_text("".join(f"    PASS [   0.005s] (1/1) editor {name}\n" for name in others)
+                           + f"    {result} [   0.005s] (1/1) editor menu_closes\n")
             self.proof("record", str(log), self.git("write-tree").strip())
-        self.assertEqual(self.proof("shown").strip(), "editor tests::menu_closes")
+        self.assertEqual(self.shown(), ["editor menu_closes"])
         facts = self.proof("facts")
-        self.assertIn("- editor tests::menu_closes: qualifies", facts)
+        self.assertRegex(facts, r"- editor menu_closes \(proof [0-9a-f]{8}\): qualifies")
         self.assertIn("- 3 more tests are left out here", facts, "the reviewer knows that the list is cut")
 
     def test_it_runs_only_the_new_tests_and_only_while_proof_is_missing(self):

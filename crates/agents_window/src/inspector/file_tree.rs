@@ -345,10 +345,6 @@ impl FileTree {
         }
     }
 
-    pub(super) fn set_tree_width(&mut self, width: Option<Pixels>, cx: &mut Context<Inspector>) {
-        size::TreeWidth::choose(width, cx);
-    }
-
     pub(super) fn load_visible_children(
         &mut self,
         context: &LoadContext,
@@ -551,6 +547,28 @@ impl FileTree {
     }
 }
 
+impl FileTree {
+    /// Reloads `directory`: the tree steps here, filter index and ignored
+    /// list through the given fs and root, and the listing load.
+    pub(super) fn reload_directory(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        root: PathBuf,
+        directory: &Path,
+        cx: &mut Context<Inspector>,
+    ) {
+        self.display.invalidate_rows();
+        self.selection
+            .drop_stale(&|path: &Path| self.deleted.still_present(fs.as_ref(), path));
+        self.invalidate_filter_index(cx);
+        self.ignored.refresh(fs.clone(), root.clone(), cx);
+        self.listings.load(fs.clone(), directory.to_path_buf(), cx);
+        let context = self.search_context_for(fs, root);
+        self.rerun_filter(context, cx);
+        cx.notify();
+    }
+}
+
 fn keep_focus_of(panel_focus: &FocusHandle, part: &FocusHandle, window: &mut Window, cx: &mut App) {
     if part.contains_focused(window, cx) {
         window.focus(panel_focus, cx);
@@ -561,34 +579,6 @@ fn keep_focus_of(panel_focus: &FocusHandle, part: &FocusHandle, window: &mut Win
 /// ignored list are refreshed, and notifies. The tree-side steps (invalidating
 /// the shown rows and dropping a selection that no longer exists) run here;
 /// the panel steps go through `inspector`.
-pub(super) fn reload_directory(
-    inspector: &mut Inspector,
-    directory: &Path,
-    cx: &mut Context<Inspector>,
-) {
-    inspector.file_tree.display.invalidate_rows();
-    inspector.file_tree.selection.drop_stale(&|path: &Path| {
-        inspector
-            .file_tree
-            .deleted
-            .still_present(inspector.fs.as_ref(), path)
-    });
-    inspector.file_tree.invalidate_filter_index(cx);
-    inspector
-        .file_tree
-        .ignored
-        .refresh(inspector.fs.clone(), inspector.directory.clone(), cx);
-    inspector
-        .file_tree
-        .listings
-        .load(inspector.fs.clone(), directory.to_path_buf(), cx);
-    let context = inspector
-        .file_tree
-        .search_context_for(inspector.fs.clone(), inspector.directory.clone());
-    inspector.file_tree.rerun_filter(context, cx);
-    cx.notify();
-}
-
 /// Whether the tree is shown in the panel, for the thread view that owns just
 /// the panel entity.
 pub(crate) fn tree_shown(inspector: &Inspector) -> bool {
@@ -637,7 +627,7 @@ pub(super) fn reveal_path(inspector: &mut Inspector, path: &Path, cx: &mut Conte
     }
     let reveal_rows = inspector.file_tree.tree_rows(
         &inspector.changes.clone(),
-        inspector.name_edit().cloned().as_ref(),
+        inspector.file_actions.edit().cloned().as_ref(),
     );
     inspector
         .file_tree
@@ -655,7 +645,7 @@ pub(super) fn reveal_and_select(
     reveal_path(inspector, path, cx);
     let selected_rows = inspector.file_tree.tree_rows(
         &inspector.changes.clone(),
-        inspector.name_edit().cloned().as_ref(),
+        inspector.file_actions.edit().cloned().as_ref(),
     );
     inspector.file_tree.selection.select_only(path);
     inspector
@@ -666,6 +656,10 @@ pub(super) fn reveal_and_select(
 }
 
 /// Gives the tree the composer's mention index.
+pub(super) fn set_tree_width(width: Option<Pixels>, cx: &mut Context<Inspector>) {
+    size::TreeWidth::choose(width, cx);
+}
+
 pub(crate) fn share_composer(inspector: &mut Inspector, composer: WeakEntity<ComposerArea>) {
     inspector.file_tree.composer = Some(composer);
 }

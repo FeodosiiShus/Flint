@@ -1,7 +1,7 @@
-//! Recent-prompt word counts (a topic cache), split out of `model.rs`.
+//! Recent-prompt word counts (a topic cache). Split out of `model.rs`,
+//! which the length limit would otherwise overflow.
 
-use super::structures::FastMap;
-use super::vocab::Vocab;
+use super::{structures::FastMap, vocab::Vocab};
 
 /// Recent-prompt word counts (a topic cache).
 #[derive(Clone, Default)]
@@ -18,6 +18,13 @@ impl Session {
         if capacity == 0 {
             return;
         }
+        // Ids restored from a snapshot fit the vocabulary they were saved
+        // with; drop any that don't fit this one instead of keeping them
+        // for the next lookup.
+        let words: Vec<u32> = words
+            .into_iter()
+            .filter(|&id| (id as usize) < vocab.len())
+            .collect();
         for &id in &words {
             *self.counts.entry(id).or_default() += 1;
         }
@@ -50,23 +57,30 @@ impl Session {
         let lo = self
             .sorted
             .partition_point(|&(id, _)| vocab.word(id) < prefix);
-        let rest = self.sorted.get(lo..).unwrap_or(&[]);
-        let len = rest.partition_point(|&(id, _)| vocab.word(id).starts_with(prefix));
-        rest.get(..len).unwrap_or(&[])
+        let suffix = self.sorted.get(lo..).unwrap_or(&[]);
+        let len = suffix.partition_point(|&(id, _)| vocab.word(id).starts_with(prefix));
+        suffix.get(..len).unwrap_or(&[])
     }
 
-    pub(super) fn remap(&mut self, remap: &[u32], vocab: &Vocab) {
+    pub(crate) fn remap(&mut self, remap: &[u32], vocab: &Vocab) {
+        // Drop ids with no remap entry exactly as the counts below drop
+        // them: keeping them (as `NONE`) would write an index no word owns
+        // into the next snapshot, whose decode then rejects the whole file.
         for prompt in &mut self.prompts {
-            for id in prompt.iter_mut() {
-                if let Some(new) = remap.get(*id as usize).copied() {
-                    *id = new;
-                }
-            }
+            *prompt = prompt
+                .iter()
+                .filter_map(|&id| remap.get(id as usize).copied())
+                .collect();
         }
         self.counts = self
             .counts
             .iter()
-            .filter_map(|(&id, &count)| remap.get(id as usize).copied().map(|new| (new, count)))
+            .filter_map(|(&id, &count)| {
+                remap
+                    .get(id as usize)
+                    .copied()
+                    .map(|mapped| (mapped, count))
+            })
             .collect();
         self.resort(vocab);
     }
