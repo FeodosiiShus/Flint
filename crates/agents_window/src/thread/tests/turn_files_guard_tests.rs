@@ -178,7 +178,7 @@ async fn unprompted_work_keeps_its_files_when_a_prompt_replaces_it(cx: &mut Test
 
     thread.read_with(cx, |thread, _| {
         let paths: Vec<String> = (0..thread.entries.len())
-            .flat_map(|index| thread.turn_files(index).iter())
+            .flat_map(|index| thread.turn_files(index).1.iter())
             .map(|row| row.path().to_string_lossy().into_owned())
             .collect();
         assert_eq!(
@@ -251,7 +251,7 @@ async fn a_first_turn_after_a_new_conversation_remembers_its_files(cx: &mut Test
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
         let rows = (0..thread.entries.len())
-            .flat_map(|index| thread.turn_files(index).iter())
+            .flat_map(|index| thread.turn_files(index).1.iter())
             .collect::<Vec<_>>();
         assert_eq!(
             rows.iter()
@@ -284,7 +284,7 @@ async fn a_first_turn_after_a_new_conversation_remembers_its_files(cx: &mut Test
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
         let rows = (0..thread.entries.len())
-            .flat_map(|index| thread.turn_files(index).iter())
+            .flat_map(|index| thread.turn_files(index).1.iter())
             .collect::<Vec<_>>();
         assert_eq!(
             rows.iter()
@@ -465,7 +465,7 @@ async fn a_kiro_merge_right_after_a_turn_switches_at_once_and_delivers_its_promp
             "the merge prompt is delivered in the destination session"
         );
         let files: Vec<String> = (0..thread.entries.len())
-            .flat_map(|index| thread.turn_files(index).iter())
+            .flat_map(|index| thread.turn_files(index).1.iter())
             .map(|row| row.path().to_string_lossy().into_owned())
             .collect();
         assert!(

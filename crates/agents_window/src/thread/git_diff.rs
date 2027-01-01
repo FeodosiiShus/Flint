@@ -47,6 +47,7 @@ impl ComputedDiff {
             place: previous.and_then(|previous| previous.place),
             line: None,
             renamed_from: None,
+            deleted: false,
         }
         .counted_by_git(stat)
     }
@@ -89,6 +90,7 @@ impl ComputedDiff {
             place: None,
             line: None,
             renamed_from: None,
+            deleted: false,
         }
         .counted_by_git(stat)
     }

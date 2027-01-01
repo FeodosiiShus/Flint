@@ -5,6 +5,7 @@
 //! change goes through [`Transcript`], which notes it, and
 //! [`AgentThread::publish`] tells of all of them at once.
 
+use std::path::PathBuf;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -48,8 +49,9 @@ pub struct Transcript {
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     answer_files: HashMap<usize, Vec<AgentFile>>,
-    /// The files a turn changed, by the entry the turn ended at.
-    turn_files: HashMap<usize, Vec<ComputedDiff>>,
+    /// The files a turn changed and the folder they were worked out in,
+    /// by the entry the turn ended at.
+    turn_files: HashMap<usize, (PathBuf, Vec<ComputedDiff>)>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     /// A stamp for every entry: a new one on every push, and carried with
@@ -186,21 +188,22 @@ impl Transcript {
     }
 
     /// Keeps the files a turn changed under the entry the turn ended at.
-    pub fn set_turn_files(&mut self, end: usize, files: Vec<ComputedDiff>) {
+    pub fn set_turn_files(&mut self, end: usize, folder: PathBuf, files: Vec<ComputedDiff>) {
         if files.is_empty() {
             self.turn_files.remove(&end);
         } else {
-            self.turn_files.insert(end, files);
+            self.turn_files.insert(end, (folder, files));
         }
         self.note_update(end);
     }
 
-    /// The files the turn that ended at `end` changed.
-    pub fn turn_files(&self, end: usize) -> &[ComputedDiff] {
-        self.turn_files
-            .get(&end)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+    /// The files the turn that ended at `end` changed, and the folder they
+    /// were worked out in.
+    pub fn turn_files(&self, end: usize) -> (Option<PathBuf>, &[ComputedDiff]) {
+        match self.turn_files.get(&end) {
+            Some((folder, files)) => (Some(folder.clone()), files.as_slice()),
+            None => (None, &[]),
+        }
     }
 
     /// Whether the last entry is an answer that ends in a picture or a file.
@@ -210,11 +213,11 @@ impl Transcript {
         })
     }
 
-    pub fn take_turn_files(&mut self) -> HashMap<usize, Vec<ComputedDiff>> {
+    pub fn take_turn_files(&mut self) -> HashMap<usize, (PathBuf, Vec<ComputedDiff>)> {
         std::mem::take(&mut self.turn_files)
     }
 
-    pub fn replace_turn_files(&mut self, files: HashMap<usize, Vec<ComputedDiff>>) {
+    pub fn replace_turn_files(&mut self, files: HashMap<usize, (PathBuf, Vec<ComputedDiff>)>) {
         self.turn_files = files;
     }
 

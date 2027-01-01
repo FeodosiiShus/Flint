@@ -155,3 +155,18 @@ fn a_checkpoint_row_back_to_its_old_text_is_not_listed() {
     );
     assert!(row.is_none());
 }
+
+#[test]
+fn a_reported_deletion_flagged_by_a_delete_tool_stays_deleted() {
+    let mut gone = diff("/code/app/gone.ts", Some("gone\n"), "");
+    gone.deleted = true;
+    let mut emptied = diff("/code/app/emptied.ts", Some("x\n"), "");
+    emptied.deleted = false;
+    let rows = combine(vec![gone, emptied]);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.first().is_some_and(|row| row.deleted), "delete tool");
+    assert!(
+        rows.get(1).is_some_and(|row| !row.deleted),
+        "an edit to empty is not a deletion"
+    );
+}
