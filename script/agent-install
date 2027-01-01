@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Installs Claude Code as script/agent-task needs it, on a runner of Ubuntu. Other arguments are npm
-# packages to install with it.
+# Installs the program of the sessions as script/agent-task needs it, on a runner of Ubuntu: what HARNESS
+# names, omp (oh-my-pi) or claude (Claude Code). Arguments are npm packages to install with it.
 set -euo pipefail
 
 # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, which keeps the key of the model from the commands of a session, runs
 # them with bubblewrap and doesn't start without it, and Ubuntu lets that make no user namespace:
 # https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap
+# A session of omp runs inside bubblewrap too.
 isolate() {
     sudo apt-get install --yes --quiet bubblewrap socat > /dev/null ||
         { sudo apt-get update --quiet > /dev/null && sudo apt-get install --yes --quiet bubblewrap socat > /dev/null; }
@@ -22,5 +23,67 @@ PROFILE
     bwrap --unshare-pid --bind / / true
 }
 
-isolate
-npm install --global @anthropic-ai/claude-code@2.1.358 "$@"
+# script/agent-adapter starts an nginx of its own, which holds the key of the model for omp.
+install_nginx() {
+    if ! command -v nginx > /dev/null; then
+        sudo apt-get install --yes --quiet nginx > /dev/null ||
+            { sudo apt-get update --quiet > /dev/null && sudo apt-get install --yes --quiet nginx > /dev/null; }
+        # The package starts a service on port 80 that nobody needs here.
+        sudo systemctl disable --now nginx || true
+    fi
+    nginx -v
+}
+
+# One file of the release with a pinned checksum, so no install script from the network runs here:
+# https://github.com/can1357/oh-my-pi/releases/tag/v19.9.2
+# How omp runs without a terminal: https://omp.sh/docs/headless
+install_omp() {
+    local asset checksum
+    case "$(uname -m)" in
+        x86_64)
+            asset=omp-linux-x64
+            checksum=736190070275a4980d27e595ff63cb6a395e4ee938f8d2ab64dff0950708801f
+            ;;
+        aarch64)
+            asset=omp-linux-arm64
+            checksum=c1b18d0796227ab69604b309fdb71d92c90fcafb634215636ea34057e82b5996
+            ;;
+        *)
+            echo "agent-install: there is no omp for $(uname -m)" >&2
+            exit 1
+            ;;
+    esac
+    local folder="${HOME}/.local/bin"
+    mkdir -p "${folder}"
+    curl --fail --silent --show-error --location --retry 3 --output "${folder}/omp" \
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.9.2/${asset}"
+    echo "${checksum}  ${folder}/omp" | sha256sum --check --quiet
+    chmod +x "${folder}/omp"
+    if [[ -n "${GITHUB_PATH:-}" ]]; then
+        echo "${folder}" >> "${GITHUB_PATH}"
+    fi
+    "${folder}/omp" --version
+}
+
+# Claude Code is the default: checks.yml calls this without HARNESS, because
+# script/tests/test_agent_scrub.py runs the real Claude Code.
+case "${HARNESS:-claude}" in
+    claude)
+        isolate
+        npm install --global @anthropic-ai/claude-code@2.1.358 "$@"
+        ;;
+    omp)
+        isolate
+        # What omp is run with: a /proc of its own, too.
+        bwrap --unshare-pid --bind / / --proc /proc true
+        install_nginx
+        install_omp
+        if (($#)); then
+            npm install --global "$@"
+        fi
+        ;;
+    *)
+        echo "agent-install: HARNESS is '${HARNESS}', not omp or claude" >&2
+        exit 1
+        ;;
+esac

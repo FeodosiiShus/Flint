@@ -161,7 +161,9 @@ jobs:
           git archive "$GITHUB_SHA" script .agents/skills/delegate |
             tar --extract --directory "${RUNNER_TEMP}/pipeline"
 
-      - name: Install Claude Code and the linters that its hooks run
+      - name: Install the program of the sessions and the linters
+        env:
+          HARNESS: ${{ inputs.harness }}
         run: |
           bash "${RUNNER_TEMP}/pipeline/script/agent-install" bun@1.5.0 @ast-grep/cli@0.51.4 &
           npm install --prefix "${RUNNER_TEMP}/live" @actions/artifact@6.3.1 &

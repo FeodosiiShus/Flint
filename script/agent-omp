@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Runs one session of omp (oh-my-pi) for script/agent-task, which talks to it as to Claude Code.
+
+It reads the messages for the session as `claude -p --input-format stream-json` does, and prints what the
+session does as `--output-format stream-json` does: what the model says, the tools it calls, what they
+answer, and a line of the type "result" each time the session has answered. So the loop of
+script/agent-task is the same with both programs.
+
+Usage: script/agent-omp <stage> --model <name> --effort <level> --rules <file> (--session-id <id> | --resume <id>)
+
+omp gives its commands every variable that it has itself, and has nothing like the scrub of Claude Code.
+So it never gets the key of the model: it asks script/agent-adapter at AGENT_OMP_URL with AGENT_OMP_TOKEN,
+which only the adapter of this run takes, and runs in a namespace of bubblewrap, where the processes
+outside and the folder AGENT_OMP_HIDE, in which the adapter has the key, can't be seen. AGENT_OMP_HOME
+gets the settings and the sessions, so that a fix goes on where the writer stopped.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+# What a writer uses. "wait" is for a command that omp has put into the background.
+WRITES = "read,edit,write,bash,grep,glob,wait,todo"
+# A reviewer writes its answer, and changes no code.
+REVIEWS = "read,write,bash,grep,glob,wait"
+
+# These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by commit
+# for many minutes, as in script/agent-task. A denied rule holds for each part of a command:
+# https://omp.sh/docs/approvals
+DENIED = ("cargo build", "cargo check", "cargo clippy", "cargo dylint", "cargo test", "cargo nextest",
+          "git push", "git log", "git blame")
+
+# Another model must never answer for the one that is compared or paid for, and omp looks for a newer
+# version of itself at the start: https://github.com/can1357/oh-my-pi/blob/v19.9.2/docs/settings.md
+SETTINGS = """startup:
+  checkUpdate: false
+retry:
+  modelFallback: false
+wait:
+  idleTimeout: 5m
+bash:
+  patterns:
+{denied}
+    - match: "*fast-lints/bin/check.js*"
+      approval: deny
+"""
+
+# The token is the name of a variable, so that no file has it:
+# https://github.com/can1357/oh-my-pi/blob/v19.9.2/docs/models.md
+MODELS = """providers:
+  opencode-go:
+    baseUrl: {url}
+    apiKey: AGENT_OMP_TOKEN
+"""
+
+# What omp does differently from what the rules of a stage assume.
+TOOLS = """
+
+# Your tools in this session
+
+- A command without `timeout` is stopped after 300 seconds. Give a build or a run of the tests `timeout: 1800`.
+- A command that takes longer than a minute goes on in the background, and its result comes later. Call `wait` for it, and begin nothing else meanwhile. Don't start it a second time.
+- `cargo build`, `cargo check`, `cargo clippy`, `cargo test` and `cargo nextest`, and `git push`, `git log` and `git blame` are refused. Run the tests the way your stage says.
+"""
+
+
+def write(path, text):
+    """Two reviewers start at once, and neither may read half a file."""
+    partial = path.with_name(f"{path.name}.{os.getpid()}")
+    partial.write_text(text)
+    partial.replace(path)
+
+
+def prepare(home, rules):
+    home.mkdir(parents=True, exist_ok=True)
+    denied = "\n".join(f'    - match: "{command}*"\n      approval: deny' for command in DENIED)
+    write(home / "config.yml", SETTINGS.format(denied=denied))
+    write(home / "models.yml", MODELS.format(url=os.environ["AGENT_OMP_URL"]))
+    told = home / f"rules-{os.getpid()}.md"
+    told.write_text(Path(rules).read_text() + TOOLS)
+    return told
+
+
+def command_of(arguments, home, told):
+    model = f"opencode-go/{arguments.model}"
+    omp = ["omp", "--mode", "rpc", "--yolo", "--model", model, "--smol", model, "--slow", model, "--plan", model,
+           "--thinking", arguments.effort, "--append-system-prompt", str(told),
+           "--no-tools", "--tools", REVIEWS if arguments.stage == "review" else WRITES,
+           "--no-context-files", "--no-skills", "--no-rules", "--no-title"]
+    omp += ["--resume", arguments.resume] if arguments.resume else ["--session-id", arguments.session_id]
+    if not shutil.which("bwrap"):
+        if sys.platform == "linux":
+            sys.exit("agent-omp: bubblewrap is missing, and without it a command of the session could read the key.")
+        # No /proc with the environment of other processes, and nothing but a trial runs there.
+        return omp
+    hide = os.environ["AGENT_OMP_HIDE"]
+    return ["bwrap", "--bind", "/", "/", "--proc", "/proc", "--tmpfs", hide, "--unshare-pid", "--die-with-parent", "--", *omp]
+
+
+def show(kind, role, *content):
+    print(json.dumps({"type": kind, "message": {"role": role, "content": list(content)}}, separators=(",", ":"), ensure_ascii=False), flush=True)
+
+
+def text_of(parts):
+    return "\n".join(part.get("text", "") for part in parts or [] if isinstance(part, dict) and part.get("type") == "text")
+
+
+class Session:
+    """What one run of the model, from a message to its answer, has said and cost so far."""
+
+    def __init__(self):
+        self.begin()
+
+    def begin(self):
+        self.started = time.monotonic()
+        self.said = ""
+        self.failed = None
+        self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+
+    def hear(self, event):
+        """Prints what an event of omp means. True if the session has answered, with an error or not."""
+        kind = event.get("type")
+        if kind == "tool_execution_start":
+            show("assistant", "assistant", {"type": "tool_use", "name": event.get("toolName"), "input": event.get("args")})
+        elif kind == "tool_execution_end":
+            result = event.get("result")
+            content = text_of(result.get("content")) if isinstance(result, dict) else ""
+            show("user", "user", {"type": "tool_result", "content": content})
+        elif kind == "message_end" and event.get("message", {}).get("role") == "assistant":
+            self.said_by_the_model(event["message"])
+        elif kind == "auto_retry_start":
+            print(f"agent-omp: omp asks again ({event.get('attempt')}): {event.get('errorMessage')}", file=sys.stderr)
+        elif kind in ("extension_error", "rpc_frame_error") or (kind == "response" and event.get("success") is False):
+            print(f"agent-omp: {json.dumps(event, ensure_ascii=False)[:500]}", file=sys.stderr)
+        # Work in the background wakes the model again, and only then it answers.
+        elif kind == "agent_end" and not event.get("awaitingAsyncWork"):
+            self.answer()
+            return True
+        return False
+
+    def said_by_the_model(self, message):
+        usage = message.get("usage") or {}
+        for ours, theirs in (("input_tokens", "input"), ("output_tokens", "output"),
+                             ("cache_read_input_tokens", "cacheRead"), ("cache_creation_input_tokens", "cacheWrite")):
+            self.usage[ours] += usage.get(theirs) or 0
+        # A request that omp repeats by itself comes once more, and then this is forgotten.
+        self.failed = message if message.get("stopReason") == "error" else None
+        said = text_of(message.get("content"))
+        if said:
+            self.said = said
+            show("assistant", "assistant", {"type": "text", "text": said})
+
+    def answer(self):
+        result = {"type": "result", "subtype": "success", "is_error": bool(self.failed),
+                  "duration_ms": int((time.monotonic() - self.started) * 1000), "result": self.said, "usage": self.usage}
+        if self.failed:
+            # script/agent-task tells a refusal of the service from a failure of it by this number.
+            result["api_error_status"] = self.failed.get("errorStatus") or 0
+            result["result"] = self.failed.get("errorMessage") or self.said
+        print(json.dumps(result, separators=(",", ":"), ensure_ascii=False), flush=True)
+        failed = bool(self.failed)
+        self.begin()
+        return failed
+
+
+def pass_on(omp, ready):
+    """Every message for the session is steered, so that one which comes while the model works reaches it at its
+    next step, and one that comes after an answer begins the next run: https://omp.sh/docs/rpc"""
+    ready.wait()
+    try:
+        for line in sys.stdin:
+            try:
+                said = json.loads(line)["message"]["content"]
+            except (ValueError, KeyError, TypeError):
+                print(f"agent-omp: not a message for a session: {line[:200]}", file=sys.stderr)
+                continue
+            omp.stdin.write(json.dumps({"type": "prompt", "message": said, "streamingBehavior": "steer"}) + "\n")
+            omp.stdin.flush()
+        # omp does what it was told, and ends.
+        omp.stdin.close()
+    except (BrokenPipeError, ValueError):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("stage")
+    for flag in ("--model", "--effort", "--rules"):
+        parser.add_argument(flag, required=True)
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--session-id")
+    which.add_argument("--resume")
+    arguments = parser.parse_args()
+
+    home = Path(os.environ["AGENT_OMP_HOME"])
+    told = prepare(home, arguments.rules)
+    environment = os.environ | {"PI_CODING_AGENT_DIR": str(home)}
+    omp = subprocess.Popen(command_of(arguments, home, told), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           text=True, encoding="utf-8", env=environment)
+
+    def stop(*_):
+        omp.kill()
+        sys.exit(143)
+
+    signal.signal(signal.SIGTERM, stop)
+    ready = threading.Event()
+    threading.Thread(target=pass_on, args=(omp, ready), daemon=True).start()
+    session = Session()
+    for line in omp.stdout:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "ready":
+            ready.set()
+        elif event.get("type") == "agent_start":
+            session.started = time.monotonic()
+        failed = session.failed
+        if session.hear(event) and failed:
+            # Claude Code ends after a request that failed, and script/agent-task then begins a new session.
+            omp.kill()
+            sys.exit(1)
+    # Without this a session that never got ready would leave the reader of the messages waiting.
+    ready.set()
+    told.unlink(missing_ok=True)
+    sys.exit(omp.wait())
+
+
+if __name__ == "__main__":
+    main()
