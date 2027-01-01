@@ -74,8 +74,9 @@ writer=""
 # The commit is named after the task: it ends up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
-# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
-export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
+# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well. None of them may
+# stand in a log of green tests too: "test result: ok" hid the three findings of a red lint job from the writer.
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|^timeout: |^test .* FAILED$|^test result: FAILED|^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
 
 # What the job log shows of a session: what the model says, the tools it calls, the start and
 # the end of what they answer, and at the end how long it took and how many tokens.
@@ -347,8 +348,9 @@ failed_checks() {
         # gh writes the escape character as "^[".
         sed -E 's/(\x1b|\^\[)\[[0-9;]*m//g' "$log" > "$plain"
         short="$(grep -E -A 14 "$AGENT_TASK_ERRORS" "$plain" | head -c 12000 || true)"
-        # A check of another kind. After its last words come only the steps that clean up.
-        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | head -c 12000)"; fi
+        # A check of another kind. After its last words come only the steps that clean up. What it found stands
+        # right before them, so a text that is too long is cut at its start.
+        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | tail -c 12000)"; fi
         places="$(grep -E '^ *--> |panicked at|FAILED$|^ +FAIL \[' <<< "$short" | sed -E 's/\[ *[0-9.]+s\]//' | sort -u || true)"
         printf '\n# Failed: %s\n\nIts whole log is in %s. ' "$(basename "$log" .log)" "$log"
         if [ -n "$places" ] && grep -qxF "$(cksum <<< "$places")" <<< "$seen"; then
@@ -611,7 +613,7 @@ check() {
     rm -f "$corrected"
     # Also shows the reviewers and the build the files that are new.
     add_all
-    found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
+    found="$(printf '%s\n%s' "$found" "$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)")"
     # A fix has to follow, and its candidate would cancel the checks of this one: on one day 52 runs of CI ended so.
     if [ -n "$found" ]; then
         echo "=== The fast checks reject this code, so it isn't offered to CI" >&2
@@ -675,7 +677,7 @@ $(suspicious)"
         review_change "$changes" fixes
     fi
     wait "$building" || true
-    found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
+    found="$(printf '%s\n\n%s' "$found" "$(cat "${AGENT_TASK_WORK}/build-errors")")"
     if [ -n "$found" ]; then
         found="$(printf 'The linters and the compiler say this. %s\n\n%s' "$AGENT_TASK_TOO_LONG" "$found")"
     fi
