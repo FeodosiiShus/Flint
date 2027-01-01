@@ -187,6 +187,33 @@ class AgentRetryTest(unittest.TestCase):
             context["steps"][step.get("id", step["name"])] = {"outputs": said}
         return context
 
+    def test_a_round_gets_the_log_of_a_failed_check_while_the_others_still_run(self):
+        (self.root / "gh").write_text("""#!/usr/bin/env bash
+case "$*" in
+  "run list "*) echo 7 ;;
+  "run view 7 "*) echo "70 Tests / editor" ;;
+  # As the real one does until every job of the run has ended.
+  "run view --job "*) echo "run 7 is still in progress; logs will be available when it is complete" >&2; exit 1 ;;
+  "api repos/someone/flint/actions/jobs/70/logs")
+    if [ -n "${FAKE_GONE:-}" ]; then echo "HTTP 404" >&2; exit 1; fi
+    printf '\\xef\\xbb\\xbf2027-01-01T05:37:28.1Z error: меню 🙂\\n2027-01-01T05:37:29.2Z   at a 5Z b\\n' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+""")
+        step = next(step for step in self.round["jobs"]["work"]["steps"] if step.get("name") == "Write down the task")
+        log = self.root / "agent-task/checks/Tests - editor.log"
+        for gone, expected in (("", "error: меню 🙂\n  at a 5Z b\n"), ("yes", None)):
+            with self.subTest(gone=gone):
+                log.unlink(missing_ok=True)
+                ran = subprocess.run(
+                    [*SHELLS["bash"], "-c", step["run"]], capture_output=True, text=True, timeout=60, env=dict(
+                        os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=str(self.root),
+                        GITHUB_REPOSITORY="someone/flint", GITHUB_RUN_ID=RUN, GO_ON="true", ROUND="1", ISSUE="",
+                        TASK="Go on", REF="agent/issue-1", HEAD="abc", LABEL="issue-1", FAKE_GONE=gone))
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertEqual(log.read_text() if log.exists() else None, expected)
+                self.assertEqual("::warning::" in ran.stdout, expected is None, "the run says what is missing")
+
     def job_outputs(self, workflow, name, context):
         return {key: resolve(value, context) for key, value in workflow["jobs"][name].get("outputs", {}).items()}
 

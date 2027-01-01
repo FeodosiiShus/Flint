@@ -302,16 +302,21 @@ def entry(tree, path):
 
 
 def main_with_tests(tree, left_out=frozenset()):
-    """A tree with the code of main and the test code of this one, but not that of the files left out."""
+    """A tree with the code of main and the test code of this one, but not that of the files left out. One that
+    main doesn't have is empty there, because its parent still declares it."""
     since = os.environ["AGENT_TASK_SINCE"]
     with tempfile.TemporaryDirectory() as folder:
         environment = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
         git("read-tree", since, env=environment)
         for path in changed(tree):
-            if path.startswith("docs/") or path.endswith(".md") or path in left_out:
+            if path.startswith("docs/") or path.endswith(".md"):
                 continue
             new = entry(tree, path)
-            if not is_test(tree, path):
+            if path in left_out:
+                if entry(since, path) or not new:
+                    continue
+                new = new[0], git("hash-object", "-w", "--stdin", input=b"").decode().strip()
+            elif not is_test(tree, path):
                 old = entry(since, path)
                 if not (path.endswith(".rs") and old and new):
                     continue
@@ -395,8 +400,8 @@ def broken_files(log):
 
 def build_and_run(tree, cases, deadline):
     """Runs the tests on the code of main with the test code of the tree. (the tree that ran, its tests, the
-    files left as on main, why there is no result or None, the log)."""
-    since, left_out = os.environ["AGENT_TASK_SINCE"], set()
+    files left as on main with the error in each build, why there is no result or None, the log)."""
+    since, left_out = os.environ["AGENT_TASK_SINCE"], {}
     while True:
         main = main_with_tests(tree, left_out)
         present = new_cases(main)
@@ -415,23 +420,28 @@ def build_and_run(tree, cases, deadline):
         # Other test code that follows the fix, such as a helper that fills a new field, can't be built
         # with the code of main. The tests that are to prove the bug don't have to contain it.
         added = git("diff", "--name-only", "--no-renames", "-z", since, main).decode().split("\0")
-        more = (broken_files(log) & set(added)) - files_of(tree, cases)
+        broken = (broken_files(log) & set(added)) - left_out.keys()
+        # A new test that needs the fix to compile proves nothing, but it doesn't keep the others from it.
+        more = broken - files_of(tree, cases) or broken
         if not more:
             return main, runnable, left_out, failed, log
-        left_out |= more
+        left_out.update(dict.fromkeys(more, build_error(log)))
 
 
 def run_on_main(tree, key, cases, deadline):
     """Runs the tests on the code of main with the test code of the tree, and records what they show."""
     main, runnable, left_out, failed, log = build_and_run(tree, cases, deadline)
     notes = {case: "" for case in cases.values()}
+    unbuilt = ("The tests don't compile with the code of main and the test code of the change, so they use "
+               "something that the change adds: ")
     for test in cases.keys() - runnable:
-        notes[cases[test]] = ("It can't be run on the code of main: the change adds it together with code outside "
-                              "tests, in one file or item. A test in a file of tests can.")
+        errors = [left_out[path] for path in sorted(files_of(tree, {test}) & left_out.keys())]
+        notes[cases[test]] = unbuilt + errors[0] if errors else (
+            "It can't be run on the code of main: the change adds it together with code outside tests, in one file "
+            "or item. A test in a file of tests can.")
     why = ""
     if failed == "build":
-        why = ("The tests don't compile with the code of main and the test code of the change, so they use "
-               f"something that the change adds: {build_error(log)}")
+        why = unbuilt + build_error(log)
     elif failed:
         why = "The tests weren't built and run on the code of main in time."
     elif runnable:

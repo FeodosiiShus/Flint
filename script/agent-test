@@ -28,7 +28,8 @@ fi
 
 # cargo-nextest gives each test a process and a time of its own, so that one that hangs is stopped alone and
 # the others still answer. These options of `cargo test` mean nothing to it.
-options=(--color never --tool-config-file "agent:${PWD}/script/agent-test.toml" --profile agent)
+config="${runs}/agent-test.toml"
+options=(--color never --tool-config-file "agent:${config}" --profile agent)
 # Many seeds in one test may take their time.
 if [ -n "${ITERATIONS:-}" ]; then options=(--color never --profile ci); fi
 tests=()
@@ -67,9 +68,27 @@ if [ -s "${log}.status" ]; then
     echo "Neither the code nor the arguments changed since these tests ran, so this is the result from then. To repeat them, for a test that fails only sometimes, delete ${log}.status first."
 else
     status=0
+    # A new test that hung once mostly hangs again, and one was tried 35 times. A test of main keeps its time.
+    cp script/agent-test.toml "$config"
+    if [ -s "${runs}/hung" ]; then
+        sort -u "${runs}/hung" | while IFS= read -r test; do
+            printf '\n[[profile.agent.overrides]]\nfilter = "test(=%s)"\nslow-timeout = { period = "5s", terminate-after = 2 }\n' "$test"
+        done >> "$config"
+    fi
     env -u AGENT_TASK_WORK script/local-ci-tests nextest "${options[@]}" "${tests[@]}" > "$log" 2>&1 || status=$?
     echo "$status" > "${log}.status"
     awk -v code="$code" '/^ +PASS \[/ { print $NF, code }' "$log" >> "${AGENT_TASK_WORK}/suite-passed"
+    awk '/^ +TIMEOUT \[/ && !seen[$NF]++ { print $NF }' "$log" | while IFS= read -r test; do
+        if ! git grep -qE "fn ${test##*::}\\b" "$AGENT_TASK_SINCE" -- crates; then echo "$test"; fi
+    done >> "${runs}/hung"
+    # How often each test was red since it was green the last time: "<test> <number>"
+    touch "${runs}/in-a-row"
+    awk '
+        FNR == NR { count[$1] = $2; next }
+        /^ +PASS \[/ { delete count[$NF] }
+        /^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[/ && !seen[$NF]++ { count[$NF]++ }
+        END { for (test in count) print test, count[test] }' "${runs}/in-a-row" "$log" > "${runs}/in-a-row.new"
+    mv "${runs}/in-a-row.new" "${runs}/in-a-row"
 fi
 # What proves a bug fix, see script/agent-proof. Also a repeated result, because a writer that shows its test
 # red goes back to code that it has tested.
@@ -88,6 +107,21 @@ if [ "$(cat "${log}.status")" = 0 ]; then
     rm -f "${runs}/red"
 else
     { if [ "${#failed[@]}" -gt 0 ]; then printf 'test %s ... FAILED\n' "${failed[@]}"; fi; errors | head -n 40; echo "$when_green"; } > "${runs}/red" || true
+fi
+for test in "${failed[@]}"; do
+    if grep -qxF "$test" "${runs}/hung" 2> /dev/null; then echo "- ${test} hung before, so from then on it is stopped after 10 seconds."; fi
+done
+# Sessions changed one thing after the other without knowing the cause: 25 times for one test, 44 minutes long.
+often="$(for test in "${failed[@]}"; do awk -v test="$test" '$1 == test && $2 >= 4 { print "- " test ": red " $2 " times in a row" }' "${runs}/in-a-row"; done)"
+if [ -n "$often" ]; then
+    cat << EOF
+Stop trying things out:
+${often}
+The next change has to come from a cause that you know, not from a guess. Do this before you run it again:
+1. Take out the waits, the debug output and the workarounds of the last attempts.
+2. Read the code from the action to the assertion as a whole, and a test that passes and does nearly the same. Write down what differs.
+3. If the code of the change is wrong, fix that. If the way the test gets to its state is, build the state exactly as that passing test does, or test the same behavior one level closer to the code that decides it. It still has to fail without the change. Never make its assertion weaker.
+EOF
 fi
 # Every single test of one task took 22 seconds, also the green ones, and the session never noticed.
 awk '/^ +(PASS|FAIL|TIMEOUT) \[ *[0-9.]+s\]/ {

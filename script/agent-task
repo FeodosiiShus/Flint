@@ -162,6 +162,14 @@ add_all() {
     git add --all
 }
 
+# Only tests of Rust are recorded as a proof. A change of nothing but what checks or builds the code can't
+# have one, and needs none: script/agent-merge leaves it to a person, who reads it.
+left_to_a_person() {
+    local files own='^(\.github|\.config|\.cargo|\.agents|\.claude|script|tooling)/'
+    files="$(git diff --cached --name-only "$AGENT_TASK_SINCE")"
+    grep -qE "$own" <<< "$files" && ! grep -qvE "${own}|^docs/|^[^/]+\.md$|^loq\.toml$" <<< "$files"
+}
+
 message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
@@ -175,7 +183,7 @@ say() {
             answers=$((answers + 1))
             # A writer whose test proves nothing on the code of main can still change it.
             if [ "$3" = "write" ] && [ "$reminded" = 0 ] && [ -s "$cause" ] && [ ! -s "$red" ] && ((SECONDS < end - 120)) &&
-                [[ "$(tail -n 1 "$2")" == "{"* ]]; then
+                [[ "$(tail -n 1 "$2")" == "{"* ]] && add_all && ! left_to_a_person; then
                 reminded=1
                 prove
                 if [ -z "$("$AGENT_TASK_PROOF" shown)" ]; then
@@ -433,6 +441,12 @@ look_at() {
 What the runs of the new and changed tests prove:
 $("$AGENT_TASK_PROOF" facts)"
     fi
+    # It sees the fix of a fix, and took the missing proof of a feature for that of a bug.
+    if [ "$1" = "fixes" ] && [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ]; then
+        proof+="
+
+Nobody has taken this task for a bug fix so far. Decide that first, from the text of the task alone. If it asks for something that Flint can't do yet, answer \`Proof: no bug\`, whatever the runs show. If it reports something that Flint does wrong today, it is a bug fix."
+    fi
     ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
 
 $2${proof}" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
@@ -621,6 +635,12 @@ if [ "${GO_ON:-false}" = "true" ]; then
     fi
 fi
 
+# Nobody takes the task for a bug fix, and the last reviewer has said so. Its words are in the notes of an earlier round too.
+taken_for_a_feature() {
+    [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ] &&
+        [ "$(grep '^Proof: ' "$history" 2> /dev/null | tail -n 1)" = "Proof: no bug" ]
+}
+
 # broken_by_the_fix <tree of the code after it>: the tests that its last run left red and that passed with the
 # code before it, see script/agent-when-green. One that passed with both codes only fails sometimes.
 broken_by_the_fix() {
@@ -692,11 +712,16 @@ while true; do
         add_all
         before="$(git write-tree)"
         began="$(mktemp)"
+        feature=""
+        if taken_for_a_feature; then feature=1; fi
         rm -f "$answers"
         if [ -e "$summary" ]; then cp "$summary" "${summary}.before"; fi
         ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong or wants more than the task. If a finding is about what an earlier fix added, don't add one more condition: take it out, or replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
 
 ${wrong}${taken_back}"
+        # A fix names the cause of a mistake that the change itself made. That doesn't turn the task into a bug
+        # fix, which could never be proven: the reviewer of the fix still decides that from the task.
+        if [ -n "$feature" ]; then rm -f "$cause"; fi
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
         add_all
         after="$(git write-tree)"
@@ -719,7 +744,9 @@ ${wrong}${taken_back}"
     if [ "$fixes" = 2 ]; then writer=""; fi
 done
 missing="$(no_proof)"
-if [ -n "$missing" ]; then
+if [ -n "$missing" ] && left_to_a_person; then
+    printf '\n### No test was seen to fail\n\nOnly tests of Rust are recorded, and this change has no code of the app. Whoever merges it has to look whether its tests prove it.\n' >> "$history"
+elif [ -n "$missing" ]; then
     echo "=== Nothing is wrong, but nothing proves that the bug is fixed"
     printf '\n### No proof of the bug fix\n\n%s\n' "$missing" | tee -a "$history"
     echo UNPROVEN > "${AGENT_TASK_WORK}/verdict"

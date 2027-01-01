@@ -60,6 +60,8 @@ For the parts "task" and "fixes". A task is a bug fix if it reports something th
 
 The task shows what the runs of the new and changed tests prove, as the workflow recorded them. Only a test that "qualifies" there failed with the code of main and passed with the change. Whether it failed for the reported reason, you judge: read its failure message and the test. A setup that broke, or an assertion about something else, proves nothing. One test is enough. Don't ask for more runs, and don't make a missing proof a finding: the workflow reports it.
 
+The task decides whether it is a bug, not the change: a test that is still red, or a mistake that the change itself made, doesn't turn new behaviour into a bug fix.
+
 Your answer has one line of these, exactly so:
 
 - `Proof: no bug`
