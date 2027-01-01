@@ -60,7 +60,13 @@ if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
   exit 1
 fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
-  if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
+  if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then
+    # What Claude Code says when a request to the model's service failed.
+    if [ -n "${FAKE_API_STATUS:-}" ]; then
+      printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":%s}\n' "$FAKE_API_STATUS"
+    fi
+    exit 1
+  fi
 fi
 if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
   if [ -n "${FAKE_LEAVES_RED:-}" ]; then
@@ -566,6 +572,20 @@ fn no_test() {}"""
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 # What was done before the service failed isn't lost.
                 self.assertIn("\n+fixed\n" if passes else "\n+broken\n", patch)
+
+    def test_it_says_when_the_service_failed_also_when_asked_again(self):
+        cases = [
+            ("overloaded twice", "fix", "2", "529", True),
+            ("a reviewer's requests fail", "review", "99", "500", True),
+            ("overloaded once", "fix", "1", "529", False),
+            ("a request that is wrong stays wrong", "fix", "2", "400", False),
+            ("a limit of the plan is reached", "fix", "2", "429", False),
+            ("no answer of the service", "fix", "2", "", False),
+        ]
+        for name, stage, failures, status, said in cases:
+            with self.subTest(name):
+                self.run_task(review="FAIL", FAKE_FAILING_STAGE=stage, FAKE_FAILURES=failures, FAKE_API_STATUS=status)
+                self.assertEqual("service-failed" in self.left, said)
 
     def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
         cases = [

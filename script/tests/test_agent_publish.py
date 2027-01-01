@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -37,6 +38,8 @@ elif "/artifacts?" in path:
     answer = {"artifacts": [{"name": name, "id": number} for number, name in enumerate(scenario["artifacts"][:shown])][::-1]}
 elif "/jobs?" in path:
     answer = {"jobs": [{"name": "issue-1 / Round 1 / Write the code", "status": "completed"}]}
+elif "/workflows/checks.yml/runs?" in path:
+    answer = {"workflow_runs": scenario.get("passed", [])}
 else:
     answer = {"conclusion": scenario["conclusion"]}
 subprocess.run(["jq", "--raw-output", arguments[arguments.index("--jq") + 1]], input=json.dumps(answer), text=True, check=True)
@@ -86,7 +89,7 @@ class AgentPublishTest(unittest.TestCase):
             self.git("checkout", "--quiet", "main")
         (folder / "agent-task.patch").write_text(patch)
 
-    def publish(self, conclusion="success", ref="main", status=0):
+    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0):
         self.git("checkout", "--quiet", "--detach")
         clone = self.root / "clone"
         self.git("clone", "--quiet", str(self.origin), str(clone), cwd=self.root)
@@ -94,13 +97,24 @@ class AgentPublishTest(unittest.TestCase):
         programs.mkdir()
         (programs / "gh").write_text(FAKE_GH)
         (programs / "gh").chmod(0o755)
-        (self.root / "scenario").write_text(json.dumps({"artifacts": self.artifacts, "conclusion": conclusion}))
+        # Stands in for a remote that doesn't answer the first fetches.
+        (programs / "git").write_text(f"""#!/usr/bin/env bash
+if [ "$1" = fetch ] && [ "$(cat "{self.root}/fetches" 2> /dev/null | wc -l)" -lt {fetch_failures} ]; then
+    echo failed >> "{self.root}/fetches"
+    echo "fatal: unable to access the remote" >&2
+    exit 128
+fi
+exec "{shutil.which('git')}" "$@"
+""")
+        (programs / "git").chmod(0o755)
+        (self.root / "scenario").write_text(json.dumps(
+            {"artifacts": self.artifacts, "conclusion": conclusion, "passed": list(passed)}))
         output = self.root / "output"
         output.touch()
         environment = os.environ | {
             "PATH": f"{programs}:{os.environ['PATH']}", "FAKE_GH": str(self.root), "GITHUB_REPOSITORY": "o/r",
             "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
-            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.root / "summary"), "LOOK_SECONDS": "0.01",
+            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.root / "summary"), "LOOK_SECONDS": "0.01", "RETRY_SECONDS": "0",
             "LABEL": "issue-1", "ROUND": "1", "REF": ref,
         }
         result = subprocess.run([str(SCRIPT), str(self.root / "downloads")], cwd=clone, env=environment, capture_output=True, text=True, timeout=60)
@@ -210,6 +224,37 @@ class AgentPublishTest(unittest.TestCase):
         self.assertEqual(len(self.checked), 1)
         self.assertEqual(self.git("merge-base", main, said["commit"]), main)
         self.assertEqual(self.code(said["commit"]), "new\n")
+
+    def test_a_fetch_that_fails_once_is_made_again(self):
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.assertEqual(self.publish(fetch_failures=1)["result"], "success")
+
+    def test_a_remote_that_does_not_answer_is_said_and_stops(self):
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.assertEqual(self.publish(fetch_failures=9, status=1), {})
+        self.assertIn("::error::GitHub or the remote didn't answer", self.said)
+
+    def test_checks_that_passed_for_the_same_commit_are_used_again(self):
+        branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
+        self.git("checkout", "--quiet", "main")
+        self.artifact("agent-task-issue-1-1", start=branch, verdict="PASS")
+        said = self.publish(ref="agent/issue-1-7", passed=[{"id": 41}])
+        self.assertEqual((said["commit"], said["checks"], said["result"]), (branch, "41", "success"))
+        self.assertEqual(self.checked, [], "no checks were started")
+
+    def test_work_that_was_pushed_before_is_not_pushed_again(self):
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.git("checkout", "--quiet", "--detach", self.start)
+        (self.origin / "code").write_text("new\n")
+        self.git("commit", "--quiet", "--all", "--message", "Agents window: a fix 🙂\n\nAgent-Task: issue-1-1-1-1")
+        self.git("branch", "agent/issue-1-7")
+        first = self.git("rev-parse", "HEAD")
+        self.git("checkout", "--quiet", "main")
+        said = self.publish(passed=[{"id": 41}])
+        self.assertEqual((said["commit"], said["checks"], said["result"]), (first, "41", "success"))
 
 
 if __name__ == "__main__":

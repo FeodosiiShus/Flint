@@ -107,7 +107,7 @@ class AgentSnapshotTest(unittest.TestCase):
         self.assertEqual(
             self.task["jobs"]["task"]["with"].get("text"),
             "${{ fromJSON(needs.plan.outputs.texts || '{}')[matrix.issue] || '' }}")
-        for job in ("first", "second"):
+        for job in ("first", "first_again", "second", "second_again"):
             self.assertEqual(self.one["jobs"][job]["with"].get("text"), "${{ inputs.text }}")
         texts = json.loads(outputs.get("texts") or "{}")
         return {task["label"]: (task["issue"], texts.get(task["issue"], "")) for task in json.loads(outputs["tasks"])}
@@ -122,7 +122,7 @@ class AgentSnapshotTest(unittest.TestCase):
             {
                 "${{ inputs.round }}": round_number, "${{ inputs.label }}": "label", "${{ github.token }}": "token",
                 "${{ inputs.issue }}": issue, "${{ inputs.text }}": text, "${{ inputs.task }}": task,
-                "${{ inputs.ref }}": ref, "${{ steps.base.outputs.sha }}": "abc",
+                "${{ inputs.ref }}": ref, "${{ steps.base.outputs.sha }}": "abc", "${{ inputs.before }}": "1",
             },
             RUNNER_TEMP=str(runner), GO_ON="true" if round_number != "1" or (ref != "main" and not task) else "false")
         written = runner / "task.md"

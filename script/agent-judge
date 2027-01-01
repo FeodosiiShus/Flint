@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Says after a part of a run of the workflow "Agent task" whether it goes on, goes once more, or stops.
+
+A failure is retried only if it is known to be one of a runner, a fetch or a service: a lost runner, a step
+that no runner ended, a step that failed before the model started, or the annotation of a script whose request
+wasn't answered. All else that left a job red is left to the rounds, or stops the task.
+
+Reads the jobs, annotations and artifacts of the run with gh. JOB is the name of the job that ran, such as
+"Round 1", NAME the name of its artifacts, RESULT what it said, REF, TASK and GO_ON are what it got, and
+MAY_RETRY is false once the task had its retry. Writes state=fine|retry|stop to GITHUB_OUTPUT, and for a retry
+ref, go_on and publish_only.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+WRITE, PUSH, MERGE = "Write the code", "Push it and run the checks", "Merge"
+# The first is what GitHub says about a runner that it lost. The others are written by the scripts of a round.
+TRANSIENT = re.compile("lost communication with the server|The runner has received a shutdown signal"
+                       "|The model's service answered with an error|GitHub or the remote didn't answer")
+# Steps in which nothing of the task runs yet, or which only move files between GitHub and the runner.
+NOT_THE_TASK = {
+    WRITE: {"Set up job", "Check out repository", "Remember where the work starts and merge main", "Set up Rust",
+            "Install Claude Code and the linters that its hooks run", "Fetch the scripts and the instructions of the worker",
+            "Upload the patch"},
+    PUSH: {"Set up job", "Check out repository"},
+    MERGE: {"Set up job", "Check out repository", "Fetch what the round says about its change"},
+}
+# A failure here is one of the change: the next round, or somebody else, goes on with it.
+THE_TASK = {WRITE: {"Write, review and fix"}, PUSH: set(), MERGE: {"Find the round that passed", "Merge the change"}}
+SCAN = "Search what is uploaded for the key of the model"
+
+
+def gh(path, paginate=False):
+    arguments = ["gh", "api", *(["--paginate", "--slurp"] if paginate else []), f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]
+    for _ in range(3):
+        finished = subprocess.run(arguments, capture_output=True, text=True)
+        if finished.returncode == 0:
+            return json.loads(finished.stdout)
+        time.sleep(float(os.environ.get("RETRY_SECONDS", "10")))
+    sys.exit(f"::error::{' '.join(arguments)} failed:\n{finished.stderr}")
+
+
+def kind_of(job, part):
+    """"" for a job that didn't fail, else "transient", "task" or "unknown"."""
+    if job is None or job["conclusion"] in ("success", "skipped"):
+        return ""
+    # A runner that is alive ends each step, also when it is cancelled. A job whose runner died can end only at
+    # its time limit, as cancelled.
+    if any(step["status"] == "in_progress" for step in job["steps"]):
+        return "transient"
+    # Cancelled, or over its time limit.
+    if job["conclusion"] != "failure":
+        return "unknown"
+    notes = gh(f"check-runs/{job['id']}/annotations")
+    if any(note["annotation_level"] == "failure" and TRANSIENT.search(note["message"]) for note in notes):
+        return "transient"
+    failed = next((step["name"] for step in job["steps"] if step["conclusion"] == "failure"), None)
+    if failed in NOT_THE_TASK[part]:
+        return "transient"
+    return "task" if failed in THE_TASK[part] else "unknown"
+
+
+def blocked(job):
+    """Whether the search for the key of the model stopped an upload, or couldn't run."""
+    if job is None:
+        return False
+    if any(step["name"] == SCAN and step["conclusion"] == "failure" for step in job["steps"]):
+        return True
+    pages = gh(f"actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100", paginate=True)
+    name = re.compile(f"blocked-{re.escape(os.environ['LABEL'])}-{os.environ['NAME']}-[0-9]+")
+    return any(name.fullmatch(artifact["name"]) for page in pages for artifact in page["artifacts"])
+
+
+def decide(jobs):
+    """What failed, as far as it is known: "", "again", "publish" or why the task stops."""
+    title = f"{os.environ['LABEL']} / {os.environ['JOB']}"
+    if os.environ["JOB"].startswith(MERGE):
+        kind = kind_of(jobs.get(title), MERGE)
+        return {"": "", "task": "", "transient": "again", "unknown": "It isn't clear why the merge failed."}[kind]
+    work, push = jobs.get(f"{title} / {WRITE}"), jobs.get(f"{title} / {PUSH}")
+    if blocked(work):
+        return "The upload of the session was blocked, see the search for the key of the model."
+    # It has passed, whatever else happened.
+    if os.environ["RESULT"] == "success":
+        return ""
+    written, pushed = kind_of(work, WRITE), kind_of(push, PUSH)
+    if pushed in ("unknown", "task"):
+        return "It isn't clear why the change wasn't pushed."
+    if written == "transient":
+        return "again"
+    if written == "unknown":
+        return "It isn't clear why the session ended, or it was cancelled or took too long."
+    return "publish" if pushed == "transient" else ""
+
+
+def work_to_keep():
+    """The branch, if the round that failed has pushed to it: the retry goes on with that instead of REF."""
+    ref, label, run = os.environ["REF"], os.environ["LABEL"], os.environ["GITHUB_RUN_ID"]
+    branch = ref if ref != "main" else f"agent/{label}-{run}"
+    found = [match for match in gh(f"git/matching-refs/heads/{branch}") if match["ref"] == f"refs/heads/{branch}"]
+    if not found:
+        return None
+    commit = gh(f"commits/{found[0]['object']['sha']}")["commit"]
+    of_round = re.search(f"^Agent-Task: {re.escape(label)}-{os.environ['NAME']}-", commit["message"], re.MULTILINE)
+    # Both are times of GitHub or of its runners in UTC, written the same way.
+    since = gh(f"actions/runs/{run}")["created_at"]
+    return branch if of_round and commit["committer"]["date"] >= since else None
+
+
+def stop(reason, jobs):
+    repository = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+    run = os.environ["GITHUB_RUN_ID"]
+    lines = [f"## Stopped: {os.environ['LABEL']}", "", reason, "", f"- The run: {repository}/actions/runs/{run}"]
+    own = f"{os.environ['LABEL']} / "
+    lines += [f"- {job['conclusion']}: [{name}]({job['html_url']})" for name, job in jobs.items()
+              if name.startswith(own) and job["conclusion"] not in ("success", "skipped", None)]
+    branch = os.environ["REF"] if os.environ["REF"] != "main" else f"agent/{os.environ['LABEL']}-{run}"
+    lines.append(f"- What was pushed, if anything: {repository}/tree/{branch}")
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        summary.write("\n".join(lines) + "\n")
+    print(f"::error::{reason}")
+
+
+def main():
+    pages = gh(f"actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs?filter=latest&per_page=100", paginate=True)
+    jobs = {job["name"]: job for page in pages for job in page["jobs"]}
+    found = decide(jobs)
+    said = {"state": "fine"}
+    if found in ("again", "publish") and os.environ["MAY_RETRY"] != "true":
+        said["state"] = "stop"
+        stop("A second failure of a runner, a fetch or a service: the task had its one retry.", jobs)
+    elif found == "publish":
+        said = {"state": "retry", "ref": os.environ["REF"], "go_on": os.environ["GO_ON"], "publish_only": "true"}
+    elif found == "again":
+        branch = None if os.environ["JOB"].startswith(MERGE) else work_to_keep()
+        said = {"state": "retry", "ref": branch or os.environ["REF"],
+                "go_on": "true" if branch else os.environ["GO_ON"], "publish_only": "false"}
+        print(f"::notice::A failure of a runner, a fetch or a service: {os.environ['JOB']} runs once more.")
+    elif found:
+        said["state"] = "stop"
+        stop(found, jobs)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write("".join(f"{name}={value}\n" for name, value in said.items()))
+
+
+if __name__ == "__main__":
+    main()
