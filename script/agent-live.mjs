@@ -24,7 +24,7 @@ const SLOW = /^Checks \/ (Tests|Record)|^Checks result/;
  * @param options.work the work folder of script/agent-task, with live.log, inbox, candidate and ci
  * @param options.done this file exists once the work has ended
  * @param options.prefix how the title of a message for this job begins
- * @param options.since messages before this time were for somebody else
+ * @param options.since messages and checks before this time were for somebody else
  * @param options.candidate what the names of the candidates begin with, before their number
  * @param options.branch the branch that they are pushed to
  * @param options.key the key of the model, which nothing that is uploaded may have
@@ -136,7 +136,8 @@ export async function live(github, artifact, options) {
       // script/agent-publish writes the name of the candidate into the last line of the commit.
       const line = `Agent-Task: ${candidate.replace(/^candidate-/, "")}${offered}`;
       const runs = await runsOf("checks.yml", { branch, per_page: 10 });
-      run = runs.find((run) => run.head_commit.message.trimEnd().endsWith(line));
+      // An earlier run of the workflow on the same branch gave its candidates the same names.
+      run = runs.find((run) => run.created_at >= since && run.head_commit.message.trimEnd().endsWith(line));
       if (!run) {
         // Such as a candidate that can't be pushed. The session doesn't wait for what never comes.
         if (Date.now() - offeredAt > patience * 1000) say("never started");

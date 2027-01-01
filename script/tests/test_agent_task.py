@@ -115,6 +115,7 @@ case "$stage" in
     if [ -n "${FAKE_CAUSE_OF_THE_FIX:-}" ]; then echo "$FAKE_CAUSE_OF_THE_FIX" > "$AGENT_TASK_WORK/cause.md"; fi
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
+    if [ -n "${FAKE_EACH_FIX_IS_NEW:-}" ]; then grep -c "^fix$" "$FAKE_STAGES" > attempt; fi
     if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
       echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
       echo worse > code
@@ -401,7 +402,7 @@ class AgentTaskTest(unittest.TestCase):
                 "fixed",
                 "FAIL",
             ),
-            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
+            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1", "FAKE_EACH_FIX_IS_NEW": "yes"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
             ("CI has a red test left", {"FAKE_CI": "failure failure success", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
             ("nothing may be fixed", {"review": "FAIL", "MOST_FIXES": "0"}, f"write {WHOLE}", "broken", "FAIL"),
         ]
@@ -503,6 +504,12 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(["+broken" in self.candidates[0], "+fixed" in self.candidates[1]], [True, True])
         self.assertIn("+formatted", self.candidates[0], "CI gets what is in the change in the end")
         self.assertEqual(len(self.candidates), 2)
+
+    def test_a_fix_that_changes_nothing_keeps_what_ci_said_about_the_same_code(self):
+        result, stages, _ = self.run_task(written="fixed", FAKE_CI="failure success success success")
+        self.assertEqual(stages, f"write {WHOLE} fix review fix review fix review".split(), result.stderr)
+        self.assertEqual(self.left["verdict"], "FAIL\n")
+        self.assertEqual(len(self.candidates), 1, "the same code isn't a new candidate")
 
     def test_a_slow_ci_is_left_to_the_workflow_and_not_waited_for_when_a_reviewer_found_something(self):
         result, stages, _ = self.run_task(FAKE_CI="late", CI_LIMIT="1")
@@ -744,6 +751,30 @@ fn no_test() {}"""
         self.assertIn("error[E0425]: cannot find", prompt)
         self.assertIn("a.rs is too long", prompt)
         self.assertLess(len(prompt), 15_000)
+
+    def test_what_the_compiler_only_warns_of_is_shown_because_ci_fails_for_it(self):
+        warnings = [
+            "warning: unused variable: `a`",
+            "warning: method `a` is never used",
+            "warning: type `A` is more private than the item `b`",
+            "warning: variable does not need to be mutable",
+            "warning: unreachable pattern",
+        ]
+        for warning in warnings:
+            with self.subTest(warning):
+                noise = "Compiling something\n" * 200
+                log = f"{noise}{warning}\n{noise}error: could not compile `editor`\n"
+                result, _, _ = self.run_task(GO_ON="true", logs={"Tests": log})
+                self.assertIn(warning, self.prompts["fix"], result.stderr)
+
+    def test_the_reviewers_read_what_the_summary_says_is_missing(self):
+        missing = "The rule isn't switched on."
+        for name, settings in (("a whole change", {}), ("a fix", {"GO_ON": "true"})):
+            with self.subTest(name):
+                left = {"summary.md": missing, "review.md": "FAIL\na finding\n"}
+                result, _, _ = self.run_task(left=left, **settings)
+                prompt = self.prompts["reviewfixes" if settings else "reviewtask"]
+                self.assertIn(missing, prompt, result.stderr)
 
     def test_a_prompt_can_be_longer_than_an_argument(self):
         result, stages, _ = self.run_task(task="# Fix the code.\n" + "a long log\n" * 20_000)

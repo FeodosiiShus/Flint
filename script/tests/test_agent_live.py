@@ -53,7 +53,7 @@ const artifact = { async uploadArtifact(name, files) { uploads.push(`${name}: ${
 const github = {
   async request(route, options) {
     if (route.includes("agent-message")) return { headers: {}, data: { workflow_runs: [] } };
-    if (route.includes("checks.yml")) return { headers: {}, data: { workflow_runs: runs.map(([id, message]) => ({ id, head_commit: { message } })) } };
+    if (route.includes("checks.yml")) return { headers: {}, data: { workflow_runs: runs.map(([id, message, created_at = "2026-01-02T00:00:00Z"]) => ({ id, created_at, head_commit: { message } })) } };
     if (route.endsWith("/logs")) return { data: "2026-01-02T00:00:00.1Z error: the emoji 🙂\\n2026-01-02T00:00:00.2Z   at line 2\\n" };
     if (options.run_id !== 8) throw new Error("the wrong run");
     const now = jobs[Math.min(looks++, jobs.length - 1)];
@@ -61,7 +61,7 @@ const github = {
   },
 };
 const ended = setInterval(() => { if (existsSync(`${work}/ci/2/result`)) { writeFileSync(`${work}/done`, ""); clearInterval(ended); } }, 5);
-await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "",
+await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "2026-01-01T12:00:00Z",
   candidate: "candidate-issue-1-1-1-", branch: "b", key: "synthetic-canary-0123456789", staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience, log: console.error });
 console.log(JSON.stringify({ uploads, looks }));
 """
@@ -134,6 +134,8 @@ class AgentLiveTest(unittest.TestCase):
             ("tests failed and others still run", runs, [{clippy: "success", tests: "failure", end: None}, {clippy: "success", tests: "failure", end: "failure"}],
              "failure", ["Checks - Tests (editor 1-2).log"], 2),
             ("nobody runs them", runs[:1], [{}], "never started", [], 0),
+            # A run of the workflow that went on with the same branch before gave its candidates the same names.
+            ("only an earlier run had them", [[8, runs[1][1], "2026-01-01T00:00:00Z"]], [{end: "failure"}], "never started", [], 0),
         ]
         for name, runs, jobs, result, logs, looks in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
