@@ -2983,75 +2983,36 @@ mod tests {
         assert_eq!(message, Some("Update tracked".to_string()));
 
         let first_status_entry = entries[0].clone();
-        toggle_entry(&panel, &first_status_entry, cx);
-
-        await_scan_complete(&project, cx).await;
-
-        await_panel_update(&panel, cx).await;
-
-        // GitPanel
-        // - Tracked:
-        // - [x] tracked
-        // - Untracked
-        // - [] untracked
-        //
-        // The commit message should still read:
-        // "Update tracked"
-        let message = suggested_message(&panel, cx);
-        assert_eq!(message, Some("Update tracked".to_string()));
-
         let second_status_entry = entries[1].clone();
-        toggle_entry(&panel, &second_status_entry, cx);
-
-        await_scan_complete(&project, cx).await;
-
-        await_panel_update(&panel, cx).await;
-
-        // GitPanel
-        // - Tracked:
-        // - [x] tracked
-        // - Untracked
-        // - [x] untracked
-        //
-        // The commit message should now read:
-        // "Enter commit message"
-        // (which means we should see None returned).
-        let message = suggested_message(&panel, cx);
-        assert!(message.is_none());
 
         toggle_entry(&panel, &first_status_entry, cx);
-
         await_scan_complete(&project, cx).await;
-
         await_panel_update(&panel, cx).await;
-
-        // GitPanel
-        // - Tracked:
-        // - [] tracked
-        // - Untracked
-        // - [x] untracked
-        //
-        // The commit message should now read:
-        // "Update untracked"
-        let message = suggested_message(&panel, cx);
-        assert_eq!(message, Some("Create untracked".to_string()));
+        assert_eq!(
+            suggested_message(&panel, cx),
+            Some("Update tracked".to_string())
+        );
 
         toggle_entry(&panel, &second_status_entry, cx);
-
         await_scan_complete(&project, cx).await;
-
         await_panel_update(&panel, cx).await;
+        assert!(suggested_message(&panel, cx).is_none());
 
-        // GitPanel
-        // - Tracked:
-        // - [] tracked
-        // - Untracked
-        // - [] untracked
-        //
-        // The commit message should now read:
-        // "Update tracked"
-        let message = suggested_message(&panel, cx);
-        assert_eq!(message, Some("Update tracked".to_string()));
+        toggle_entry(&panel, &first_status_entry, cx);
+        await_scan_complete(&project, cx).await;
+        await_panel_update(&panel, cx).await;
+        assert_eq!(
+            suggested_message(&panel, cx),
+            Some("Create untracked".to_string())
+        );
+
+        toggle_entry(&panel, &second_status_entry, cx);
+        await_scan_complete(&project, cx).await;
+        await_panel_update(&panel, cx).await;
+        assert_eq!(
+            suggested_message(&panel, cx),
+            Some("Update tracked".to_string())
+        );
     }
 
     #[test]
