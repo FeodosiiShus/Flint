@@ -21,8 +21,10 @@ mod document_symbols;
 mod dynamic_registration;
 mod dynamic_registration_triggers;
 pub mod emmet_ext;
+mod exited_server;
 mod folding_ranges;
 mod inlay_hints;
+mod insert_running;
 pub mod json_language_server_ext;
 mod language_detection;
 pub mod log_store;
@@ -395,6 +397,14 @@ pub struct LocalLspStore {
     /// diagnostics that were kept for them.
     paused_server_ids: HashMap<LanguageServerSeed, LanguageServerId>,
     stopped_language_servers: HashSet<LanguageServerName>,
+    unexpected_exits: HashMap<LanguageServerName, exited_server::UnexpectedExits>,
+    /// Servers waiting out their restart backoff after an unexpected exit,
+    /// keyed by the dead server's id, so a user stop during the wait can
+    /// still be recorded by name once the seeds and statuses are gone.
+    /// The buffer ids are the buffers the dead server was serving, recorded
+    /// before it was forgotten: a buffer stop cancels only a pending restart
+    /// whose buffers were given to it, and the seeds are gone by then.
+    pending_restarts: HashMap<LanguageServerId, (LanguageServerName, HashSet<BufferId>)>,
 
     buffers_to_refresh_hash_set: HashSet<BufferId>,
     buffers_to_refresh_queue: VecDeque<BufferId>,
@@ -588,6 +598,13 @@ impl LocalLspStore {
                 }
             }
         }
+    }
+
+    /// Whether a server with this name is starting or running right now.
+    fn has_server_named(&self, name: &LanguageServerName) -> bool {
+        self.language_server_ids.iter().any(|(seed, state)| {
+            &seed.name == name && self.language_servers.contains_key(&state.id)
+        })
     }
 
     fn update_binary_status(&self, server_name: LanguageServerName, status: BinaryStatus) {
@@ -4356,7 +4373,28 @@ impl LocalLspStore {
                 .remove(server_id_to_remove);
             self.last_workspace_edits_by_language_server
                 .remove(server_id_to_remove);
-            self.language_servers.remove(server_id_to_remove);
+            // Dropping the state is not enough any more: the exit watcher owns a
+            // clone of the child slot, so `kill_on_drop` would never fire and the
+            // process would outlive its worktree. Kill it here, where the owner
+            // is removed. A still-starting server is awaited to completion first
+            // (without the stopping timeout, which would drop its startup task
+            // and leak the process) and then killed like a running one. Its
+            // startup completion cannot resurrect it: the retain above already
+            // removed its key, so insertion refuses it.
+            match self.language_servers.remove(server_id_to_remove) {
+                Some(LanguageServerState::Running { server, .. }) => {
+                    server.kill_process();
+                }
+                Some(LanguageServerState::Starting { startup, .. }) => {
+                    cx.spawn(async move |_, _cx| {
+                        if let Some(server) = startup.await {
+                            server.kill_process();
+                        }
+                    })
+                    .detach();
+                }
+                None => {}
+            }
             self.language_server_dynamic_registrations
                 .remove(server_id_to_remove);
             self.initial_server_capabilities.remove(server_id_to_remove);
@@ -5295,6 +5333,8 @@ impl LspStore {
                 language_servers_paused: false,
                 paused_server_ids: HashMap::default(),
                 stopped_language_servers: HashSet::default(),
+                unexpected_exits: HashMap::default(),
+                pending_restarts: HashMap::default(),
                 watched_manifest_filenames: ManifestProvidersStore::global(cx)
                     .manifest_file_names(),
             },
@@ -13760,13 +13800,16 @@ impl LspStore {
                                 // manually-stopped server, even ones that are no longer
                                 // running (and so weren't returned in `stopped_names`).
                                 local.stopped_language_servers.clear();
+                                local.unexpected_exits.clear();
                             } else {
                                 for name in &stopped_names {
                                     local.stopped_language_servers.remove(name);
+                                    local.unexpected_exits.remove(name);
                                 }
                                 for selector in &only_restart_servers {
                                     if let LanguageServerSelector::Name(name) = selector {
                                         local.stopped_language_servers.remove(name);
+                                        local.unexpected_exits.remove(name);
                                     }
                                 }
                             }
@@ -13878,25 +13921,76 @@ impl LspStore {
                 }
             });
         }
-        for name in language_server_names_to_stop {
+        let mut stopped_names: HashSet<LanguageServerName> =
+            language_server_names_to_stop.iter().cloned().collect();
+        // A stop during an auto-restart backoff names no live seed or status:
+        // the exit handler already removed both. The pending record kept for
+        // the dead id is the name — and removing it is what cancels the
+        // restart. A buffer stop reaches a pending restart only when the
+        // buffer was given to this stop, so stopping one buffer never
+        // cancels (or suppresses) another worktree's or language's restart.
+        let given_buffer_ids: HashSet<BufferId> = buffers
+            .iter()
+            .map(|buffer| buffer.read(cx).remote_id())
+            .collect();
+        let mut unresolved_ids: Vec<LanguageServerId> = Vec::new();
+        for id in &language_servers_to_stop {
+            if let Some((name, _)) = local.pending_restarts.remove(id) {
+                stopped_names.insert(name);
+            } else if let Some((seed, _)) = local
+                .language_server_ids
+                .iter()
+                .find(|(_, state)| state.id == *id)
+            {
+                stopped_names.insert(seed.name.clone());
+            } else {
+                unresolved_ids.push(*id);
+            }
+        }
+        if !given_buffer_ids.is_empty() {
+            let cancelled_ids: Vec<LanguageServerId> = local
+                .pending_restarts
+                .iter()
+                .filter_map(|(id, (name, served_buffer_ids))| {
+                    let explicitly_named = language_server_names_to_stop.contains(name);
+                    (explicitly_named || !served_buffer_ids.is_disjoint(&given_buffer_ids))
+                        .then_some(*id)
+                })
+                .collect();
+            for id in cancelled_ids {
+                if let Some((name, _)) = local.pending_restarts.remove(&id) {
+                    stopped_names.insert(name);
+                }
+            }
+        }
+        // The backoff path announced `Starting` for every pending restart it
+        // holds. One cancelled here has no live server left to replace that
+        // status, and a name-keyed `Starting` with no known worktree gets no
+        // row in the panel, so settle it to `Stopped` now — the backoff task
+        // writes `Stopped` too when it wakes and finds its record gone, and
+        // the live-server check keeps a restarted server's status alone.
+        for name in &stopped_names {
+            if !local.has_server_named(name) {
+                local.update_binary_status(name.clone(), BinaryStatus::Stopped);
+            }
+        }
+        for id in unresolved_ids {
+            if let Some(status) = self.language_server_statuses.get(&id) {
+                stopped_names.insert(status.name.clone());
+            }
+        }
+        let Some(local) = self.as_local_mut() else {
+            return (stopped_names, Task::ready(()));
+        };
+
+        for name in &language_server_names_to_stop {
             language_servers_to_stop.extend(
                 local
                     .language_server_ids
                     .iter()
-                    .filter_map(|(seed, v)| seed.name.eq(&name).then(|| v.id)),
+                    .filter_map(|(seed, v)| seed.name.eq(name).then(|| v.id)),
             );
         }
-
-        let stopped_names: HashSet<LanguageServerName> = language_servers_to_stop
-            .iter()
-            .filter_map(|id| {
-                local
-                    .language_server_ids
-                    .iter()
-                    .find(|(_, state)| state.id == *id)
-                    .map(|(seed, _)| seed.name.clone())
-            })
-            .collect();
 
         local.lsp_tree.remove_nodes(&language_servers_to_stop);
         let tasks = language_servers_to_stop
@@ -14141,282 +14235,6 @@ impl LspStore {
             document_abs_path,
             version: lsp_diagnostics.version,
         }
-    }
-
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn insert_newly_running_language_server(
-        &mut self,
-        adapter: Arc<CachedLspAdapter>,
-        language_server: Arc<LanguageServer>,
-        server_id: LanguageServerId,
-        key: LanguageServerSeed,
-        language_name: LanguageName,
-        workspace_folders: Arc<Mutex<BTreeSet<Uri>>>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(local) = self.as_local_mut() else {
-            return;
-        };
-        // If the language server for this key doesn't match the server id, don't store the
-        // server. Which will cause it to be dropped, killing the process
-        if local
-            .language_server_ids
-            .get(&key)
-            .map(|state| state.id != server_id)
-            .unwrap_or(false)
-        {
-            return;
-        }
-
-        // Update language_servers collection with Running variant of LanguageServerState
-        // indicating that the server is up and running and ready
-        let workspace_folders = workspace_folders.lock().clone();
-        language_server.set_workspace_folders(workspace_folders);
-        let server_capabilities = language_server.capabilities();
-        local
-            .initial_server_capabilities
-            .insert(server_id, server_capabilities.clone());
-
-        let workspace_diagnostics_refresh_tasks = server_capabilities
-            .diagnostic_provider
-            .clone()
-            .and_then(|provider| {
-                let workspace_refresher =
-                    lsp_workspace_diagnostics_refresh(None, provider, language_server.clone(), cx)?;
-
-                Some((None, workspace_refresher))
-            })
-            .into_iter()
-            .collect();
-        local.language_servers.insert(
-            server_id,
-            LanguageServerState::Running {
-                workspace_diagnostics_refresh_tasks,
-                adapter: adapter.clone(),
-                server: language_server.clone(),
-                simulate_disk_based_diagnostics_completion: None,
-            },
-        );
-        local.update_binary_status(adapter.name(), BinaryStatus::None);
-        if let Some(file_ops_caps) = language_server
-            .capabilities()
-            .workspace
-            .as_ref()
-            .and_then(|ws| ws.file_operations.as_ref())
-        {
-            let did_rename_caps = file_ops_caps.did_rename.as_ref();
-            let will_rename_caps = file_ops_caps.will_rename.as_ref();
-            if did_rename_caps.or(will_rename_caps).is_some() {
-                let watcher = RenamePathsWatchedForServer::default()
-                    .with_did_rename_patterns(did_rename_caps)
-                    .with_will_rename_patterns(will_rename_caps);
-                local
-                    .language_server_paths_watched_for_rename
-                    .insert(server_id, watcher);
-            }
-        }
-        let client_file_watchers = adapter.adapter.client_file_watchers();
-        if !client_file_watchers.is_empty() {
-            local.on_lsp_did_change_watched_files(
-                server_id,
-                CLIENT_FILE_WATCHERS_REGISTRATION_ID,
-                DidChangeWatchedFilesRegistrationOptions {
-                    watchers: client_file_watchers,
-                },
-                cx,
-            );
-        }
-
-        self.language_server_statuses.insert(
-            server_id,
-            LanguageServerStatus {
-                name: language_server.name(),
-                language_name: Some(language_name.clone()),
-                server_version: language_server.version(),
-                server_readable_version: language_server.readable_version(),
-                pending_work: Default::default(),
-                has_pending_diagnostic_updates: false,
-                progress_tokens: Default::default(),
-                worktree: Some(key.worktree_id),
-                binary: Some(language_server.binary().clone()),
-                configuration: Some(language_server.configuration().clone()),
-                workspace_folders: language_server.workspace_folders(),
-                process_id: language_server.process_id(),
-            },
-        );
-
-        cx.emit(LspStoreEvent::LanguageServerAdded(
-            server_id,
-            language_server.name(),
-            Some(key.worktree_id),
-        ));
-
-        if let Some((downstream_client, project_id)) = self.downstream_client.as_ref()
-            && let Some(capabilities) = self
-                .serialize_synced_server_capabilities(&language_server)
-                .log_err()
-        {
-            downstream_client
-                .send(proto::StartLanguageServer {
-                    project_id: *project_id,
-                    server: Some(proto::LanguageServer {
-                        id: server_id.to_proto(),
-                        name: language_server.name().to_string(),
-                        worktree_id: Some(key.worktree_id.to_proto()),
-                        language_name: Some(language_name.to_proto()),
-                    }),
-                    capabilities,
-                })
-                .log_err();
-        }
-        self.lsp_server_capabilities
-            .insert(server_id, server_capabilities);
-
-        // Tell the language server about every open buffer in the worktree that matches the language.
-        // Also check for buffers in worktrees that reused this server
-        let mut worktrees_using_server = vec![key.worktree_id];
-        if let Some(local) = self.as_local() {
-            // Find all worktrees that have this server in their language server tree
-            for (worktree_id, servers) in &local.lsp_tree.instances {
-                if *worktree_id != key.worktree_id {
-                    for server_map in servers.roots.values() {
-                        if server_map
-                            .values()
-                            .any(|(node, _)| node.id() == Some(server_id))
-                        {
-                            worktrees_using_server.push(*worktree_id);
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut buffer_paths_registered = Vec::new();
-        self.buffer_store.clone().update(cx, |buffer_store, cx| {
-            let mut lsp_adapters = HashMap::default();
-            for buffer_handle in buffer_store.buffers() {
-                let buffer = buffer_handle.read(cx);
-                let file = match File::from_dyn(buffer.file()) {
-                    Some(file) => file,
-                    None => continue,
-                };
-                let language = match buffer.language() {
-                    Some(language) => language,
-                    None => continue,
-                };
-                if LocalLspStore::language_server_line_length_limit_exceeded(buffer, cx).is_some()
-                    || file
-                        .worktree
-                        .read(cx)
-                        .is_path_in_excluded_directory(&file.path)
-                {
-                    continue;
-                }
-
-                if !worktrees_using_server.contains(&file.worktree.read(cx).id())
-                    || !lsp_adapters
-                        .entry(language.name())
-                        .or_insert_with(|| self.languages.lsp_adapters(&language.name()))
-                        .iter()
-                        .any(|a| a.name == key.name)
-                {
-                    continue;
-                }
-                // didOpen
-                let file = match file.as_local() {
-                    Some(file) => file,
-                    None => continue,
-                };
-
-                let local = &mut self.local;
-
-                let buffer_id = buffer.remote_id();
-                if local.registered_buffers.contains_key(&buffer_id) {
-                    let abs_path = file.abs_path(cx);
-                    let uri = match lsp::Uri::from_file_path(&abs_path) {
-                        Ok(uri) => uri,
-                        Err(()) => {
-                            log::error!("failed to convert path to URI: {:?}", abs_path);
-                            continue;
-                        }
-                    };
-
-                    let versions = local
-                        .buffer_snapshots
-                        .entry(buffer_id)
-                        .or_default()
-                        .entry(server_id)
-                        .and_modify(|_| {
-                            assert!(
-                            false,
-                            "There should not be an existing snapshot for a newly inserted buffer"
-                        )
-                        })
-                        .or_insert_with(|| {
-                            let (_, snapshots) = snapshots_for_opened_buffer(
-                                &mut local.paused_buffer_snapshots,
-                                buffer_id,
-                                server_id,
-                                buffer.text_snapshot(),
-                            );
-                            snapshots
-                        });
-
-                    let Some(snapshot) = versions.last() else {
-                        log::warn!(
-                            "skipping buffer {buffer_id:?} for server {server_id:?}: no snapshot"
-                        );
-                        continue;
-                    };
-                    let version = snapshot.version;
-                    let initial_snapshot = &snapshot.snapshot;
-                    language_server.register_buffer(
-                        uri,
-                        adapter.language_id(&language.name()),
-                        version,
-                        initial_snapshot.text_with_line_endings(),
-                    );
-                    buffer_paths_registered.push((buffer_id, abs_path));
-                    local
-                        .buffers_opened_in_servers
-                        .entry(buffer_id)
-                        .or_default()
-                        .insert(server_id);
-                }
-                buffer_handle.update(cx, |buffer, cx| {
-                    buffer.set_completion_triggers(
-                        server_id,
-                        language_server
-                            .capabilities()
-                            .completion_provider
-                            .as_ref()
-                            .and_then(|provider| {
-                                provider
-                                    .trigger_characters
-                                    .as_ref()
-                                    .map(|characters| characters.iter().cloned().collect())
-                            })
-                            .unwrap_or_default(),
-                        cx,
-                    )
-                });
-            }
-        });
-
-        for (buffer_id, abs_path) in buffer_paths_registered {
-            cx.emit(LspStoreEvent::LanguageServerUpdate {
-                language_server_id: server_id,
-                name: Some(adapter.name()),
-                message: proto::update_language_server::Variant::RegisteredForBuffer(
-                    proto::RegisteredForBuffer {
-                        buffer_abs_path: abs_path.to_string_lossy().into_owned(),
-                        buffer_id: buffer_id.to_proto(),
-                    },
-                ),
-            });
-        }
-
-        cx.notify();
     }
 
     pub fn language_servers_running_disk_based_diagnostics(
