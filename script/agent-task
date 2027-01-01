@@ -893,12 +893,23 @@ forget_red() {
 
 # A writer that ends without an edit is asked once more, in the same session. One gave a task of the usual size back
 # after 46 seconds, because it was "beyond a single change". Another wrote only the summary, and the reviewers read
-# an empty change.
+# an empty change. So is one that gives the task back after its edits: one removed every place of its task, had
+# green tests, and gave it back because a linter wanted two functions split.
 give_up_twice() {
     local said reason="" left="$((${WRITE_LIMIT:-1500} - SECONDS + writing_since))"
     forget_red
-    if [ "$left" -lt 60 ] || ! untouched; then return; fi
-    if [ -s "$stopped" ]; then
+    if [ "$left" -lt 60 ]; then return; fi
+    if ! untouched; then
+        # With red tests the change goes on to the others anyway, see below.
+        if [ ! -s "$stopped" ] || [ -s "$red" ]; then return; fi
+        reason="$(cat "$stopped")"
+        rm "$stopped"
+        echo "=== The writer gives up after its edits and is asked once more"
+        said="You changed files of the project, and then gave the task back with this:
+$reason
+
+Your change is still there. What a linter finds in a function that you changed belongs to the change: move a step of that function into one that is named after what it does, or put the values that belong together into one type."
+    elif [ -s "$stopped" ]; then
         reason="$(cat "$stopped")"
         rm "$stopped"
         echo "=== The writer gives up without an edit and is asked once more"
