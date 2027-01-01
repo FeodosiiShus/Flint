@@ -134,6 +134,12 @@ impl BranchNotification {
         &self.notice
     }
 
+    /// Whether this notice goes away by itself after a delay, so a window
+    /// waiting for the user to dismiss it must not wait for one of these.
+    pub(crate) fn auto_dismisses(&self) -> bool {
+        should_auto_dismiss(&self.notice)
+    }
+
     pub(crate) fn invoke_action(
         &mut self,
         index: usize,
@@ -145,6 +151,12 @@ impl BranchNotification {
         };
         if action.expires {
             cx.emit(DismissEvent);
+        }
+        if !action.expires {
+            // The notice stays, but using it is the user's answer to it: a
+            // window waiting for the notice to be dismissed (the standalone
+            // commit window) must not wait forever for a kept-open notice.
+            cx.emit(NoticeActedEvent);
         }
         let app: &mut App = cx;
         (action.handler)(window, app);
@@ -198,8 +210,14 @@ impl Focusable for BranchNotification {
     }
 }
 
+/// Emitted when an action that keeps its notice open is used. A window
+/// that waits for a notice to be dismissed listens for this too: the
+/// action, not the dismissal, is the user's answer.
+pub struct NoticeActedEvent;
+
 impl EventEmitter<DismissEvent> for BranchNotification {}
 impl EventEmitter<SuppressEvent> for BranchNotification {}
+impl EventEmitter<NoticeActedEvent> for BranchNotification {}
 
 impl Notification for BranchNotification {}
 
@@ -209,8 +227,9 @@ impl Render for BranchNotification {
             .notice
             .actions
             .iter()
+            .enumerate()
             .skip(BALLOON_MAX_VISIBLE_ACTIONS)
-            .map(|action| (action.label.clone(), action.handler.clone(), action.expires))
+            .map(|(index, action)| (index, action.label.clone()))
             .collect::<Vec<_>>();
         let more_actions = (!hidden_actions.is_empty()).then(|| {
             let notification = cx.entity().downgrade();
@@ -220,23 +239,19 @@ impl Render for BranchNotification {
                     let hidden_actions = hidden_actions.clone();
                     let notification = notification.clone();
                     Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                        hidden_actions
-                            .iter()
-                            .fold(menu, |menu, (label, handler, expires)| {
-                                let handler = handler.clone();
-                                let notification = notification.clone();
-                                let expires = *expires;
-                                menu.item(ContextMenuEntry::new(label.clone()).handler(
-                                    move |window, cx| {
-                                        if expires {
-                                            notification
-                                                .update(cx, |_, cx| cx.emit(DismissEvent))
-                                                .log_err();
-                                        }
-                                        handler(window, cx);
-                                    },
-                                ))
-                            })
+                        hidden_actions.iter().fold(menu, |menu, (index, label)| {
+                            let notification = notification.clone();
+                            let index = *index;
+                            menu.item(ContextMenuEntry::new(label.clone()).handler(
+                                move |window, cx| {
+                                    notification
+                                        .update(cx, |this, cx| {
+                                            this.invoke_action(index, window, cx)
+                                        })
+                                        .log_err();
+                                },
+                            ))
+                        })
                     }))
                 })
                 .trigger(

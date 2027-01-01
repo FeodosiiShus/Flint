@@ -27,6 +27,7 @@ use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
+use crate::branch_operations::branch_notification::{BranchNotification, NoticeActedEvent};
 use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_panel::GitPanel;
 use git_ui_core::commit_window::{CommitWindowOutcome, CommitWindowRequest};
@@ -135,6 +136,24 @@ struct BuiltWorkspace {
     /// A dismiss is waiting for the panel's work to settle (commit and push)
     /// before the window closes; the promise is the caller's answer.
     dismiss_pending: bool,
+    /// The notices the dismissed dialog's work may report: only ones shown
+    /// after the dismiss hold the window open.
+    notices: NoticeWatch,
+}
+
+/// Which notices hold the window open after the dialog was dismissed:
+/// only branch notices shown after the dismiss, and only until the user
+/// closes them or uses an action that keeps them open.
+#[derive(Default)]
+struct NoticeWatch {
+    /// Shown already when the dialog was dismissed; unrelated to its work.
+    at_dismiss: Vec<workspace::notifications::NotificationId>,
+    /// Shown after the dismiss and already followed for an acted action.
+    followed: Vec<workspace::notifications::NotificationId>,
+    /// Shown after the dismiss whose kept-open action was used: the user's
+    /// answer to the notice, so it no longer holds the window.
+    acted: Vec<workspace::notifications::NotificationId>,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// The window's life: still building its hidden workspace, or built and
@@ -249,6 +268,7 @@ impl CommitWindowView {
                     branch: None,
                     expect_modal: true,
                     dismiss_pending: false,
+                    notices: NoticeWatch::default(),
                 },
                 sink: OutcomeSink {
                     changed: false,
@@ -323,6 +343,14 @@ impl CommitWindowView {
     /// A remote operation that predates the commit is not part of it: a
     /// fetch already running when the dialog was dismissed must not hold
     /// the window open, and it blocks the push that follows the commit.
+    ///
+    /// A notice the launched work reported (a push that failed without a
+    /// prompt, or one with no branch to push) is part of it too while it
+    /// stays until closed: closing the window would take the notice — and
+    /// its "Show details in console" action — with it. Only notices shown
+    /// after the dialog was dismissed count, and only until the user closes
+    /// them or uses an action that keeps them open. Notices that dismiss
+    /// themselves after a delay never hold the window open.
     fn panel_settled(&self, cx: &App) -> bool {
         let Some(built) = self.state.built() else {
             return true;
@@ -331,6 +359,109 @@ impl CommitWindowView {
         !panel.pending.commit_running()
             && panel.pending.remote_operation().is_none()
             && !panel.pending.commit_and_push_running()
+            && !self.has_staying_notice(built, cx)
+    }
+
+    fn has_staying_notice(&self, built: &BuiltWorkspace, cx: &App) -> bool {
+        let Some(workspace) = built.workspace.upgrade() else {
+            return false;
+        };
+        workspace::notifications::shown_notifications(workspace.read(cx))
+            .into_iter()
+            .any(|(id, view)| {
+                !built.notices.at_dismiss.contains(&id)
+                    && !built.notices.acted.contains(&id)
+                    && view
+                        .downcast::<BranchNotification>()
+                        .is_ok_and(|notice| !notice.read(cx).auto_dismisses())
+            })
+    }
+
+    /// Records a use of an action that kept its notice open, so the notice
+    /// stops holding the window: the user has seen it and acted on it.
+    fn on_notice_acted(
+        &mut self,
+        id: workspace::notifications::NotificationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(built) = self.state.built_mut()
+            && !built.notices.acted.contains(&id)
+        {
+            built.notices.acted.push(id);
+        }
+        if self
+            .state
+            .built()
+            .is_some_and(|built| built.dismiss_pending)
+        {
+            self.close_if_settled(window, cx);
+        }
+    }
+
+    /// Starts watching the workspace for notices shown by the dismissed
+    /// dialog's work: while one that stays until closed is shown the
+    /// window stays open, and its dismissal re-checks settledness. Notices
+    /// shown after the dismiss are also followed for an action used on
+    /// them that keeps them open.
+    fn watch_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self
+            .state
+            .built()
+            .and_then(|built| built.workspace.upgrade())
+        else {
+            return;
+        };
+        let subscription = cx.observe_in(&workspace, window, |this, workspace, window, cx| {
+            this.follow_new_notices(&workspace, window, cx);
+            if this
+                .state
+                .built()
+                .is_some_and(|built| built.dismiss_pending)
+            {
+                this.close_if_settled(window, cx);
+            }
+        });
+        self._subscriptions.push(subscription);
+        self.follow_new_notices(&workspace, window, cx);
+    }
+
+    /// Subscribes to notices shown after the dismiss that this window does
+    /// not follow yet, so using a kept-open action on one releases it.
+    fn follow_new_notices(
+        &mut self,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fresh = {
+            let Some(built) = self.state.built() else {
+                return;
+            };
+            workspace::notifications::shown_notifications(workspace.read(cx))
+                .into_iter()
+                .filter(|(id, _)| {
+                    !built.notices.at_dismiss.contains(id) && !built.notices.followed.contains(id)
+                })
+                .collect::<Vec<_>>()
+        };
+        for (id, view) in fresh {
+            let Ok(notice) = view.downcast::<BranchNotification>() else {
+                continue;
+            };
+            let acted_id = id.clone();
+            let subscription = cx.subscribe_in(
+                &notice,
+                window,
+                move |this, _, _: &NoticeActedEvent, window, cx| {
+                    this.on_notice_acted(acted_id.clone(), window, cx);
+                },
+            );
+            if let Some(built) = self.state.built_mut() {
+                built.notices.followed.push(id);
+                built.notices._subscriptions.push(subscription);
+            }
+        }
     }
 
     fn close_if_settled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -396,10 +527,23 @@ impl CommitWindowView {
 
     fn on_modal_dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.sink().changed = true;
+        let at_dismiss = self
+            .state
+            .built()
+            .and_then(|built| built.workspace.upgrade())
+            .map(|workspace| {
+                workspace::notifications::shown_notifications(workspace.read(cx))
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         if let Some(built) = self.state.built_mut() {
             built.modal = None;
             built.dismiss_pending = true;
+            built.notices.at_dismiss = at_dismiss;
         }
+        self.watch_notices(window, cx);
         // The window stays until the panel reports the launched work done:
         // for commit-and-push that is the sequence marker in `PendingWork`,
         // cleared (with a notify) only when the push task has finished, and
