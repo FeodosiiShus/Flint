@@ -1,5 +1,5 @@
 use super::*;
-use fs::{CopyOptions, CreateOptions, RemoveOptions, RenameOptions};
+use fs::{CopyOptions, CreateOptions, RemoveOptions, RenameOptions, copy_recursive};
 use gpui::PromptLevel;
 
 pub(super) fn resolve_edit_name(filename: &str) -> Option<(PathBuf, bool)> {
@@ -69,6 +69,13 @@ pub(super) fn removal_detail(names: &[String], cx: &App) -> Option<String> {
         None,
         cx,
     ))
+}
+
+pub(super) fn multiple_files_message(names: &[String]) -> String {
+    match names {
+        [name] => format!("Do you want to trash \u{201c}{name}\u{201d}?"),
+        _ => format!("Do you want to trash the following {} files?", names.len()),
+    }
 }
 
 pub(super) async fn rename_case_only(fs: &dyn Fs, from: &Path, to: &Path) -> Result<()> {
@@ -204,7 +211,7 @@ pub(super) enum NameEditOutcome {
     Renamed { from: PathBuf, to: PathBuf },
 }
 
-pub(super) struct NameEditOperation {
+pub(in crate::inspector) struct NameEditOperation {
     pub(super) replaces: Option<PathBuf>,
     pub(super) case_only: bool,
     pub(super) is_directory: bool,
@@ -342,7 +349,7 @@ pub(super) async fn trash_all(
     (trashed, failures)
 }
 
-fn trash_failure_message(trashed: usize, failures: usize) -> String {
+pub(super) fn trash_failure_message(trashed: usize, failures: usize) -> String {
     if failures == 1 && trashed + failures == 1 {
         "Could not move the file to Trash".to_string()
     } else {
@@ -353,83 +360,10 @@ fn trash_failure_message(trashed: usize, failures: usize) -> String {
     }
 }
 
-pub(super) fn spawn_trash_confirmation(
-    this: &mut Inspector,
-    window: &mut Window,
-    cx: &mut Context<Inspector>,
-    paths: Vec<PathBuf>,
-) {
-    let names = paths.iter().map(|path| file_name(path)).collect::<Vec<_>>();
-    let message = match names.as_slice() {
-        [name] => format!("Do you want to trash “{name}”?"),
-        _ => format!("Do you want to trash the following {} files?", names.len()),
-    };
-    let detail = removal_detail(&names, cx);
-    let answer = window.prompt(
-        gpui::PromptLevel::Warning,
-        &message,
-        detail.as_deref(),
-        &["Trash", "Cancel"],
-        cx,
-    );
-    let fs = this.fs.clone();
-    cx.spawn_in(window, async move |this, cx| {
-        if answer.await != Ok(0) {
-            return;
-        }
-        let (trashed, failures) = cx
-            .background_spawn(async move { trash_all(fs, paths).await })
-            .await;
-        this.update_in(cx, |this, window, cx| {
-            apply_trash_outcome(this, window, cx, trashed, failures)
-        })
-        .ok();
-    })
-    .detach();
-}
-
-pub(super) fn apply_trash_outcome(
-    this: &mut Inspector,
-    window: &mut Window,
-    cx: &mut Context<Inspector>,
-    trashed: Vec<PathBuf>,
-    failures: Vec<(PathBuf, String)>,
-) {
-    this.file_tree.selection.forget_under(&trashed);
-    if this.file_tree.filter.remove_paths(&trashed) {
-        this.file_tree.display.invalidate_rows();
-    }
-    for path in &trashed {
-        this.close_tabs_under(path, window, cx);
-        if let Some(parent) = path.parent() {
-            super::super::file_tree::reload_directory(this, parent, cx);
-        }
-    }
-    if !trashed.is_empty() {
-        this.file_tree.check_deleted_files(
-            &this.changes.clone(),
-            this.fs.clone(),
-            this.changes_view.clone(),
-            window,
-            cx,
-        );
-    }
-    if !failures.is_empty() {
-        let message = trash_failure_message(trashed.len(), failures.len());
-        let detail = failures
-            .into_iter()
-            .map(|(path, error)| format!("{}: {error}", path.display()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        show_error(window, cx, &message, Some(detail));
-    }
-    cx.notify();
-}
-
-pub(super) struct ReadyNameEdit {
-    operation: NameEditOperation,
-    failure_message: String,
-    base_directory: PathBuf,
+pub(in crate::inspector) struct ReadyNameEdit {
+    pub(in crate::inspector) operation: NameEditOperation,
+    pub(in crate::inspector) failure_message: String,
+    pub(in crate::inspector) base_directory: PathBuf,
 }
 
 pub(super) enum NameEditTarget {
@@ -479,126 +413,4 @@ pub(super) fn resolve_name_target(fs: &dyn Fs, edit: &NameEdit, filename: &str) 
         failure_message,
         base_directory: edit.directory.clone(),
     })
-}
-
-struct CreatedNameEdit {
-    base_directory: PathBuf,
-    path: PathBuf,
-    is_directory: bool,
-}
-
-struct RenamedNameEdit {
-    base_directory: PathBuf,
-    from: PathBuf,
-    to: PathBuf,
-}
-
-fn apply_created_name_edit(
-    this: &mut Inspector,
-    created: CreatedNameEdit,
-    window: &mut Window,
-    cx: &mut Context<Inspector>,
-) {
-    let CreatedNameEdit {
-        base_directory,
-        path,
-        is_directory,
-    } = created;
-    super::super::file_tree::reload_directory(this, &base_directory, cx);
-    if let Some(parent) = path.parent()
-        && parent != base_directory
-    {
-        super::super::file_tree::reload_directory(this, parent, cx);
-    }
-    super::super::file_tree::reveal_and_select(this, &path, cx);
-    if !is_directory {
-        this.open_file(path, window, cx);
-    }
-    cx.notify();
-}
-
-fn apply_renamed_name_edit(
-    this: &mut Inspector,
-    renamed: RenamedNameEdit,
-    cx: &mut Context<Inspector>,
-) {
-    let RenamedNameEdit {
-        base_directory,
-        from,
-        to,
-    } = renamed;
-    this.rename_tabs(&from, &to, cx);
-    this.file_tree
-        .selection
-        .forget_under(std::slice::from_ref(&from));
-    this.rename_tree_state(&from, &to);
-    let old_parent = from
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| base_directory.clone());
-    let new_parent = to
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| base_directory.clone());
-    super::super::file_tree::reload_directory(this, &old_parent, cx);
-    if new_parent != old_parent {
-        super::super::file_tree::reload_directory(this, &new_parent, cx);
-    }
-    if base_directory != old_parent && base_directory != new_parent {
-        super::super::file_tree::reload_directory(this, &base_directory, cx);
-    }
-    super::super::file_tree::reveal_and_select(this, &to, cx);
-    this.sync_disk_watch(cx);
-    cx.notify();
-}
-
-pub(super) fn spawn_name_edit(
-    this: &mut Inspector,
-    window: &mut Window,
-    cx: &mut Context<Inspector>,
-    ready: ReadyNameEdit,
-) {
-    let ReadyNameEdit {
-        operation,
-        failure_message,
-        base_directory,
-    } = ready;
-    let fs = this.fs.clone();
-    this.finish_name_edit(window, cx);
-    let background = cx.background_spawn(async move { operation.run(fs.as_ref()).await });
-    cx.spawn_in(window, async move |this, cx| {
-        let result = background.await;
-        this.update_in(cx, |this, window, cx| match result {
-            Ok(NameEditOutcome::Created { path, is_directory }) => {
-                apply_created_name_edit(
-                    this,
-                    CreatedNameEdit {
-                        base_directory: base_directory.clone(),
-                        path,
-                        is_directory,
-                    },
-                    window,
-                    cx,
-                );
-            }
-            Ok(NameEditOutcome::Renamed { from, to }) => {
-                apply_renamed_name_edit(
-                    this,
-                    RenamedNameEdit {
-                        base_directory: base_directory.clone(),
-                        from,
-                        to,
-                    },
-                    cx,
-                );
-            }
-            Err(error) => {
-                show_error(window, cx, &failure_message, Some(format!("{error:#}")));
-                super::super::file_tree::reload_directory(this, &base_directory, cx);
-                cx.notify();
-            }
-        })
-        .ok();
-    })
-    .detach();
 }

@@ -89,7 +89,7 @@ async fn a_file_that_may_be_deleted_has_no_row_until_the_disk_answers(cx: &mut T
             .file_tree
             .tree_rows(
                 &inspector.changes.clone(),
-                inspector.name_edit().cloned().as_ref(),
+                inspector.file_actions.edit().cloned().as_ref(),
             )
             .iter()
             .any(|row| matches!(row, TreeRow::File { path, .. } if path.ends_with("b.txt")))

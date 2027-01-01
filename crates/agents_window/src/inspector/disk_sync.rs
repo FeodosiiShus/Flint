@@ -115,10 +115,10 @@ impl Inspector {
             .into_iter()
             .filter(|folder| self.is_in_open_folders(folder))
             .collect::<HashSet<_>>();
-        folders.extend(
-            self.file_tree
-                .visible_chain_folders(&self.changes.clone(), self.name_edit().cloned().as_ref()),
-        );
+        folders.extend(self.file_tree.visible_chain_folders(
+            &self.changes.clone(),
+            self.file_actions.edit().cloned().as_ref(),
+        ));
         folders.extend(
             self.tabs
                 .iter()
@@ -159,9 +159,10 @@ impl Inspector {
         for path in changed_open_files(&self.tabs, &changes) {
             self.read_file_again(&path, window, cx);
         }
-        let chain_folders = self
-            .file_tree
-            .visible_chain_folders(&self.changes.clone(), self.name_edit().cloned().as_ref());
+        let chain_folders = self.file_tree.visible_chain_folders(
+            &self.changes.clone(),
+            self.file_actions.edit().cloned().as_ref(),
+        );
         for folder in folders_to_load(
             &self.file_tree.listings,
             FoldersToLoad {

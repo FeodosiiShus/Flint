@@ -64,7 +64,14 @@ fn bind_copy_actions(
     panel
         .on_action(cx.listener(|this, _: &RenameTreeEntries, window, cx| {
             if let Some(path) = this.file_tree.selection.focused().map(Path::to_path_buf) {
-                this.rename_paths(vec![path], window, cx);
+                let parts = ActionParts {
+                    tree: &mut this.file_tree,
+                    fs: this.fs.clone(),
+                    root: this.directory.clone(),
+                    changes: this.changes.clone(),
+                };
+                this.file_actions
+                    .rename_paths(parts, vec![path], window, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &TrashTreeEntries, window, cx| {
@@ -72,7 +79,17 @@ fn bind_copy_actions(
                 this.file_tree.deleted.still_present(this.fs.as_ref(), path)
             });
             if !paths.is_empty() {
-                this.trash_paths(paths, window, cx);
+                let mut parts = ActionParts {
+                    tree: &mut this.file_tree,
+                    fs: this.fs.clone(),
+                    root: this.directory.clone(),
+                    changes: this.changes.clone(),
+                };
+                if let Some(paths) = this.file_actions.trash_paths(&mut parts, paths, window, cx) {
+                    crate::inspector::file_actions::follow_ups::confirm_trash(
+                        this, paths, window, cx,
+                    );
+                }
             }
         }))
         .on_action(cx.listener(|this, _: &CopyTreeEntries, _, cx| {
@@ -80,7 +97,7 @@ fn bind_copy_actions(
                 this.file_tree.deleted.still_present(this.fs.as_ref(), path)
             });
             if !paths.is_empty() {
-                this.copy_paths(paths, cx);
+                this.file_actions.copy_paths(paths, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &CopyTreePath, _, cx| {
@@ -88,7 +105,7 @@ fn bind_copy_actions(
                 this.file_tree.deleted.still_present(this.fs.as_ref(), path)
             });
             if !paths.is_empty() {
-                this.copy_paths(paths, cx);
+                this.file_actions.copy_paths(paths, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &CopyTreeRelativePath, _, cx| {
@@ -96,7 +113,8 @@ fn bind_copy_actions(
                 this.file_tree.deleted.still_present(this.fs.as_ref(), path)
             });
             if !paths.is_empty() {
-                this.copy_relative_paths(paths, cx);
+                let root = this.directory.clone();
+                this.file_actions.copy_relative_paths(&root, paths, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &DuplicateTreeEntries, window, cx| {
@@ -104,7 +122,8 @@ fn bind_copy_actions(
                 this.file_tree.deleted.still_present(this.fs.as_ref(), path)
             });
             if !paths.is_empty() {
-                this.duplicate_paths(paths, window, cx);
+                let fs = this.fs.clone();
+                this.file_actions.duplicate_paths(fs, paths, window, cx);
             }
         }))
         .on_action(cx.listener(|this, cancel: &menu::Cancel, window, cx| {
@@ -133,6 +152,7 @@ use super::keys::{
 };
 use super::selection::{ClickOutcome, ClickRow, CollapseOutcome, EntryActivation, ExpandOutcome};
 use super::*;
+use crate::inspector::file_actions::ActionParts;
 use ui::ListItem;
 
 #[derive(Clone, Copy)]
@@ -297,7 +317,7 @@ pub(super) fn row_click_handler(
         if event.is_right_click() {
             return;
         }
-        let __edit = this.name_edit().cloned();
+        let __edit = this.file_actions.edit().cloned();
         let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
         click_tree_row(
             this,
@@ -317,7 +337,7 @@ pub(super) fn move_selection(
     cx: &mut Context<Inspector>,
     choose: impl FnOnce(Option<usize>, usize) -> usize,
 ) {
-    let __edit = this.name_edit().cloned();
+    let __edit = this.file_actions.edit().cloned();
     let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
     this.file_tree
         .display
@@ -330,10 +350,10 @@ pub(super) fn open_selection(
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    if this.name_edit().is_some() {
+    if this.file_actions.is_editing() {
         return;
     }
-    let __edit = this.name_edit().cloned();
+    let __edit = this.file_actions.edit().cloned();
     let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
     match super::selection::open_kind(
         &super::selection::SelectionParts {
@@ -382,10 +402,10 @@ pub(super) fn collapse_selected(
     _window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    if this.name_edit().is_some() {
+    if this.file_actions.is_editing() {
         return;
     }
-    let __edit = this.name_edit().cloned();
+    let __edit = this.file_actions.edit().cloned();
     let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
     match super::selection::collapse(
         &mut super::selection::SelectionParts {
@@ -409,10 +429,10 @@ pub(super) fn expand_selected(
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    if this.name_edit().is_some() {
+    if this.file_actions.is_editing() {
         return;
     }
-    let __edit = this.name_edit().cloned();
+    let __edit = this.file_actions.edit().cloned();
     let rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
     match super::selection::expand(
         &mut super::selection::SelectionParts {
@@ -452,7 +472,7 @@ pub(super) fn capture_move(
     cx: &mut Context<Inspector>,
     left: bool,
 ) {
-    if this.name_edit().is_some() {
+    if this.file_actions.is_editing() {
         return;
     }
     let (focused, searching) = this.file_tree.filter.focus_state(window, cx);
@@ -473,7 +493,7 @@ pub(super) fn click_tree_row(
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    if this.name_edit().is_some() {
+    if this.file_actions.is_editing() {
         return;
     }
     let path = click.path.clone();

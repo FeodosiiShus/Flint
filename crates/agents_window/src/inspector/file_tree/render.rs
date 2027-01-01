@@ -1,3 +1,4 @@
+use crate::inspector::file_actions::ActionParts;
 use std::ops::Range;
 
 use gpui::{
@@ -44,9 +45,11 @@ pub(in crate::inspector) struct TreeSizing {
 /// The in-progress rename, when there is one.
 #[derive(Clone)]
 pub(in crate::inspector) struct TreeEditing {
-    pub(in crate::inspector) name_edit: Option<crate::inspector::file_actions::NameEdit>,
+    pub(in crate::inspector) name_edit:
+        Option<crate::inspector::file_actions::name_field::NameEdit>,
     pub(in crate::inspector) name_editor: Entity<Editor>,
-    pub(in crate::inspector) validation: crate::inspector::file_actions::ValidationState,
+    pub(in crate::inspector) validation:
+        crate::inspector::file_actions::name_field::ValidationState,
 }
 
 #[derive(Clone)]
@@ -83,7 +86,7 @@ impl FileTree {
                         event.bounds.right() - event.event.position.x,
                         this.width(window),
                     );
-                    this.file_tree.set_tree_width(Some(width), cx);
+                    crate::inspector::file_tree::set_tree_width(Some(width), cx);
                 },
             ));
         let panel = super::interactions::bind_tree_actions(panel, cx);
@@ -298,9 +301,9 @@ impl FileTree {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            cx.listener(|_this, event: &MouseUpEvent, _, cx| {
                                 if event.click_count == 2 {
-                                    this.file_tree.set_tree_width(None, cx);
+                                    crate::inspector::file_tree::set_tree_width(None, cx);
                                     cx.stop_propagation();
                                 }
                             }),
@@ -402,13 +405,13 @@ impl RowPainter<'_> {
             super::super::file_icon(Path::new(&filename), cx)
         };
         let validation = match &paint.editing.validation {
-            crate::inspector::file_actions::ValidationState::None => None,
-            crate::inspector::file_actions::ValidationState::Error(message) => Some((
+            crate::inspector::file_actions::name_field::ValidationState::None => None,
+            crate::inspector::file_actions::name_field::ValidationState::Error(message) => Some((
                 message,
                 Color::Custom(ui::danger_color(cx)),
                 ui::danger_color(cx),
             )),
-            crate::inspector::file_actions::ValidationState::Warning(message) => {
+            crate::inspector::file_actions::name_field::ValidationState::Warning(message) => {
                 Some((message, ui::waiting_color(cx), ui::amber()))
             }
         };
@@ -782,7 +785,13 @@ impl RowPainter<'_> {
         .maybe_menu(move |window, cx| {
             inspector
                 .update(cx, |this, cx| {
-                    let menu = this.tree_row_menu(&menu_path, is_directory, window, cx);
+                    let menu = crate::inspector::file_actions::follow_ups::tree_row_menu(
+                        this,
+                        &menu_path,
+                        is_directory,
+                        window,
+                        cx,
+                    );
                     this.open_tree_menu = Some(menu.downgrade());
                     let menu_id = menu.entity_id();
                     cx.subscribe(&menu, move |this, _, _: &DismissEvent, cx| {
@@ -840,7 +849,11 @@ fn with_file_actions(tree: Div, cx: &mut Context<Inspector>) -> Div {
         .trigger(|_, _, _| div().size_full())
         .maybe_menu(move |window, cx| {
             inspector
-                .update(cx, |this, cx| this.tree_background_menu(window, cx))
+                .update(cx, |this, cx| {
+                    crate::inspector::file_actions::follow_ups::tree_background_menu(
+                        this, window, cx,
+                    )
+                })
                 .ok()
         });
     div()
@@ -849,14 +862,20 @@ fn with_file_actions(tree: Div, cx: &mut Context<Inspector>) -> Div {
         .h_full()
         .min_h_0()
         .capture_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-            if this.file_actions.name_edit.is_some() {
-                this.confirm_name_edit(window, cx);
+            if this.file_actions.is_editing() {
+                crate::inspector::file_actions::follow_ups::confirm_name_edit(this, window, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
-            if this.file_actions.name_edit.is_some() {
-                this.cancel_name_edit(window, cx);
+            if this.file_actions.is_editing() {
+                let mut parts = ActionParts {
+                    tree: &mut this.file_tree,
+                    fs: this.fs.clone(),
+                    root: this.directory.clone(),
+                    changes: this.changes.clone(),
+                };
+                this.file_actions.cancel_name_edit(&mut parts, window, cx);
                 cx.stop_propagation();
             }
         }))
