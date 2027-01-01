@@ -289,7 +289,7 @@ class AgentTaskTest(unittest.TestCase):
         (repository / "script/ci-source-times").write_text(WITNESS)
         (repository / "script/ci-source-times").chmod(0o755)
         # What runs the tests of a session, so that its runs are recorded as they are.
-        for name in ("agent-test", "agent-when-green"):
+        for name in ("agent-test", "agent-test.toml", "agent-when-green"):
             shutil.copy(SCRIPT_DIRECTORY / name, repository / "script" / name)
         (tools / "cargo").write_text(WITNESS)
         (tools / "cargo").chmod(0o755)
