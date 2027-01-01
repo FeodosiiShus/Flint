@@ -550,6 +550,9 @@ no_proof() {
 # Gives the change in the index to CI.
 offered=0
 offered_code=""
+# The candidate that has the code which is checked now, or nothing if CI didn't get this code. What CI says about
+# an earlier candidate is about other code, so nobody waits for it or takes it for an answer.
+candidate=""
 offer() {
     local code commit folder="${AGENT_TASK_WORK}/candidate"
     if [ ! -e "${AGENT_TASK_WORK}/start" ]; then return; fi
@@ -571,8 +574,8 @@ offer() {
 
 # ci_says <seconds>: what CI has found wrong with the change, after waiting that long for its end
 ci_says() {
-    local ci="${AGENT_TASK_WORK}/ci/${offered}" end="$((SECONDS + $1))"
-    if [ "$offered" = 0 ]; then return; fi
+    local ci="${AGENT_TASK_WORK}/ci/${candidate}" end="$((SECONDS + $1))"
+    if [ -z "$candidate" ]; then return; fi
     if [ "$1" -gt 0 ] && [ ! -e "${ci}/result" ]; then echo "=== Waiting for CI" >&2; fi
     while [ ! -e "${ci}/result" ] && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
     echo "=== CI: $(cat "${ci}/result" 2> /dev/null || echo "not finished")" >&2
@@ -582,7 +585,8 @@ ci_says() {
 # CI has failed in a job that does more than read the code.
 red_beyond_linters() {
     local log
-    for log in "${AGENT_TASK_WORK}/ci/${offered}/"*.log; do
+    if [ -z "$candidate" ]; then return 1; fi
+    for log in "${AGENT_TASK_WORK}/ci/${candidate}/"*.log; do
         case "$log" in
             *"/*.log" | *"/Checks - Clippy"* | *"/Checks - Dylint.log" | *"/Checks - Format and dependencies.log") ;;
             *) return 0 ;;
@@ -608,7 +612,14 @@ check() {
     # Also shows the reviewers and the build the files that are new.
     add_all
     found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
-    offer
+    # A fix has to follow, and its candidate would cancel the checks of this one: on one day 52 runs of CI ended so.
+    if [ -n "$found" ]; then
+        echo "=== The fast checks reject this code, so it isn't offered to CI" >&2
+    else
+        offer
+    fi
+    candidate=""
+    if [ "$(git write-tree)" = "$offered_code" ]; then candidate="$offered"; fi
     prove
     build_errors > "${AGENT_TASK_WORK}/build-errors" &
     building="$!"
@@ -674,7 +685,7 @@ $(suspicious)"
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
     # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
     # CI says about the lints of the old one is out of date.
-    if [ -s "$corrected" ]; then rm -f "${AGENT_TASK_WORK}/ci/${offered}/Checks - Clippy"*; fi
+    if [ -s "$corrected" ] && [ -n "$candidate" ]; then rm -f "${AGENT_TASK_WORK}/ci/${candidate}/Checks - Clippy"*; fi
     if [ -z "$found" ] && [ ! -s "$corrected" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then
         ci="$(ci_says "${CI_LIMIT:-1500}")"
     else
