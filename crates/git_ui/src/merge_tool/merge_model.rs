@@ -18,8 +18,8 @@ use language::{
     Buffer, BufferEvent, Capability, Edit, Language, LineEnding, TextBufferSnapshot, TransactionId,
 };
 use merge_diff::{
-    CancellationChecker, ComparisonError, ComparisonPolicy, ConflictKind, MergeConflictType,
-    MergeRange, Side, ThreeSide,
+    CancellationChecker, Comparison, ComparisonError, ComparisonPolicy, ConflictKind,
+    MergeConflictType, MergeRange, Side, ThreeSide,
 };
 use project::Project;
 use std::{
@@ -965,13 +965,12 @@ fn compute_diff_data(
     ignore_policy: ComparisonPolicy,
     cancellation: &dyn CancellationChecker,
 ) -> Result<MergeDiffData, MergeModelError> {
-    let fragments = merge_diff::merge_lines(
-        sides.left.text(),
-        sides.base.text(),
-        sides.right.text(),
-        ignore_policy,
-        cancellation,
-    )?;
+    let texts = [sides.left.text(), sides.base.text(), sides.right.text()];
+    let comparison = Comparison {
+        policy: ignore_policy,
+        cancel: cancellation,
+    };
+    let fragments = merge_diff::merge_lines(texts, comparison)?;
     let conflict_types = conflict_types_for(&fragments, sides, ignore_policy)?;
     Ok(MergeDiffData {
         fragments,

@@ -1,4 +1,4 @@
-use crate::by_word::{compare_words, compare_words_three_way};
+use crate::by_word::{WordComparison, compare_words, compare_words_three_way};
 use crate::merge_type::{compare_word_merge_contents, get_word_merge_type};
 use crate::range::{DiffRange, MergeRange, ThreeSide};
 use crate::text::{ComparisonPolicy, is_equal_texts};
@@ -28,13 +28,11 @@ impl<'a> SimpleHelper<'a> {
     }
 
     fn execute(&mut self, policy: ComparisonPolicy) -> Result<Option<String>, ComparisonError> {
-        let changes = compare_words_three_way(
-            self.texts[0],
-            self.texts[1],
-            self.texts[2],
+        let options = WordComparison {
             policy,
-            &NeverCanceled,
-        )?;
+            cancel: &NeverCanceled,
+        };
+        let changes = compare_words_three_way(self.texts, options)?;
         for fragment in &changes {
             let base_range = self.next_merge_range([
                 fragment.left.start,
@@ -140,68 +138,81 @@ impl<'a> GreedyHelper<'a> {
         }
     }
 
-    fn execute(&mut self, policy: ComparisonPolicy) -> Result<Option<String>, ComparisonError> {
-        let fragments1 = compare_words(self.base_text, self.left_text, policy, &NeverCanceled)?;
-        let fragments2 = compare_words(self.base_text, self.right_text, policy, &NeverCanceled)?;
+    fn next_change_end(
+        &self,
+        fragments1: &[DiffRange],
+        fragments2: &[DiffRange],
+    ) -> (usize, usize, usize) {
+        let mut base_offset_end = self.last_base_offset;
+        let mut end1 = self.index1;
+        let mut end2 = self.index2;
         loop {
-            let change_start1 = fragments1.get(self.index1).map(|fragment| fragment.start1);
-            let change_start2 = fragments2.get(self.index2).map(|fragment| fragment.start1);
-            match (change_start1, change_start2) {
-                (None, None) => {
-                    self.append_base(self.base_text.len());
-                    break;
-                }
-                (Some(start1), Some(start2)) => self.append_base(start1.min(start2)),
-                (Some(start1), None) => self.append_base(start1),
-                (None, Some(start2)) => self.append_base(start2),
+            if let Some(next1) = fragments1.get(end1)
+                && next1.start1 <= base_offset_end
+            {
+                base_offset_end = base_offset_end.max(next1.end1);
+                end1 += 1;
+                continue;
             }
-            let mut base_offset_end = self.last_base_offset;
-            let mut end1 = self.index1;
-            let mut end2 = self.index2;
-            loop {
-                if let Some(next1) = fragments1.get(end1)
-                    && next1.start1 <= base_offset_end
-                {
-                    base_offset_end = base_offset_end.max(next1.end1);
-                    end1 += 1;
-                    continue;
-                }
-                if let Some(next2) = fragments2.get(end2)
-                    && next2.start1 <= base_offset_end
-                {
-                    base_offset_end = base_offset_end.max(next2.end1);
-                    end2 += 1;
-                    continue;
-                }
+            if let Some(next2) = fragments2.get(end2)
+                && next2.start1 <= base_offset_end
+            {
+                base_offset_end = base_offset_end.max(next2.end1);
+                end2 += 1;
+                continue;
+            }
+            break;
+        }
+        (base_offset_end, end1, end2)
+    }
+
+    fn next_base_end(
+        &mut self,
+        fragments1: &[DiffRange],
+        fragments2: &[DiffRange],
+    ) -> Option<usize> {
+        let change_start1 = fragments1.get(self.index1).map(|fragment| fragment.start1);
+        let change_start2 = fragments2.get(self.index2).map(|fragment| fragment.start1);
+        match (change_start1, change_start2) {
+            (None, None) => None,
+            (Some(start1), Some(start2)) => Some(start1.min(start2)),
+            (Some(start1), None) => Some(start1),
+            (None, Some(start2)) => Some(start2),
+        }
+    }
+
+    fn execute(&mut self, policy: ComparisonPolicy) -> Result<Option<String>, ComparisonError> {
+        let options = WordComparison {
+            policy,
+            cancel: &NeverCanceled,
+        };
+        let fragments1 = compare_words(self.base_text, self.left_text, options)?;
+        let options = WordComparison {
+            policy,
+            cancel: &NeverCanceled,
+        };
+        let fragments2 = compare_words(self.base_text, self.right_text, options)?;
+        loop {
+            let Some(next_start) = self.next_base_end(&fragments1, &fragments2) else {
+                self.append_base(self.base_text.len());
                 break;
-            }
+            };
+            self.append_base(next_start);
+            let (base_offset_end, end1, end2) = self.next_change_end(&fragments1, &fragments2);
             debug_assert!(self.index1 != end1 || self.index2 != end2);
             let inserted1 = inserted_content(&fragments1[self.index1..end1], self.left_text);
             let inserted2 = inserted_content(&fragments2[self.index2..end2], self.right_text);
             self.index1 = end1;
             self.index2 = end2;
             self.last_base_offset = base_offset_end;
-            if inserted1.is_empty() && inserted2.is_empty() {
-                continue;
+            let inserted_input = AppendInsertedInput {
+                inserted1: &inserted1,
+                inserted2: &inserted2,
+                policy,
+            };
+            if !append_inserted(&mut self.new_content, inserted_input) {
+                return Ok(None);
             }
-            if inserted2.is_empty() {
-                self.new_content.extend_from_slice(&inserted1);
-                continue;
-            }
-            if inserted1.is_empty() {
-                self.new_content.extend_from_slice(&inserted2);
-                continue;
-            }
-            if is_equal_texts(&inserted1, &inserted2, policy) {
-                let shorter = if inserted1.len() <= inserted2.len() {
-                    &inserted1
-                } else {
-                    &inserted2
-                };
-                self.new_content.extend_from_slice(shorter);
-                continue;
-            }
-            return Ok(None);
         }
         Ok(String::from_utf8(std::mem::take(&mut self.new_content)).ok())
     }
@@ -216,6 +227,41 @@ impl<'a> GreedyHelper<'a> {
         }
         self.last_base_offset = end_offset;
     }
+}
+
+struct AppendInsertedInput<'a> {
+    inserted1: &'a [u8],
+    inserted2: &'a [u8],
+    policy: ComparisonPolicy,
+}
+
+fn append_inserted(content: &mut Vec<u8>, input: AppendInsertedInput<'_>) -> bool {
+    let AppendInsertedInput {
+        inserted1,
+        inserted2,
+        policy,
+    } = input;
+    if inserted1.is_empty() && inserted2.is_empty() {
+        return true;
+    }
+    if inserted2.is_empty() {
+        content.extend_from_slice(inserted1);
+        return true;
+    }
+    if inserted1.is_empty() {
+        content.extend_from_slice(inserted2);
+        return true;
+    }
+    if is_equal_texts(inserted1, inserted2, policy) {
+        let shorter = if inserted1.len() <= inserted2.len() {
+            inserted1
+        } else {
+            inserted2
+        };
+        content.extend_from_slice(shorter);
+        return true;
+    }
+    false
 }
 
 fn inserted_content(fragments: &[DiffRange], text: &str) -> Vec<u8> {

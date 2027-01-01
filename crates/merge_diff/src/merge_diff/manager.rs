@@ -1,13 +1,34 @@
 use crate::by_char::compare_chars as compare_char_ranges;
 use crate::by_line::{LineInterner, compare_lines_three_way_ranges, compare_lines_two_way};
 use crate::by_word::{
-    compare_and_split, compare_words as compare_word_ranges, compare_words_three_way,
+    WordComparison, compare_and_split, compare_words as compare_word_ranges,
+    compare_words_three_way,
 };
 use crate::range::{DiffFragment, MergeRange};
 use crate::text::{ComparisonPolicy, LineOffsets, get_line_contents, is_equal_texts};
 use crate::{CancellationChecker, ComparisonError};
 
 const MAX_BAD_LINES: usize = 3;
+
+pub struct Comparison<'a> {
+    pub policy: ComparisonPolicy,
+    pub cancel: &'a dyn CancellationChecker,
+}
+
+struct InnerFragmentsInput<'a> {
+    fragments: Vec<LineFragment>,
+    text1: &'a str,
+    text2: &'a str,
+    policy: ComparisonPolicy,
+    fragments_policy: InnerFragmentsPolicy,
+    cancel: &'a dyn CancellationChecker,
+}
+
+struct ThreeWayInput<'a> {
+    texts: [&'a str; 3],
+    keep_ignored_changes: bool,
+    comparison: Comparison<'a>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InnerFragmentsPolicy {
@@ -98,11 +119,11 @@ fn get_offsets(line_offsets: &LineOffsets, start_index: usize, end_index: usize)
 }
 
 pub fn compare_lines(
-    text1: &str,
-    text2: &str,
+    texts: [&str; 2],
     policy: ComparisonPolicy,
     cancel: &dyn CancellationChecker,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
+    let [text1, text2] = texts;
     let line_offsets1 = LineOffsets::new(text1);
     let line_offsets2 = LineOffsets::new(text2);
     let mut interner = LineInterner::new(policy);
@@ -125,27 +146,23 @@ pub fn compare_lines(
 }
 
 fn create_inner_fragments_all(
-    line_fragments: Vec<LineFragment>,
-    text1: &str,
-    text2: &str,
-    policy: ComparisonPolicy,
-    fragments_policy: InnerFragmentsPolicy,
-    cancel: &dyn CancellationChecker,
+    input: InnerFragmentsInput<'_>,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
     let mut result = Vec::new();
     let mut too_big_chunks_count = 0;
-    for fragment in line_fragments {
+    for fragment in input.fragments {
         debug_assert!(fragment.inner_fragments.is_none());
         let try_compute_differences = too_big_chunks_count < MAX_BAD_LINES;
-        match create_inner_fragments(
-            &fragment,
-            text1,
-            text2,
-            policy,
-            fragments_policy,
+        let fragment_input = InnerFragmentInput {
+            fragment: &fragment,
+            text1: input.text1,
+            text2: input.text2,
+            policy: input.policy,
+            fragments_policy: input.fragments_policy,
             try_compute_differences,
-            cancel,
-        ) {
+            cancel: input.cancel,
+        };
+        match create_inner_fragments(fragment_input) {
             Ok(fragments) => result.extend(fragments),
             Err(ComparisonError::DiffTooBig) => {
                 result.push(fragment);
@@ -157,32 +174,57 @@ fn create_inner_fragments_all(
     Ok(result)
 }
 
-fn create_inner_fragments(
-    fragment: &LineFragment,
-    text1: &str,
-    text2: &str,
+struct InnerFragmentInput<'a> {
+    fragment: &'a LineFragment,
+    text1: &'a str,
+    text2: &'a str,
     policy: ComparisonPolicy,
     fragments_policy: InnerFragmentsPolicy,
     try_compute_differences: bool,
-    cancel: &dyn CancellationChecker,
+    cancel: &'a dyn CancellationChecker,
+}
+
+fn create_inner_fragments(
+    input: InnerFragmentInput<'_>,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
-    let sub_sequence1 = &text1[fragment.start_offset1..fragment.end_offset1];
-    let sub_sequence2 = &text2[fragment.start_offset2..fragment.end_offset2];
+    let fragment = input.fragment;
+    let sub_sequence1 = input
+        .text1
+        .get(fragment.start_offset1..fragment.end_offset1)
+        .unwrap_or("");
+    let sub_sequence2 = input
+        .text2
+        .get(fragment.start_offset2..fragment.end_offset2)
+        .unwrap_or("");
     if fragment.start_line1 == fragment.end_line1 || fragment.start_line2 == fragment.end_line2 {
-        if is_equal_texts(sub_sequence1.as_bytes(), sub_sequence2.as_bytes(), policy) {
+        if is_equal_texts(
+            sub_sequence1.as_bytes(),
+            sub_sequence2.as_bytes(),
+            input.policy,
+        ) {
             return Ok(vec![fragment.with_inner(Vec::new())]);
         }
         return Ok(vec![fragment.clone()]);
     }
-    if !try_compute_differences {
+    if !input.try_compute_differences {
         return Ok(vec![fragment.clone()]);
     }
-    match fragments_policy {
+    match input.fragments_policy {
         InnerFragmentsPolicy::Words => {
-            create_inner_word_fragments(fragment, sub_sequence1, sub_sequence2, policy, cancel)
+            let options = WordComparison {
+                policy: input.policy,
+                cancel: input.cancel,
+            };
+            create_inner_word_fragments(WordFragmentsInput {
+                fragment,
+                sub_sequence1,
+                sub_sequence2,
+                options,
+            })
         }
         InnerFragmentsPolicy::Chars => {
-            let inner = compare_char_ranges(sub_sequence1, sub_sequence2, policy, cancel)?;
+            let inner =
+                compare_char_ranges(sub_sequence1, sub_sequence2, input.policy, input.cancel)?;
             Ok(vec![fragment.with_inner(
                 inner.into_iter().map(DiffFragment::from).collect(),
             )])
@@ -190,14 +232,18 @@ fn create_inner_fragments(
     }
 }
 
+struct WordFragmentsInput<'a> {
+    fragment: &'a LineFragment,
+    sub_sequence1: &'a str,
+    sub_sequence2: &'a str,
+    options: WordComparison<'a>,
+}
+
 fn create_inner_word_fragments(
-    fragment: &LineFragment,
-    sub_sequence1: &str,
-    sub_sequence2: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    input: WordFragmentsInput<'_>,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
-    let line_blocks = compare_and_split(sub_sequence1, sub_sequence2, policy, cancel)?;
+    let fragment = input.fragment;
+    let line_blocks = compare_and_split(input.sub_sequence1, input.sub_sequence2, input.options)?;
     debug_assert!(!line_blocks.is_empty());
     if line_blocks.is_empty() {
         return Ok(vec![fragment.clone()]);
@@ -244,64 +290,58 @@ fn create_inner_word_fragments(
 }
 
 pub fn compare_lines_inner(
-    text1: &str,
-    text2: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 2],
+    comparison: Comparison<'_>,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
-    compare_lines_with_inner_policy(text1, text2, policy, InnerFragmentsPolicy::Words, cancel)
+    compare_lines_with_inner_policy(texts, InnerFragmentsPolicy::Words, comparison)
 }
 
 pub fn compare_lines_with_inner_policy(
-    text1: &str,
-    text2: &str,
-    policy: ComparisonPolicy,
+    texts: [&str; 2],
     fragments_policy: InnerFragmentsPolicy,
-    cancel: &dyn CancellationChecker,
+    comparison: Comparison<'_>,
 ) -> Result<Vec<LineFragment>, ComparisonError> {
-    let line_fragments = compare_lines(text1, text2, policy, cancel)?;
-    create_inner_fragments_all(
-        line_fragments,
+    let [text1, text2] = texts;
+    let line_fragments = compare_lines(texts, comparison.policy, comparison.cancel)?;
+    create_inner_fragments_all(InnerFragmentsInput {
+        fragments: line_fragments,
         text1,
         text2,
-        policy,
+        policy: comparison.policy,
         fragments_policy,
-        cancel,
-    )
+        cancel: comparison.cancel,
+    })
 }
 
 pub fn compare_words(
-    text1: &str,
-    text2: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 2],
+    comparison: Comparison<'_>,
 ) -> Result<Vec<DiffFragment>, ComparisonError> {
-    Ok(compare_word_ranges(text1, text2, policy, cancel)?
+    let options = WordComparison {
+        policy: comparison.policy,
+        cancel: comparison.cancel,
+    };
+    Ok(compare_word_ranges(texts[0], texts[1], options)?
         .into_iter()
         .map(DiffFragment::from)
         .collect())
 }
 
 pub fn compare_chars(
-    text1: &str,
-    text2: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 2],
+    comparison: Comparison<'_>,
 ) -> Result<Vec<DiffFragment>, ComparisonError> {
-    Ok(compare_char_ranges(text1, text2, policy, cancel)?
-        .into_iter()
-        .map(DiffFragment::from)
-        .collect())
+    Ok(
+        compare_char_ranges(texts[0], texts[1], comparison.policy, comparison.cancel)?
+            .into_iter()
+            .map(DiffFragment::from)
+            .collect(),
+    )
 }
 
-fn three_way_line_ranges(
-    left: &str,
-    base: &str,
-    right: &str,
-    policy: ComparisonPolicy,
-    keep_ignored_changes: bool,
-    cancel: &dyn CancellationChecker,
-) -> Result<Vec<MergeRange>, ComparisonError> {
+fn three_way_line_ranges(input: ThreeWayInput<'_>) -> Result<Vec<MergeRange>, ComparisonError> {
+    let [left, base, right] = input.texts;
+    let policy = input.comparison.policy;
     let left_offsets = LineOffsets::new(left);
     let base_offsets = LineOffsets::new(base);
     let right_offsets = LineOffsets::new(right);
@@ -314,37 +354,40 @@ fn three_way_line_ranges(
         &base_lines,
         &right_lines,
         policy,
-        keep_ignored_changes,
-        cancel,
+        input.keep_ignored_changes,
+        input.comparison.cancel,
     )
 }
 
 pub fn compare_lines_three_way(
-    left: &str,
-    base: &str,
-    right: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 3],
+    comparison: Comparison<'_>,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
-    three_way_line_ranges(left, base, right, policy, false, cancel)
+    three_way_line_ranges(ThreeWayInput {
+        texts,
+        keep_ignored_changes: false,
+        comparison,
+    })
 }
 
 pub fn merge_lines(
-    left: &str,
-    base: &str,
-    right: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 3],
+    comparison: Comparison<'_>,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
-    three_way_line_ranges(left, base, right, policy, true, cancel)
+    three_way_line_ranges(ThreeWayInput {
+        texts,
+        keep_ignored_changes: true,
+        comparison,
+    })
 }
 
 pub fn word_merge(
-    left: &str,
-    base: &str,
-    right: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 3],
+    comparison: Comparison<'_>,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
-    compare_words_three_way(left, base, right, policy, cancel)
+    let options = WordComparison {
+        policy: comparison.policy,
+        cancel: comparison.cancel,
+    };
+    compare_words_three_way(texts, options)
 }
