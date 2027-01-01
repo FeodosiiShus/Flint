@@ -11,8 +11,11 @@ use serde_json::{Value, json};
 
 mod branch_review_tests;
 mod checkout_picker_tests;
+mod commit_from_changes_tests;
 mod delete_dirty_worktree_tests;
 mod external_git_tests;
+mod git_helpers;
+use git_helpers::{commit, configure, local_branch_exists, rev, upstream_of, write_executable};
 mod new_worktree_start_page_tests;
 use external_git_tests::session_with_changes_shown;
 
@@ -50,48 +53,6 @@ pub(crate) fn git(directory: &Path, arguments: &[&str]) -> String {
 
 fn text(path: &Path) -> &str {
     path.to_str().expect("temporary paths are unicode")
-}
-
-fn configure(repository: &Path, default_branch: &str, hooks: &Path) {
-    git(
-        repository,
-        &["config", "init.defaultBranch", default_branch],
-    );
-    git(repository, &["config", "core.hooksPath", text(hooks)]);
-    git(repository, &["config", "fetch.prune", "false"]);
-}
-
-fn rev(repository: &Path, revision: &str) -> String {
-    git(repository, &["rev-parse", revision])
-}
-
-fn commit(repository: &Path, message: &str) -> String {
-    git(repository, &["commit", "--allow-empty", "-m", message]);
-    rev(repository, "HEAD")
-}
-
-fn upstream_of(repository: &Path, branch: &str) -> String {
-    git(
-        repository,
-        &[
-            "for-each-ref",
-            "--format=%(upstream)",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-}
-
-fn local_branch_exists(repository: &Path, branch: &str) -> bool {
-    !git(repository, &["branch", "--list", branch]).is_empty()
-}
-
-fn write_executable(path: &Path, script: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::create_dir_all(path.parent().expect("the script has a folder"))
-        .expect("the folder is made");
-    std::fs::write(path, script).expect("the script is written");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("the script is executable");
 }
 
 impl Fixture {

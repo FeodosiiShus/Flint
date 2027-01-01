@@ -32,7 +32,19 @@ impl Inspector {
             .collect()
     }
 
+    /// Refreshes the cached commit state from the thread itself, off render:
+    /// reading the Agents window root during its own update panics.
+    pub(super) fn refresh_commit_state(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        let state = thread.working_changes();
+        if state != self.commit_state {
+            self.commit_state = state;
+            cx.notify();
+        }
+    }
+
     pub(super) fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_commit_state(window, cx);
         let revision = self.thread.read(cx).changes_revision();
         if revision == self.changes_revision {
             return;

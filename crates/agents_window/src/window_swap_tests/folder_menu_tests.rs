@@ -1,4 +1,5 @@
 use chrono::Utc;
+use gpui::WindowHandle;
 
 use super::*;
 use crate::thread_store::{ThreadId, ThreadMetadata, ThreadStore};

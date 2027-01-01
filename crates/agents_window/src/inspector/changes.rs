@@ -1,4 +1,5 @@
 use super::*;
+use crate::commit_dialog;
 use crate::thread::{ChangesRange, ChangesState};
 
 fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
@@ -27,6 +28,72 @@ fn tab_capture(this: gpui::Div) -> gpui::Div {
 }
 
 impl Inspector {
+    /// Why there is nothing to commit here, or `None` when the dialog can open. The
+    /// button says it, so it is never offered without a reason.
+    fn commit_disabled_reason(&self, _window: &Window, cx: &App) -> Option<&'static str> {
+        // Only the folder the session works in now counts, from the cache
+        // refreshed off-render in .
+        let (state, uncommitted) = &self.commit_state;
+        match state {
+            ChangesState::NoRepository => Some("This folder is not in a Git repository"),
+            ChangesState::Failed(_) => Some("Git could not read the changes"),
+            ChangesState::Reading => Some("Git is still reading the changes"),
+            ChangesState::Read if *uncommitted == 0 => Some("No changes to commit"),
+            ChangesState::Read => {
+                if workspace::last_used_workspace(cx).is_none() {
+                    Some("Open the editor first to commit from here")
+                } else if !git_ui_core::has_commit_dialog_opener(cx) {
+                    Some("Committing is not available here")
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn commit_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let thread = self.thread.clone();
+        let directory = thread.read(cx).working_directory().to_path_buf();
+        let agent_working = thread.read(cx).status.is_running();
+        let disabled_reason = self.commit_disabled_reason(window, cx);
+        let tooltip: SharedString = disabled_reason
+            .map(SharedString::from)
+            .unwrap_or_else(|| SharedString::new_static("Commit the changes of this session"));
+        named(
+            "inspector-commit-changes",
+            Button::new("inspector-commit-changes", "Commit…")
+                .tab_index(0isize)
+                .style(ButtonStyle::Secondary)
+                .size(ButtonSize::Compact)
+                .disabled(disabled_reason.is_some())
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(move |_, window, cx| {
+                    let Some(agents_window) =
+                        window.root::<crate::AgentsWindow>().flatten().or_else(|| {
+                            crate::agents_window_handle(cx)
+                                .and_then(|handle| handle.entity(cx).log_err())
+                        })
+                    else {
+                        git_ui_core::prompt_could_not_open_commit_dialog(
+                            window,
+                            cx,
+                            "The Agents window went away.",
+                        );
+                        return;
+                    };
+                    commit_dialog::open_commit_dialog(
+                        agents_window,
+                        thread.clone(),
+                        directory.clone(),
+                        agent_working,
+                        window,
+                        cx,
+                    );
+                }),
+        )
+        .into_any_element()
+    }
+
     fn range_choice(
         &self,
         range: ChangesRange,
@@ -104,7 +171,7 @@ impl Inspector {
         }
     }
 
-    pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_changes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let counts = self.total_line_counts();
         let directory = self.directory.clone();
         let changes_view = self.changes_view.read(cx);
@@ -177,6 +244,7 @@ impl Inspector {
                 ))
             })
             .child(div().flex_1().min_w_0())
+            .child(div().flex_none().child(self.commit_button(window, cx)))
             .when(!self.changes.is_empty(), |header| {
                 header
                     .child(div().flex_none().child(self.change_controls(&editor, cx)))

@@ -5,7 +5,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::Duration as Age;
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::BackgroundExecutor;
+use gpui::{BackgroundExecutor, WindowHandle};
 use serde_json::{Value, json};
 
 use super::*;

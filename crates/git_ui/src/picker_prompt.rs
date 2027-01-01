@@ -10,7 +10,7 @@ use picker::{Picker, PickerDelegate};
 use std::sync::Arc;
 use ui::{HighlightedLabel, ListItem, prelude::*};
 use util::ResultExt;
-use workspace::{ModalView, Workspace};
+use workspace::{ModalLayer, ModalView, Workspace};
 
 pub struct PickerPrompt {
     pub picker: Entity<Picker<PickerPromptDelegate>>,
@@ -21,6 +21,19 @@ pub fn prompt(
     prompt: &str,
     options: Vec<SharedString>,
     workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    prompt_in_layer(prompt, options, Some(workspace), None, window, cx)
+}
+
+/// [`prompt`] in a given modal layer, for a dialog that lives in that layer
+/// rather than in an editor workspace.
+pub fn prompt_in_layer(
+    prompt: &str,
+    options: Vec<SharedString>,
+    workspace: Option<WeakEntity<Workspace>>,
+    layer: Option<Entity<ModalLayer>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Option<usize>> {
@@ -36,13 +49,23 @@ pub fn prompt(
         let (tx, rx) = oneshot::channel();
         let delegate = PickerPromptDelegate::new(prompt, options, tx, 70);
 
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.toggle_modal(window, cx, |window, cx| {
-                    PickerPrompt::new(delegate, window, cx)
+        if let Some(layer) = layer {
+            layer
+                .update_in(cx, |layer, window, cx| {
+                    layer.toggle_modal(window, cx, |window, cx| {
+                        PickerPrompt::new(delegate, window, cx)
+                    })
                 })
-            })
-            .ok();
+                .ok();
+        } else if let Some(workspace) = workspace {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        PickerPrompt::new(delegate, window, cx)
+                    })
+                })
+                .ok();
+        }
 
         (rx.await).ok()
     })

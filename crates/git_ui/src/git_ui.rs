@@ -6,6 +6,7 @@
 use commit_modal::CommitModal;
 use editor::Editor;
 
+use project::git_store::Repository;
 use workspace::{Toast, notifications::NotificationId};
 
 mod blame_ui;
@@ -16,11 +17,10 @@ use git::{
     status::{FileStatus, StatusCode, UnmergedStatus, UnmergedStatusCode},
 };
 use gpui::{
-    App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    SharedString, Task, WeakEntity, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Task,
+    WeakEntity, Window,
 };
 use menu::{Cancel, Confirm};
-use project::git_store::Repository;
 use project_diff::ProjectDiff;
 use time::OffsetDateTime;
 use ui::{
@@ -75,6 +75,7 @@ fn notify_on_input<T: 'static>(
         .detach();
 }
 
+mod branch_actions;
 pub mod branch_diff;
 pub mod branch_operations;
 pub mod branch_picker;
@@ -82,6 +83,7 @@ mod branch_refs;
 pub mod branches_popup;
 pub mod changes_panel;
 mod commit_context_menu;
+pub(crate) mod commit_dialog;
 mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
@@ -91,6 +93,12 @@ mod diff_multibuffer;
 pub mod git_graph;
 mod git_log;
 pub mod git_panel;
+
+/// Forgets idle detached commit panels hosted in `layer` (window closed under its dialog).
+pub fn commit_dialog_forget_idle_in(layer: &Entity<workspace::ModalLayer>, cx: &mut gpui::App) {
+    crate::commit_dialog::forget_idle_hosted_in(layer, cx);
+}
+
 mod git_panel_settings;
 mod git_runtime_diagnostics;
 mod git_tool_window;
@@ -137,6 +145,37 @@ pub fn init(cx: &mut App) {
             git_graph::open_or_reuse_graph(
                 workspace, repo_id, git_store, log_source, None, window, cx,
             );
+        },
+        cx,
+    );
+
+    git_ui_core::set_commit_dialog_opener(
+        |folder, agent_working, repository, modal_layer, window, cx| {
+            match commit_dialog::open_dialog(
+                folder,
+                agent_working,
+                repository,
+                modal_layer,
+                window,
+                cx,
+            ) {
+                Ok((workspace, panel)) => Some((
+                    workspace,
+                    git_ui_core::DetachedPanelState {
+                        busy: std::sync::Arc::new(move |cx: &gpui::App| {
+                            commit_dialog::is_held(&panel, cx)
+                        }),
+                    },
+                )),
+                Err(error) => {
+                    git_ui_core::prompt_could_not_open_commit_dialog(
+                        window,
+                        cx,
+                        &format!("{error:#}"),
+                    );
+                    None
+                }
+            }
         },
         cx,
     );
@@ -243,7 +282,7 @@ pub fn init(cx: &mut App) {
                     panel.push(false, true, window, cx);
                 });
             });
-            workspace.register_action(force_push);
+            workspace.register_action(branch_actions::force_push);
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
                     return;
@@ -363,10 +402,10 @@ pub fn init(cx: &mut App) {
             )
         });
         workspace.register_action(|workspace, _: &git::RenameBranch, window, cx| {
-            rename_current_branch(workspace, window, cx);
+            branch_actions::rename_current_branch(workspace, window, cx);
         });
         workspace.register_action(|workspace, _: &git::CopyBranchName, _, cx| {
-            copy_branch_name(workspace, cx);
+            branch_actions::copy_branch_name(workspace, cx);
         });
         workspace.register_action(show_ref_picker);
         text_diff_view::register(workspace);
@@ -391,28 +430,28 @@ fn register_branch_popup_actions(workspace: &mut Workspace) {
 
 fn register_branch_operation_actions(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &git::UpdateProject, window, cx| {
-        if let Some(context) = active_branch_context(workspace, cx) {
+        if let Some(context) = branch_actions::active_branch_context(workspace, cx) {
             window.defer(cx, move |window, cx| {
                 branch_operations::integrate::update_project(context, window, cx);
             });
         }
     });
     workspace.register_action(|workspace, _: &git::NewBranch, window, cx| {
-        if let Some(context) = active_branch_context(workspace, cx) {
+        if let Some(context) = branch_actions::active_branch_context(workspace, cx) {
             window.defer(cx, move |window, cx| {
                 branch_operations::checkout::new_branch(context, window, cx);
             });
         }
     });
     workspace.register_action(|workspace, _: &git::CheckoutTagOrRevision, window, cx| {
-        if let Some(context) = active_branch_context(workspace, cx) {
+        if let Some(context) = branch_actions::active_branch_context(workspace, cx) {
             window.defer(cx, move |window, cx| {
                 branch_operations::checkout::checkout_tag_or_revision(context, window, cx);
             });
         }
     });
     workspace.register_action(|workspace, _: &git::PushDialog, window, cx| {
-        if let Some(context) = active_branch_context(workspace, cx) {
+        if let Some(context) = branch_actions::active_branch_context(workspace, cx) {
             window.defer(cx, move |window, cx| {
                 branch_operations::manage::push_current(context, window, cx);
             });
@@ -422,30 +461,6 @@ fn register_branch_operation_actions(workspace: &mut Workspace) {
 
 /// `git: force push` goes through the same protected-branch check and confirmation as the
 /// Push dialog's Force Push.
-pub(crate) fn force_push(
-    workspace: &mut Workspace,
-    _: &git::ForcePush,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    if let Some(context) = active_branch_context(workspace, cx) {
-        window.defer(cx, move |window, cx| {
-            branch_operations::manage::force_push_current(context, window, cx);
-        });
-    }
-}
-
-fn active_branch_context(
-    workspace: &Workspace,
-    cx: &App,
-) -> Option<branch_operations::BranchContext> {
-    let repository = workspace.project().read(cx).active_repository(cx)?;
-    Some(branch_operations::BranchContext::new(
-        workspace.weak_handle(),
-        repository,
-    ))
-}
-
 fn open_file_diff(
     entry: GitStatusEntry,
     repository: Entity<Repository>,
@@ -516,53 +531,6 @@ fn open_modified_files(
 
 pub fn git_status_icon(status: FileStatus) -> impl IntoElement {
     GitStatusIcon::new(status)
-}
-
-fn rename_current_branch(
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-        return;
-    };
-    let current_branch: Option<String> = panel.update(cx, |panel, cx| {
-        let repo = panel.active_repository.as_ref()?;
-        let repo = repo.read(cx);
-        repo.branch.as_ref().map(|branch| branch.name().to_string())
-    });
-
-    let Some(current_branch_name) = current_branch else {
-        return;
-    };
-
-    let repo = panel.read(cx).active_repository.clone();
-    let Some(repo) = repo else {
-        return;
-    };
-
-    let context = branch_operations::BranchContext::new(workspace.weak_handle(), repo);
-    let app: &mut App = cx;
-    branch_operations::manage::rename_branch(
-        context,
-        crate::branch_refs::RefTarget::local(current_branch_name),
-        window,
-        app,
-    );
-}
-
-fn copy_branch_name(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    let Some(panel) = workspace.panel::<GitPanel>(cx) else {
-        return;
-    };
-    let branch_name = panel.update(cx, |panel, cx| {
-        let repo = panel.active_repository.as_ref()?;
-        let repo = repo.read(cx);
-        repo.branch.as_ref().map(|branch| branch.name().to_string())
-    });
-    if let Some(name) = branch_name {
-        cx.write_to_clipboard(ClipboardItem::new_string(name));
-    }
 }
 
 enum RefLookup {
