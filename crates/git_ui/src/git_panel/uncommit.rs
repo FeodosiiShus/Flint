@@ -26,6 +26,7 @@ impl Uncommit {
 
             this.update_in(cx, |this, window, cx| {
                 this.pending.clear_commit_task();
+                cx.notify();
                 match result {
                     Ok(None) => {}
                     Ok(Some(prior_commit)) => {

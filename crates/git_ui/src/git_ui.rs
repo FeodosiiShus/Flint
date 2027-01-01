@@ -86,6 +86,7 @@ mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
+mod commit_window;
 mod conflict_view;
 pub mod diff_hunk_toolbar;
 mod diff_multibuffer;
@@ -121,6 +122,8 @@ pub fn init(cx: &mut App) {
         },
         cx,
     );
+
+    commit_window::register(cx);
 
     git_ui_core::set_file_history_opener(
         |workspace, project_path, window, cx| {

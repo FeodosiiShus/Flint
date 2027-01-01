@@ -524,6 +524,9 @@ class AgentTaskTest(unittest.TestCase):
         other = RED.replace("editor tests", "git_ui tests")
         cases = [
             ("red for the right reason and then green", bug(RED), SHOWN, None),
+            ("named without its crate", bug(RED), SHOWN.replace("editor ", ""), None),
+            ("named without its crate, but always green", bug(GREEN), SHOWN.replace("editor ", ""), "it never failed"),
+            ("another test than the one that failed", bug(RED), SHOWN + "_of_something_else", "The reviewer says"),
             ("always green", bug(GREEN), SHOWN, "it never failed"),
             ("timed out", bug(RED.replace("FAIL", "TIMEOUT")), SHOWN, "ran out of time or crashed"),
             ("build failure", bug("error[E0425]: cannot find `menu_is_closed`"), SHOWN, "it never failed"),
