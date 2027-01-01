@@ -5,46 +5,80 @@ use crate::text::is_space_enter_or_tab;
 
 pub(crate) const UNIMPORTANT_LINE_CHAR_COUNT: usize = 3;
 
-fn expand_forward(
-    data1: &[u32],
-    data2: &[u32],
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-) -> usize {
-    let old_start1 = start1;
-    let mut start1 = start1;
-    let mut start2 = start2;
-    while start1 < end1 && start2 < end2 {
-        if data1[start1] != data2[start2] {
-            break;
-        }
-        start1 += 1;
-        start2 += 1;
-    }
-    start1 - old_start1
+#[derive(Clone, Copy)]
+pub(crate) struct ShiftRequest<'a> {
+    pub(crate) touch_left: bool,
+    pub(crate) equal_forward: usize,
+    pub(crate) equal_backward: usize,
+    pub(crate) range1: &'a DiffRange,
+    pub(crate) range2: &'a DiffRange,
 }
 
-fn expand_backward(
-    data1: &[u32],
-    data2: &[u32],
-    start1: usize,
-    start2: usize,
-    end1: usize,
-    end2: usize,
-) -> usize {
-    let old_end1 = end1;
-    let mut end1 = end1;
-    let mut end2 = end2;
-    while start1 < end1 && start2 < end2 {
-        if data1[end1 - 1] != data2[end2 - 1] {
-            break;
-        }
-        end1 -= 1;
-        end2 -= 1;
+#[derive(Clone, Copy)]
+pub(crate) struct ChunkData<'a> {
+    pub(crate) first: &'a [u32],
+    pub(crate) second: &'a [u32],
+}
+
+#[derive(Clone, Copy)]
+struct LastRanges {
+    first: DiffRange,
+    second: DiffRange,
+}
+
+impl LastRanges {
+    fn touches(&self) -> bool {
+        self.first.end1 == self.second.start1 || self.first.end2 == self.second.start2
     }
-    old_end1 - end1
+}
+
+enum LastResolution {
+    Continue,
+    Return,
+}
+
+impl ChunkData<'_> {
+    fn expand_forward(&self, bounds: DiffRange) -> usize {
+        let (Some(first), Some(second)) = (
+            self.first.get(bounds.start1..bounds.end1),
+            self.second.get(bounds.start2..bounds.end2),
+        ) else {
+            return 0;
+        };
+        first
+            .iter()
+            .zip(second)
+            .take_while(|(value1, value2)| value1 == value2)
+            .count()
+    }
+
+    fn expand_backward(&self, bounds: DiffRange) -> usize {
+        let (Some(first), Some(second)) = (
+            self.first.get(bounds.start1..bounds.end1),
+            self.second.get(bounds.start2..bounds.end2),
+        ) else {
+            return 0;
+        };
+        first
+            .iter()
+            .rev()
+            .zip(second.iter().rev())
+            .take_while(|(value1, value2)| value1 == value2)
+            .count()
+    }
+}
+
+fn last_two_ranges(ranges: &[DiffRange]) -> Option<LastRanges> {
+    let mut ranges = ranges.iter().rev();
+    let second = ranges.next().copied()?;
+    let first = ranges.next().copied()?;
+    Some(LastRanges { first, second })
+}
+
+fn replace_last_two(ranges: &mut Vec<DiffRange>, replacements: &[DiffRange]) {
+    ranges.pop();
+    ranges.pop();
+    ranges.extend_from_slice(replacements);
 }
 
 fn shifted(value: usize, shift: i64) -> usize {
@@ -52,97 +86,129 @@ fn shifted(value: usize, shift: i64) -> usize {
 }
 
 fn process_last_ranges(
-    data1: &[u32],
-    data2: &[u32],
+    data: ChunkData<'_>,
     ranges: &mut Vec<DiffRange>,
-    get_shift: &impl Fn(bool, usize, usize, &DiffRange, &DiffRange) -> i64,
+    get_shift: &impl Fn(ShiftRequest<'_>) -> i64,
 ) {
     loop {
-        if ranges.len() < 2 {
-            return;
+        match resolve_last_ranges(data, ranges, get_shift) {
+            LastResolution::Continue => continue,
+            LastResolution::Return => return,
         }
-        let range1 = ranges[ranges.len() - 2];
-        let range2 = ranges[ranges.len() - 1];
-        if range1.end1 != range2.start1 && range1.end2 != range2.start2 {
-            return;
-        }
-        let count1 = range1.end1 - range1.start1;
-        let count2 = range2.end1 - range2.start1;
-        let equal_forward = expand_forward(
-            data1,
-            data2,
-            range1.end1,
-            range1.end2,
-            range1.end1 + count2,
-            range1.end2 + count2,
-        );
-        let equal_backward = expand_backward(
-            data1,
-            data2,
-            range2.start1 - count1,
-            range2.start2 - count1,
-            range2.start1,
-            range2.start2,
-        );
-        if equal_forward == 0 && equal_backward == 0 {
-            return;
-        }
-        if equal_forward == count2 {
-            ranges.pop();
-            ranges.pop();
-            ranges.push(DiffRange::new(
+    }
+}
+
+fn resolve_last_ranges(
+    data: ChunkData<'_>,
+    ranges: &mut Vec<DiffRange>,
+    get_shift: &impl Fn(ShiftRequest<'_>) -> i64,
+) -> LastResolution {
+    let Some(last) = last_two_ranges(ranges) else {
+        return LastResolution::Return;
+    };
+    if !last.touches() {
+        return LastResolution::Return;
+    }
+    let (range1, range2) = (last.first, last.second);
+    let count1 = range1.end1 - range1.start1;
+    let count2 = range2.end1 - range2.start1;
+    let equal_forward = data.expand_forward(DiffRange::new(
+        range1.end1,
+        range1.end1 + count2,
+        range1.end2,
+        range1.end2 + count2,
+    ));
+    let equal_backward = data.expand_backward(DiffRange::new(
+        range2.start1 - count1,
+        range2.start1,
+        range2.start2 - count1,
+        range2.start2,
+    ));
+    if equal_forward == 0 && equal_backward == 0 {
+        return LastResolution::Return;
+    }
+    if equal_forward == count2 {
+        replace_last_two(
+            ranges,
+            &[DiffRange::new(
                 range1.start1,
                 range1.end1 + count2,
                 range1.start2,
                 range1.end2 + count2,
-            ));
-            continue;
-        }
-        if equal_backward == count1 {
-            ranges.pop();
-            ranges.pop();
-            ranges.push(DiffRange::new(
+            )],
+        );
+        return LastResolution::Continue;
+    }
+    if equal_backward == count1 {
+        replace_last_two(
+            ranges,
+            &[DiffRange::new(
                 range2.start1 - count1,
                 range2.end1,
                 range2.start2 - count1,
                 range2.end2,
-            ));
-            continue;
-        }
-        let touch_left = range1.end1 == range2.start1;
-        let shift = get_shift(touch_left, equal_forward, equal_backward, &range1, &range2);
-        if shift != 0 {
-            ranges.pop();
-            ranges.pop();
-            ranges.push(DiffRange::new(
-                range1.start1,
-                shifted(range1.end1, shift),
-                range1.start2,
-                shifted(range1.end2, shift),
-            ));
-            ranges.push(DiffRange::new(
-                shifted(range2.start1, shift),
-                range2.end1,
-                shifted(range2.start2, shift),
-                range2.end2,
-            ));
-        }
-        return;
+            )],
+        );
+        return LastResolution::Continue;
     }
+    let shift = get_shift(ShiftRequest {
+        touch_left: range1.end1 == range2.start1,
+        equal_forward,
+        equal_backward,
+        range1: &range1,
+        range2: &range2,
+    });
+    if shift != 0 {
+        replace_last_two(
+            ranges,
+            &[
+                DiffRange::new(
+                    range1.start1,
+                    shifted(range1.end1, shift),
+                    range1.start2,
+                    shifted(range1.end2, shift),
+                ),
+                DiffRange::new(
+                    shifted(range2.start1, shift),
+                    range2.end1,
+                    shifted(range2.start2, shift),
+                    range2.end2,
+                ),
+            ],
+        );
+    }
+    LastResolution::Return
 }
 
 pub(crate) fn optimize_chunks(
-    data1: &[u32],
-    data2: &[u32],
+    data: ChunkData<'_>,
     iterable: &FairDiff,
-    get_shift: impl Fn(bool, usize, usize, &DiffRange, &DiffRange) -> i64,
+    get_shift: impl Fn(ShiftRequest<'_>) -> i64,
 ) -> FairDiff {
     let mut ranges: Vec<DiffRange> = Vec::new();
     for range in iterable.unchanged() {
         ranges.push(range);
-        process_last_ranges(data1, data2, &mut ranges, &get_shift);
+        process_last_ranges(data, &mut ranges, &get_shift);
     }
-    FairDiff::from_unchanged(&ranges, data1.len(), data2.len())
+    FairDiff::from_unchanged(&ranges, data.first.len(), data.second.len())
+}
+
+pub(crate) struct LineChunkInput<'a> {
+    pub(crate) keys1: &'a [u32],
+    pub(crate) keys2: &'a [u32],
+    pub(crate) non_space1: &'a [usize],
+    pub(crate) non_space2: &'a [usize],
+    pub(crate) iterable: &'a FairDiff,
+}
+
+pub(crate) struct WordChunkInput<'a> {
+    pub(crate) text1: &'a [u8],
+    pub(crate) text2: &'a [u8],
+    pub(crate) words1: &'a [InlineChunk],
+    pub(crate) words2: &'a [InlineChunk],
+    pub(crate) ids1: &'a [u32],
+    pub(crate) ids2: &'a [u32],
+    pub(crate) iterable: &'a FairDiff,
 }
 
 fn non_space_at(non_space: &[usize], index: i64) -> usize {
@@ -194,91 +260,145 @@ fn shift_from_boundaries(shift_forward: i64, shift_backward: i64) -> Option<i64>
     })
 }
 
-pub(crate) fn optimize_line_chunks(
-    keys1: &[u32],
-    keys2: &[u32],
-    non_space1: &[usize],
-    non_space2: &[usize],
-    iterable: &FairDiff,
-) -> FairDiff {
-    let unchanged_boundary_shift = |touch_left: bool,
-                                    equal_forward: usize,
-                                    equal_backward: usize,
-                                    range2: &DiffRange,
-                                    threshold: usize| {
-        let touch_lines = if touch_left { non_space1 } else { non_space2 };
-        let touch_start = if touch_left {
-            range2.start1
-        } else {
-            range2.start2
-        };
-        let shift_forward =
-            find_next_unimportant_line(touch_lines, touch_start, equal_forward + 1, threshold);
-        let shift_backward = find_prev_unimportant_line(
-            touch_lines,
-            touch_start as i64 - 1,
-            equal_backward + 1,
-            threshold,
-        );
-        shift_from_boundaries(shift_forward, shift_backward)
+#[derive(Clone, Copy)]
+struct LineBoundaries<'a> {
+    first: &'a [usize],
+    second: &'a [usize],
+}
+
+struct UnchangedBoundary<'a> {
+    request: ShiftRequest<'a>,
+    threshold: usize,
+}
+
+struct ChangedBoundary<'a> {
+    request: ShiftRequest<'a>,
+    threshold: usize,
+}
+
+fn unchanged_boundary_shift(
+    lines: LineBoundaries<'_>,
+    boundary: UnchangedBoundary<'_>,
+) -> Option<i64> {
+    let request = boundary.request;
+    let touch_lines = if request.touch_left {
+        lines.first
+    } else {
+        lines.second
     };
-    let changed_boundary_shift = |touch_left: bool,
-                                  equal_forward: usize,
-                                  equal_backward: usize,
-                                  range1: &DiffRange,
-                                  range2: &DiffRange,
-                                  threshold: usize| {
-        let non_touch_lines = if touch_left { non_space2 } else { non_space1 };
-        let change_start = if touch_left { range1.end2 } else { range1.end1 };
-        let change_end = if touch_left {
-            range2.start2
-        } else {
-            range2.start1
-        };
-        let shift_forward =
-            find_next_unimportant_line(non_touch_lines, change_start, equal_forward + 1, threshold);
-        let shift_backward = find_prev_unimportant_line(
-            non_touch_lines,
-            change_end as i64 - 1,
-            equal_backward + 1,
-            threshold,
-        );
-        shift_from_boundaries(shift_forward, shift_backward)
+    let touch_start = if request.touch_left {
+        request.range2.start1
+    } else {
+        request.range2.start2
     };
-    let get_shift = |touch_left: bool,
-                     equal_forward: usize,
-                     equal_backward: usize,
-                     range1: &DiffRange,
-                     range2: &DiffRange| {
+    let shift_forward = find_next_unimportant_line(
+        touch_lines,
+        touch_start,
+        request.equal_forward + 1,
+        boundary.threshold,
+    );
+    let shift_backward = find_prev_unimportant_line(
+        touch_lines,
+        touch_start as i64 - 1,
+        request.equal_backward + 1,
+        boundary.threshold,
+    );
+    shift_from_boundaries(shift_forward, shift_backward)
+}
+
+fn changed_boundary_shift(lines: LineBoundaries<'_>, boundary: ChangedBoundary<'_>) -> Option<i64> {
+    let request = boundary.request;
+    let non_touch_lines = if request.touch_left {
+        lines.second
+    } else {
+        lines.first
+    };
+    let change_start = if request.touch_left {
+        request.range1.end2
+    } else {
+        request.range1.end1
+    };
+    let change_end = if request.touch_left {
+        request.range2.start2
+    } else {
+        request.range2.start1
+    };
+    let shift_forward = find_next_unimportant_line(
+        non_touch_lines,
+        change_start,
+        request.equal_forward + 1,
+        boundary.threshold,
+    );
+    let shift_backward = find_prev_unimportant_line(
+        non_touch_lines,
+        change_end as i64 - 1,
+        request.equal_backward + 1,
+        boundary.threshold,
+    );
+    shift_from_boundaries(shift_forward, shift_backward)
+}
+
+pub(crate) fn optimize_line_chunks(input: LineChunkInput<'_>) -> FairDiff {
+    let LineChunkInput {
+        keys1,
+        keys2,
+        non_space1,
+        non_space2,
+        iterable,
+    } = input;
+    let lines = LineBoundaries {
+        first: non_space1,
+        second: non_space2,
+    };
+    let get_shift = |request: ShiftRequest<'_>| {
         let attempts = [
-            unchanged_boundary_shift(touch_left, equal_forward, equal_backward, range2, 0),
-            changed_boundary_shift(touch_left, equal_forward, equal_backward, range1, range2, 0),
             unchanged_boundary_shift(
-                touch_left,
-                equal_forward,
-                equal_backward,
-                range2,
-                UNIMPORTANT_LINE_CHAR_COUNT,
+                lines,
+                UnchangedBoundary {
+                    request,
+                    threshold: 0,
+                },
             ),
             changed_boundary_shift(
-                touch_left,
-                equal_forward,
-                equal_backward,
-                range1,
-                range2,
-                UNIMPORTANT_LINE_CHAR_COUNT,
+                lines,
+                ChangedBoundary {
+                    request,
+                    threshold: 0,
+                },
+            ),
+            unchanged_boundary_shift(
+                lines,
+                UnchangedBoundary {
+                    request,
+                    threshold: UNIMPORTANT_LINE_CHAR_COUNT,
+                },
+            ),
+            changed_boundary_shift(
+                lines,
+                ChangedBoundary {
+                    request,
+                    threshold: UNIMPORTANT_LINE_CHAR_COUNT,
+                },
             ),
         ];
         attempts.into_iter().flatten().next().unwrap_or(0)
     };
-    optimize_chunks(keys1, keys2, iterable, get_shift)
+    optimize_chunks(
+        ChunkData {
+            first: keys1,
+            second: keys2,
+        },
+        iterable,
+        get_shift,
+    )
 }
 
 fn is_separated_with_whitespace(text: &[u8], word1: &InlineChunk, word2: &InlineChunk) -> bool {
     if word1.is_newline || word2.is_newline {
         return true;
     }
-    (word1.end..word2.start).any(|index| is_space_enter_or_tab(text[index]))
+    text.get(word1.end..word2.start)
+        .is_some_and(|between| between.iter().any(|byte| is_space_enter_or_tab(*byte)))
 }
 
 fn is_separated_at(text: &[u8], words: &[InlineChunk], index1: i64, index2: i64) -> bool {
@@ -314,20 +434,24 @@ fn find_sequence_edge_shift(
     -1
 }
 
-pub(crate) fn optimize_word_chunks(
-    text1: &[u8],
-    text2: &[u8],
-    words1: &[InlineChunk],
-    words2: &[InlineChunk],
-    ids1: &[u32],
-    ids2: &[u32],
-    iterable: &FairDiff,
-) -> FairDiff {
-    let get_shift = |touch_left: bool,
-                     equal_forward: usize,
-                     equal_backward: usize,
-                     _range1: &DiffRange,
-                     range2: &DiffRange| {
+pub(crate) fn optimize_word_chunks(input: WordChunkInput<'_>) -> FairDiff {
+    let WordChunkInput {
+        text1,
+        text2,
+        words1,
+        words2,
+        ids1,
+        ids2,
+        iterable,
+    } = input;
+    let get_shift = |request: ShiftRequest<'_>| {
+        let ShiftRequest {
+            touch_left,
+            equal_forward,
+            equal_backward,
+            range2,
+            ..
+        } = request;
         let touch_words = if touch_left { words1 } else { words2 };
         let touch_text = if touch_left { text1 } else { text2 };
         let touch_start = (if touch_left {
@@ -355,5 +479,12 @@ pub(crate) fn optimize_word_chunks(
         }
         0
     };
-    optimize_chunks(ids1, ids2, iterable, get_shift)
+    optimize_chunks(
+        ChunkData {
+            first: ids1,
+            second: ids2,
+        },
+        iterable,
+        get_shift,
+    )
 }

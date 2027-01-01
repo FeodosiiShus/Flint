@@ -8,6 +8,20 @@ pub(crate) struct TrueEquality<'a> {
     pub(crate) right: &'a [&'a str],
 }
 
+fn equality_segments<'a>(
+    true_equality: TrueEquality<'a>,
+    start: [usize; 3],
+    end: [usize; 3],
+) -> Option<(&'a [&'a str], &'a [&'a str], &'a [&'a str])> {
+    let base = true_equality.base.get(start[1]..end[1])?;
+    let left = true_equality.left.get(start[0]..end[0])?;
+    let right = true_equality.right.get(start[2]..end[2])?;
+    if left.len() != base.len() || right.len() != base.len() {
+        return None;
+    }
+    Some((base, left, right))
+}
+
 struct MergeBuilder<'a> {
     true_equality: Option<TrueEquality<'a>>,
     index: [usize; 3],
@@ -26,35 +40,45 @@ impl MergeBuilder<'_> {
         ));
     }
 
+    fn add_ignored_range(&mut self, start: [usize; 3], first: usize, offset: usize) {
+        self.add_change(
+            [start[0] + first, start[1] + first, start[2] + first],
+            [start[0] + offset, start[1] + offset, start[2] + offset],
+        );
+    }
+
     fn add_ignored_changes(
         &mut self,
         true_equality: TrueEquality,
         start: [usize; 3],
         end: [usize; 3],
     ) {
-        let count = end[1] - start[1];
-        debug_assert!(end[0] - start[0] == count && end[2] - start[2] == count);
+        let Some((base_segment, left_segment, right_segment)) =
+            equality_segments(true_equality, start, end)
+        else {
+            self.add_change(start, end);
+            return;
+        };
+        let count = base_segment.len();
         let mut first_ignored_count: Option<usize> = None;
-        for offset in 0..count {
-            let base_content = true_equality.base[start[1] + offset];
-            let equal = base_content == true_equality.left[start[0] + offset]
-                && base_content == true_equality.right[start[2] + offset];
-            let is_ignored = !equal;
-            if is_ignored && first_ignored_count.is_none() {
-                first_ignored_count = Some(offset);
-            }
-            if !is_ignored && let Some(first) = first_ignored_count.take() {
-                self.add_change(
-                    [start[0] + first, start[1] + first, start[2] + first],
-                    [start[0] + offset, start[1] + offset, start[2] + offset],
-                );
+        for (offset, ((base_content, left_content), right_content)) in base_segment
+            .iter()
+            .zip(left_segment.iter())
+            .zip(right_segment.iter())
+            .enumerate()
+        {
+            let equal = *base_content == *left_content && *base_content == *right_content;
+            match (equal, first_ignored_count) {
+                (false, None) => first_ignored_count = Some(offset),
+                (true, Some(first)) => {
+                    self.add_ignored_range(start, first, offset);
+                    first_ignored_count = None;
+                }
+                (false, Some(_)) | (true, None) => {}
             }
         }
         if let Some(first) = first_ignored_count {
-            self.add_change(
-                [start[0] + first, start[1] + first, start[2] + first],
-                [start[0] + count, start[1] + count, start[2] + count],
-            );
+            self.add_ignored_range(start, first, count);
         }
     }
 
@@ -93,9 +117,10 @@ pub(crate) fn build_merge(
     };
     let mut position1 = 0;
     let mut position2 = 0;
-    while position1 < unchanged1.len() && position2 < unchanged2.len() {
-        let range1 = unchanged1[position1];
-        let range2 = unchanged2[position2];
+    while let (Some(range1), Some(range2)) = (
+        unchanged1.get(position1).copied(),
+        unchanged2.get(position2).copied(),
+    ) {
         if range1.end1 <= range2.start1 {
             position1 += 1;
             continue;

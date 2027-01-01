@@ -1024,3 +1024,52 @@ fn compare_threeside_inner_is_empty_when_ignoring_whitespace_and_all_chunks_matc
     );
     Ok(())
 }
+
+#[test]
+fn word_merge_contents_out_of_bounds_range_is_not_equal() {
+    use crate::merge_type::{WordMergeComparison, compare_word_merge_contents};
+    use crate::range::ThreeSide;
+
+    let left = "привет 😀";
+    let base = "привет 😀";
+    let right = "другой 😀";
+    let texts = [left.as_bytes(), base.as_bytes(), right.as_bytes()];
+    let out_of_bounds = MergeRange::new(0..1000, 0..1000, 0..1000);
+    assert!(!compare_word_merge_contents(WordMergeComparison {
+        range: &out_of_bounds,
+        texts,
+        policy: ComparisonPolicy::Default,
+        side1: ThreeSide::Base,
+        side2: ThreeSide::Left,
+    }));
+    let in_bounds = MergeRange::new(0..left.len(), 0..base.len(), 0..right.len());
+    assert!(compare_word_merge_contents(WordMergeComparison {
+        range: &in_bounds,
+        texts,
+        policy: ComparisonPolicy::Default,
+        side1: ThreeSide::Base,
+        side2: ThreeSide::Left,
+    }));
+}
+
+#[test]
+fn build_merge_with_short_true_equality_treats_segment_as_change() {
+    use crate::diff::FairDiff;
+    use crate::merge_builder::{TrueEquality, build_merge};
+
+    let line = "привет 😀\n";
+    let left = [line];
+    let base = [line];
+    let right = [line];
+    let diff = FairDiff::new(Vec::new(), 5, 5);
+    let ranges = build_merge(
+        &diff,
+        &diff,
+        Some(TrueEquality {
+            left: &left,
+            base: &base,
+            right: &right,
+        }),
+    );
+    assert_eq!(ranges, vec![MergeRange::new(0..5, 0..5, 0..5)]);
+}
