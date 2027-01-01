@@ -20,7 +20,7 @@ def test_search_everywhere_opens_with_a_click_and_closes_with_escape(app, looks_
 
 def test_a_question_of_the_agent_is_answered_with_a_click(app):
     app.press("Meta+i")
-    app.click('window[name="Agents"] button[name="Claude Code"]')
+    app.click('window[name="Agents"] switch[name="Claude Code"]')
     app.type("Ask me a question")
     app.click('button[name="Start"]')
 
