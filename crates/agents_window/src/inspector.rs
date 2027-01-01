@@ -49,6 +49,7 @@ mod file_view;
 mod media;
 mod messages;
 mod moved_files;
+mod outdated_notes;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
@@ -591,6 +592,24 @@ impl Render for Inspector {
             );
         let content = div()
             .key_context("Inspector")
+            .capture_action(|_: &editor::actions::Tab, window, cx| {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            })
+            .capture_action(|_: &editor::actions::Backtab, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            })
+            .on_action(|_: &menu::SelectNext, window, cx| {
+                eprintln!("ROOTSELNEXT before={:?}", window.focused(cx));
+                window.focus_next(cx);
+                eprintln!("ROOTSELNEXT after={:?}", window.focused(cx));
+                cx.stop_propagation();
+            })
+            .on_action(|_: &menu::SelectPrevious, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 this.close_active_tab(window, cx);
