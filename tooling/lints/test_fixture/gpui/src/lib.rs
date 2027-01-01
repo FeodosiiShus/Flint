@@ -291,6 +291,66 @@ impl AppContext for BenchWindowContext2 {
     }
 }
 
+// --- Executors, for the `fixed_wait_in_test` UI test ---
+
+pub struct BackgroundExecutor;
+
+impl BackgroundExecutor {
+    pub fn timer(&self, _duration: std::time::Duration) {}
+}
+
+pub struct ForegroundExecutor;
+
+impl ForegroundExecutor {
+    pub fn scheduler_executor(&self) -> scheduler::BackgroundExecutor {
+        scheduler::BackgroundExecutor
+    }
+
+    pub fn spawn<R>(&self, _future: impl std::future::Future<Output = R> + 'static) -> Task<R> {
+        unimplemented!()
+    }
+}
+
+pub struct LocalExecutor;
+
+impl LocalExecutor {
+    pub fn timer(&self, _duration: std::time::Duration) {}
+}
+
+pub struct TestAppContext;
+
+impl TestAppContext {
+    pub fn executor(&self) -> BackgroundExecutor {
+        BackgroundExecutor
+    }
+
+    pub fn background_executor(&self) -> BackgroundExecutor {
+        BackgroundExecutor
+    }
+
+    pub fn foreground_executor(&self) -> ForegroundExecutor {
+        ForegroundExecutor
+    }
+
+    pub fn run_until_parked(&mut self) {}
+
+    pub fn advance_clock(&mut self, _duration: std::time::Duration) {}
+}
+
+/// The real platform scheduler, in the `gpui` crate like the real one.
+pub struct PlatformScheduler;
+
+impl scheduler::Scheduler for PlatformScheduler {
+    fn timer(&self, _duration: std::time::Duration) {}
+}
+
+/// A real-clock timer whose `.timer(..)` method is not a GPUI executor.
+pub struct RealClock;
+
+impl RealClock {
+    pub fn timer(&self, _duration: std::time::Duration) {}
+}
+
 impl VisualContext for BenchWindowContext2 {
     type Result<T> = Result<T, anyhow::Error>;
 
@@ -357,8 +417,6 @@ pub trait VisualContext: AppContext {
 }
 
 pub struct TestApp;
-
-pub struct TestAppContext;
 
 pub struct VisualTestContext;
 

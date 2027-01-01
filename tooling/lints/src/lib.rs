@@ -30,6 +30,7 @@ use rustc_span::Span;
 mod blocking_io_on_foreground;
 mod disguised_indexing;
 mod entity_update_in_render;
+mod fixed_wait_in_test;
 mod lost_error;
 mod map_lookup_then_insert;
 mod notify_in_render;
@@ -46,6 +47,7 @@ mod update_inside_own_update;
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
 use disguised_indexing::DISGUISED_INDEXING;
 use entity_update_in_render::ENTITY_UPDATE_IN_RENDER;
+use fixed_wait_in_test::FIXED_WAIT_IN_TEST;
 use lost_error::LOST_ERROR;
 use map_lookup_then_insert::MAP_LOOKUP_THEN_INSERT;
 use notify_in_render::NOTIFY_IN_RENDER;
@@ -80,6 +82,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         BLOCKING_IO_ON_FOREGROUND,
         DISGUISED_INDEXING,
         ENTITY_UPDATE_IN_RENDER,
+        FIXED_WAIT_IN_TEST,
         LOST_ERROR,
         MAP_LOOKUP_THEN_INSERT,
         NOTIFY_IN_RENDER,
@@ -97,6 +100,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(blocking_io_on_foreground::BlockingIoOnForeground));
     lint_store.register_late_pass(|_| Box::new(disguised_indexing::DisguisedIndexing));
     lint_store.register_late_pass(|_| Box::new(entity_update_in_render::EntityUpdateInRender));
+    lint_store.register_late_pass(|_| Box::new(fixed_wait_in_test::FixedWaitInTest::new()));
     lint_store.register_late_pass(|_| Box::new(lost_error::LostError::new()));
     lint_store.register_late_pass(|_| Box::new(map_lookup_then_insert::MapLookupThenInsert));
     lint_store.register_late_pass(|_| Box::new(notify_in_render::NotifyInRender));
@@ -674,18 +678,20 @@ mod tests {
             .collect();
 
         let status = Command::new("cargo")
-            .args(["build", "--package", "gpui"])
+            .args(["build", "--package", "gpui", "--package", "scheduler"])
             .current_dir(&fixture_dir)
             .status()
             .expect("failed to run cargo build for gpui fixture");
         assert!(status.success(), "gpui fixture build failed");
 
         let rlib: PathBuf = fixture_dir.join("target/debug/libgpui.rlib");
+        let scheduler_rlib: PathBuf = fixture_dir.join("target/debug/libscheduler.rlib");
         let deps: PathBuf = fixture_dir.join("target/debug/deps");
 
         vec![
             "--edition=2021".to_string(),
             format!("--extern=gpui={}", rlib.display()),
+            format!("--extern=scheduler={}", scheduler_rlib.display()),
             format!("-Ldependency={}", deps.display()),
         ]
     }

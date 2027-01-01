@@ -1,0 +1,100 @@
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:32:5
+   |
+LL |     std::thread::sleep(Duration::from_millis(10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn fixed-wait-in-test`
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:37:5
+   |
+LL |     std::thread::sleep(FIXED);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:43:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:51:5
+   |
+LL |     std::thread::sleep(Duration::from_millis(10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:57:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with a real-clock timer: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:64:5
+   |
+LL |     clock.timer(Duration::from_millis(10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with a real-clock timer: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:70:5
+   |
+LL |     clock.timer(FIXED);
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with a real-clock timer: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:76:5
+   |
+LL |     scheduler.timer(Duration::from_secs(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:89:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:99:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:115:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with a real-clock timer: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:124:5
+   |
+LL |     scheduler.timer(Duration::from_secs(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:137:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:148:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:152:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this test waits for a fixed time with `std::thread::sleep`: wait for the end itself, such as with `run_until_parked`, `advance_clock` or a condition
+  --> $DIR/fixed_wait_in_test.rs:211:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 16 warnings emitted
+

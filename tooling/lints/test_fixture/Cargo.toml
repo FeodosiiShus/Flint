@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["gpui", "gpui_shared_string", "serde_json", "anyhow", "consumer", "render_consumer"]
+members = ["gpui", "gpui_shared_string", "scheduler", "serde_json", "anyhow", "consumer", "render_consumer"]
 
 [workspace.metadata.dylint]
 libraries = [{ path = ".." }]

@@ -10,3 +10,4 @@ path = "src/lib.rs"
 [dependencies]
 serde_json = { path = "../serde_json" }
 anyhow = { path = "../anyhow" }
+scheduler = { path = "../scheduler" }
