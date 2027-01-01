@@ -112,5 +112,8 @@ theme_settings.workspace = true
 name = "highlight_map"
 harness = false
 
+[package.metadata.flint]
+layer = 2
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

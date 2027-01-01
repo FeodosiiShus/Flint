@@ -72,5 +72,8 @@ zlog.workspace = true
 name = "extension_compilation_benchmark"
 harness = false
 
+[package.metadata.flint]
+layer = 3
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

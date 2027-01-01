@@ -6,6 +6,9 @@ version = "0.1.0"
 publish.workspace = true
 license = "GPL-3.0-or-later"
 
+[package.metadata.flint]
+layer = 2
+
 [lints]
 workspace = true
 

@@ -27,6 +27,8 @@ rand.workspace = true
 proptest.workspace = true
 zlog.workspace = true
 
+[package.metadata.flint]
+layer = 1
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

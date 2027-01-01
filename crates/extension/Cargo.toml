@@ -48,5 +48,8 @@ indoc.workspace = true
 pretty_assertions.workspace = true
 tempfile.workspace = true
 
+[package.metadata.flint]
+layer = 2
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

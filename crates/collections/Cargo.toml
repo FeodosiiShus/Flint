@@ -6,6 +6,9 @@ publish = false
 license = "Apache-2.0"
 description = "Standard collection types used by Zed and GPUI"
 
+[package.metadata.flint]
+layer = 1
+
 [lints]
 workspace = true
 
