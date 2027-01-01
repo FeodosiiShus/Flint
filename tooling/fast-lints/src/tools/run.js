@@ -6,6 +6,7 @@ const INSTALL_HINTS = new Map([
   ["rustfmt", "rustup component add rustfmt"],
   ["ast-grep", "brew install ast-grep"],
   ["loq", "cargo install --locked loq --version 0.2.0"],
+  ["lizard", "pipx install lizard==1.26.2"],
 ]);
 
 function environment() {

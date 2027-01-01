@@ -337,7 +337,12 @@ test("linters that are not installed are named once and don't fail", () => {
       expect({ status, stdout, named: named.sort() }).toEqual({
         status: 0,
         stdout: "",
-        named: ["ast-grep is not installed", "loq is not installed", "rustfmt is not installed"],
+        named: [
+          "ast-grep is not installed",
+          "lizard is not installed",
+          "loq is not installed",
+          "rustfmt is not installed",
+        ],
       });
     });
   } finally {

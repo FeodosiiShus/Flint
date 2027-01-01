@@ -389,6 +389,7 @@ class UnreadFileTest(PlanTest):
         for path in (
             "sgconfig.yml",
             "tooling/fast-lints/src/pipeline.js",
+            "tooling/fast-lints/src/tools/lizard.js",
             ".claude/settings.json",
             ".codex/hooks.json",
             ".omp/extensions/lint-changed.js",

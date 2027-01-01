@@ -2,6 +2,7 @@ import { findSourceViolations } from "./checks/index.js";
 import { findNewToolFiles, withoutMovedExemptions } from "./checks/new-exemptions.js";
 import { changedFiles, comparisonBase, createLineFilter, removedLines, repositoryRoot } from "./git.js";
 import { scanAstGrep } from "./tools/ast-grep.js";
+import { checkComplexity } from "./tools/lizard.js";
 import { checkLengths } from "./tools/loq.js";
 import { MissingLinter, run } from "./tools/run.js";
 import { checkFormatting } from "./tools/rustfmt.js";
@@ -69,8 +70,10 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
   }
   const isCi = against !== undefined;
   const sources = files.filter((file) => !SAMPLES_OF_LINTS.test(file));
+  const isChanged = createLineFilter(root, base);
   const outcomes = await Promise.allSettled([
     ...(isCi ? [] : [checkFormatting(root, sources), checkLengths(root, files)]),
+    checkComplexity(root, sources, isChanged),
     scanAstGrep(root, sources),
     sourceProblems(root, base, sources, isCi),
     toolFileProblems(root, base),
