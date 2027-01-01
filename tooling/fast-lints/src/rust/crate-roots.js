@@ -1,73 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-function readManifest(manifest) {
-  let text = null;
-  try {
-    text = readFileSync(manifest, "utf8");
-  } catch {
-    return null;
-  }
-  if (typeof Bun !== "undefined") {
-    try {
-      const parsed = Bun.TOML.parse(text);
-      return parsed !== null && typeof parsed === "object" ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-  return parseManifestPaths(text);
-}
-
-/**
- * The `path = "…"` of the `[lib]` and `[[bin]]` tables, for a Node run without
- * Bun. `manifestRoots` decides crate roots from these alone, so a line scan is
- * enough: one section header at a time, strings in double quotes.
- */
-function parseManifestPaths(text) {
-  const result = { lib: undefined, bin: [], test: [], bench: [], example: [] };
-  let section = null;
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    const header = /^\[\[?\s*([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\s*\]\]?/.exec(trimmed);
-    if (header) {
-      section = header[1];
-      if (section === "bin") {
-        result.bin.push({});
-      }
-      continue;
-    }
-    const pathMatch = /^path\s*=\s*"([^"]+)"/.exec(trimmed);
-    if (!pathMatch) {
-      continue;
-    }
-    const value = pathMatch[1];
-    if (section === "lib") {
-      result.lib = { path: value };
-    } else if (section === "bin" && result.bin.length > 0) {
-      result.bin[result.bin.length - 1].path = value;
-    } else if (section === "test") {
-      result.test.push({ path: value });
-    } else if (section === "bench") {
-      result.bench.push({ path: value });
-    } else if (section === "example") {
-      result.example.push({ path: value });
-    }
-  }
-  return result;
-}
-
-/** The `[lib] path` of `manifest` resolved against its directory, or null. */
-export function libRoot(manifest) {
-  const parsed = readManifest(manifest);
-  if (parsed !== null && parsed.lib && typeof parsed.lib.path === "string") {
-    return path.resolve(path.dirname(manifest), parsed.lib.path);
-  }
-  return null;
-}
-
 export function manifestRoots(manifest) {
-  const parsed = readManifest(manifest);
+  let parsed = null;
+  try {
+    parsed = Bun.TOML.parse(readFileSync(manifest, "utf8"));
+  } catch {
+    parsed = null;
+  }
   if (parsed === null || typeof parsed !== "object") {
     return [];
   }
@@ -170,5 +110,5 @@ export function createCrateRoots(rootAbs) {
     return files;
   }
 
-  return { nearestManifest, crateRootsForDirectory, isCrateRootFile, crateRootFilesInDirectory, libRoot };
+  return { nearestManifest, crateRootsForDirectory, isCrateRootFile, crateRootFilesInDirectory };
 }

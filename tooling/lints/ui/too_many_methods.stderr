@@ -3,6 +3,49 @@ warning: type `TwentyOneMethods` has 21 methods, limit 20: move state and its me
    |
 LL | struct TwentyOneMethods;
    |        ^^^^^^^^^^^^^^^^
+...
+LL |     fn m01(&self) {}
+   |        --- method
+LL |     fn m02(&self) {}
+   |        --- method
+LL |     fn m03(&self) {}
+   |        --- method
+LL |     fn m04(&self) {}
+   |        --- method
+LL |     fn m05(&self) {}
+   |        --- method
+LL |     fn m06(&self) {}
+   |        --- method
+LL |     fn m07(&self) {}
+   |        --- method
+LL |     fn m08(&self) {}
+   |        --- method
+LL |     fn m09(&self) {}
+   |        --- method
+LL |     fn m10(&self) {}
+   |        --- method
+LL |     fn m11(&self) {}
+   |        --- method
+LL |     fn m12(&self) {}
+   |        --- method
+LL |     fn m13(&self) {}
+   |        --- method
+LL |     fn m14(&self) {}
+   |        --- method
+LL |     fn m15(&self) {}
+   |        --- method
+LL |     fn m16(&self) {}
+   |        --- method
+LL |     fn m17(&self) {}
+   |        --- method
+LL |     fn m18(&self) {}
+   |        --- method
+LL |     fn m19(&self) {}
+   |        --- method
+LL |     fn m20(&self) {}
+   |        --- method
+LL |     fn m21(&self) {}
+   |        --- method
    |
    = note: requested on the command line with `--force-warn too-many-methods`
 
@@ -11,18 +54,127 @@ warning: type `SplitMethods` has 21 methods, limit 20: move state and its method
    |
 LL | struct SplitMethods;
    |        ^^^^^^^^^^^^
+...
+LL |     fn s01(&self) {}
+   |        --- method
+LL |     fn s02(&self) {}
+   |        --- method
+LL |     fn s03(&self) {}
+   |        --- method
+LL |     fn s04(&self) {}
+   |        --- method
+LL |     fn s05(&self) {}
+   |        --- method
+LL |     fn s06(&self) {}
+   |        --- method
+LL |     fn s07(&self) {}
+   |        --- method
+LL |     fn s08(&self) {}
+   |        --- method
+LL |     fn s09(&self) {}
+   |        --- method
+LL |     fn s10(&self) {}
+   |        --- method
+LL |     fn s11(&self) {}
+   |        --- method
+...
+LL |     fn t01(&self) {}
+   |        --- method
+LL |     fn t02(&self) {}
+   |        --- method
+LL |     fn t03(&self) {}
+   |        --- method
+LL |     fn t04(&self) {}
+   |        --- method
+LL |     fn t05(&self) {}
+   |        --- method
+LL |     fn t06(&self) {}
+   |        --- method
+LL |     fn t07(&self) {}
+   |        --- method
+LL |     fn t08(&self) {}
+   |        --- method
+LL |     fn t09(&self) {}
+   |        --- method
+LL |     fn t10(&self) {}
+   |        --- method
 
 warning: type `ManyEnumMethods` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns
   --> $DIR/too_many_methods.rs:69:6
    |
 LL | enum ManyEnumMethods {
    |      ^^^^^^^^^^^^^^^
+...
+LL |     fn e01(&self) {}
+   |        --- method
+LL |     fn e02(&self) {}
+   |        --- method
+LL |     fn e03(&self) {}
+   |        --- method
+LL |     fn e04(&self) {}
+   |        --- method
+LL |     fn e05(&self) {}
+   |        --- method
+LL |     fn e06(&self) {}
+   |        --- method
+LL |     fn e07(&self) {}
+   |        --- method
+LL |     fn e08(&self) {}
+   |        --- method
+LL |     fn e09(&self) {}
+   |        --- method
+LL |     fn e10(&self) {}
+   |        --- method
+LL |     fn e11(&self) {}
+   |        --- method
+LL |     fn e12(&self) {}
+   |        --- method
+LL |     fn e13(&self) {}
+   |        --- method
+LL |     fn e14(&self) {}
+   |        --- method
+LL |     fn e15(&self) {}
+   |        --- method
+LL |     fn e16(&self) {}
+   |        --- method
+LL |     fn e17(&self) {}
+   |        --- method
+LL |     fn e18(&self) {}
+   |        --- method
+LL |     fn e19(&self) {}
+   |        --- method
+LL |     fn e20(&self) {}
+   |        --- method
+LL |     fn e21(&self) {}
+   |        --- method
 
 warning: trait `ManyTraitMethods` has 11 methods, limit 10: move state and its methods into a type of its own that `self` owns
   --> $DIR/too_many_methods.rs:98:7
    |
 LL | trait ManyTraitMethods {
    |       ^^^^^^^^^^^^^^^^
+LL |     fn a01(&self);
+   |        --- method
+LL |     fn a02(&self) {}
+   |        --- method
+LL |     fn a03(&self) {}
+   |        --- method
+LL |     fn a04(&self) {}
+   |        --- method
+LL |     fn a05(&self) {}
+   |        --- method
+LL |     fn a06(&self) {}
+   |        --- method
+LL |     fn a07(&self) {}
+   |        --- method
+LL |     fn a08(&self) {}
+   |        --- method
+LL |     fn a09(&self) {}
+   |        --- method
+LL |     fn a10(&self) {}
+   |        --- method
+LL |     fn a11(&self) {}
+   |        --- method
 
 warning: 4 warnings emitted
 

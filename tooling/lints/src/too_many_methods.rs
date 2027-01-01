@@ -1,4 +1,4 @@
-use clippy_utils::diagnostics::span_lint;
+use clippy_utils::diagnostics::span_lint_and_then;
 use rustc_hir::{Item, ItemKind};
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_span::Span;
@@ -8,7 +8,9 @@ rustc_session::declare_lint! {
     ///
     /// Flags a type with more than 20 methods, counting every inherent
     /// `impl` block in the crate together, and a trait with more than 10
-    /// methods. The finding stands at the type or trait declaration.
+    /// methods. The finding stands at the type or trait declaration, and
+    /// each counted method is labelled at its name — except methods from a
+    /// macro, which are counted but not labelled.
     ///
     /// ### Why is this bad?
     ///
@@ -41,21 +43,15 @@ impl<'tcx> LateLintPass<'tcx> for TooManyMethods {
                     return;
                 }
                 let def_id = item.owner_id.def_id.to_def_id();
-                let mut count = 0;
+                let mut methods = Vec::new();
                 for impl_id in cx.tcx.inherent_impls(def_id) {
-                    count += cx
-                        .tcx
-                        .associated_items(*impl_id)
-                        .in_definition_order()
-                        .filter(|assoc| assoc.is_fn())
-                        .filter(|assoc| !assoc.ident(cx.tcx).span.from_expansion())
-                        .count();
+                    collect_methods(cx, *impl_id, &mut methods);
                 }
                 report(
                     cx,
                     &format!("type `{}`", ident.name.as_str()),
                     ident.span,
-                    count,
+                    &methods,
                     MAX_TYPE_METHODS,
                 );
             }
@@ -64,18 +60,13 @@ impl<'tcx> LateLintPass<'tcx> for TooManyMethods {
                     return;
                 }
                 let def_id = item.owner_id.def_id.to_def_id();
-                let count = cx
-                    .tcx
-                    .associated_items(def_id)
-                    .in_definition_order()
-                    .filter(|assoc| assoc.is_fn())
-                    .filter(|assoc| !assoc.ident(cx.tcx).span.from_expansion())
-                    .count();
+                let mut methods = Vec::new();
+                collect_methods(cx, def_id, &mut methods);
                 report(
                     cx,
                     &format!("trait `{}`", ident.name.as_str()),
                     ident.span,
-                    count,
+                    &methods,
                     MAX_TRAIT_METHODS,
                 );
             }
@@ -84,18 +75,44 @@ impl<'tcx> LateLintPass<'tcx> for TooManyMethods {
     }
 }
 
-fn report(cx: &LateContext<'_>, what: &str, span: Span, count: usize, limit: usize) {
-    if count > limit {
-        span_lint(
-            cx,
-            TOO_MANY_METHODS,
-            span,
-            format!(
-                "{what} has {count} methods, limit {limit}: \
-                 move state and its methods into a type of its own that `self` owns"
-            ),
-        );
+/// One counted method: its name at its definition, and where that name
+/// comes from a macro it still counts but carries no span to label.
+struct MethodLabel {
+    span: Option<Span>,
+}
+
+fn collect_methods(
+    cx: &LateContext<'_>,
+    container: rustc_hir::def_id::DefId,
+    methods: &mut Vec<MethodLabel>,
+) {
+    for assoc in cx.tcx.associated_items(container).in_definition_order() {
+        if !assoc.is_fn() {
+            continue;
+        }
+        let span = assoc.ident(cx.tcx).span;
+        if span.from_expansion() {
+            methods.push(MethodLabel { span: None });
+        } else {
+            methods.push(MethodLabel { span: Some(span) });
+        }
     }
+}
+
+fn report(cx: &LateContext<'_>, what: &str, span: Span, methods: &[MethodLabel], limit: usize) {
+    let count = methods.len();
+    if count <= limit {
+        return;
+    }
+    let message = format!(
+        "{what} has {count} methods, limit {limit}: \
+         move state and its methods into a type of its own that `self` owns"
+    );
+    span_lint_and_then(cx, TOO_MANY_METHODS, span, message, |diagnostic| {
+        for span in methods.iter().filter_map(|method| method.span) {
+            diagnostic.span_label(span, "method");
+        }
+    });
 }
 
 fn is_from_macro(cx: &LateContext<'_>, item_span: Span, ident_span: Span) -> bool {

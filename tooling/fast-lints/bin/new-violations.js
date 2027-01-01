@@ -5,14 +5,14 @@ import {
   changedFiles,
   changedRangesFor,
   comparisonBase,
+  contentAtBase,
   createLineFilter,
   renamedFiles,
   repositoryRoot,
 } from "../src/git.js";
 import { CODE_RULES, ruleForCode } from "../src/code-rules.js";
-import { findItems, implMatchesDeclaration, parseTypeModules, smallestItemContaining } from "../src/rust/items.js";
+import { findItems, smallestItemContaining } from "../src/rust/items.js";
 import { createModuleTestResolver } from "../src/rust/test-modules.js";
-import { createTypeResolver } from "../src/rust/type-resolution.js";
 import { lineInRanges, testLineRanges } from "../src/rust/test-code.js";
 
 // Reads the JSON messages of cargo and fails if a rule has a finding on a line, or in an item,
@@ -36,6 +36,126 @@ function places(root, message) {
     }
   }
   return found;
+}
+
+/** The secondary spans that label the parts that make a finding new, expanded like `places`. */
+function labeledPlaces(root, message) {
+  const found = [];
+  for (const label of (message.spans ?? []).filter((span) => !span.is_primary)) {
+    for (let span = label; span; span = span.expansion?.span) {
+      const file = path.relative(root, path.resolve(root, span.file_name));
+      if (file.startsWith("..")) {
+        continue;
+      }
+      found.push({
+        file,
+        line: span.line_start,
+        endLine: span.line_end,
+        columnStart: span.column_start,
+        columnEnd: span.column_end,
+      });
+    }
+  }
+  return found;
+}
+
+// A `fn` line counts only when it is shaped like a method: indented
+// (a free function at column 0 that merely moved in a hunk is not one), and
+// either carrying a `self` receiver or continuing onto the next lines, which
+// a one-line `fn f() {}` never does.
+function fnNameOnLine(line) {
+  const match = /^[ \t]+(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+|default\s+|extern\s+"[^"]*"\s+|extern\s+)*(?:const\s+)?fn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*(<[^>(]*>)?\s*\(/.exec(line);
+  if (match && (/\bself\b/.test(line) || !/\)\s*\{?\s*$/.test(line) || /\)\s*(?:->|where|;)/.test(line))) {
+    return match[1];
+  }
+  return null;
+}
+
+function fnEntriesOnLines(lines, firstLine) {
+  const entries = [];
+  lines.forEach((line, index) => {
+    const name = fnNameOnLine(line);
+    if (name !== null) {
+      entries.push({ name, line: firstLine + index });
+    }
+  });
+  return entries;
+}
+
+function labelName(source, label) {
+  const line = source.split("\n")[label.line - 1] ?? "";
+  const sliced = [...line].slice(label.columnStart - 1, label.columnEnd - 1).join("").replace(/^r#/, "");
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(sliced)) {
+    return sliced;
+  }
+  return fnNameOnLine(line) ?? (sliced.length > 0 ? sliced : null);
+}
+
+/** Whether an item found by `findItems` is an `impl` or a `trait` (attributes above it skipped). */
+function isImplOrTraitItem(lines, item) {
+  let lineNumber = item.startLine;
+  while (lineNumber <= item.endLine && (lines[lineNumber - 1] ?? "").trimStart().startsWith("#[")) {
+    lineNumber += 1;
+  }
+  return /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+|default\s+)*(?:impl|trait)\b/.test(lines[lineNumber - 1] ?? "");
+}
+
+/** The item above the smallest one containing `line` — the `impl` or `trait` a method belongs to. */
+function outerItemOf(items, line) {
+  const containing = items
+    .filter((item) => item.startLine <= line && line <= item.endLine)
+    .sort((a, b) => a.endLine - a.startLine - (b.endLine - b.startLine));
+  return containing[1] ?? containing[0] ?? null;
+}
+
+function itemKey(file, item) {
+  return `${file}:${item.startLine}:${item.endLine}`;
+}
+
+function mapOldToNew(ranges, oldLine) {
+  let delta = 0;
+  for (const range of ranges) {
+    if (oldLine < range.oldStart) {
+      return oldLine + delta;
+    }
+    if (oldLine <= range.oldEnd && range.removed > 0) {
+      return range.start;
+    }
+    delta += range.added - range.removed;
+  }
+  return oldLine + delta;
+}
+
+function mapNewToOld(ranges, newLine) {
+  let delta = 0;
+  for (const range of ranges) {
+    if (range.added > 0 && newLine >= range.start && newLine <= range.end) {
+      return null;
+    }
+    const followingNewLine = range.added > 0 ? range.end + 1 : range.start + 1;
+    if (newLine < followingNewLine) {
+      return newLine - delta;
+    }
+    delta += range.added - range.removed;
+  }
+  return newLine - delta;
+}
+
+/** Whether a base `impl`/`trait` range and a current one are the same block, by their mapped lines. */
+function itemsCorrespond(ranges, baseItem, newItem) {
+  if (ranges === null) {
+    return false;
+  }
+  if (baseItem.startLine === newItem.startLine && baseItem.endLine === newItem.endLine) {
+    return true;
+  }
+  const within = (line, item) => line !== null && item.startLine <= line && line <= item.endLine;
+  return (
+    within(mapOldToNew(ranges, baseItem.startLine), newItem) ||
+    within(mapOldToNew(ranges, baseItem.endLine), newItem) ||
+    within(mapNewToOld(ranges, newItem.startLine), baseItem) ||
+    within(mapNewToOld(ranges, newItem.endLine), baseItem)
+  );
 }
 
 function renderedFirstLine(rendered) {
@@ -112,10 +232,8 @@ async function main() {
   const isChangedLine = createLineFilter(root, base);
   const renamed = await renamedFiles(root, base);
   const testResolver = createModuleTestResolver(root);
-  const typeResolver = createTypeResolver(root);
   const sourceCache = new Map();
   const rangesCache = new Map();
-  const parsedCache = new Map();
 
   async function sourceOf(file) {
     if (!sourceCache.has(file)) {
@@ -154,137 +272,106 @@ async function main() {
     return lineInRanges(testLineRanges(source), place.line);
   }
 
-  async function rangesOfChanged(place) {
-    return (await rangesOf(place.file)) ?? [];
+  const baseCache = new Map();
+
+  async function baseSourceOf(file) {
+    if (!baseCache.has(file)) {
+      const formerName = renamed.get(file) ?? file;
+      baseCache.set(file, contentAtBase(root, base, formerName));
+    }
+    return baseCache.get(file);
   }
 
-  // The parsed types, impls and imports of a changed file, with the file's own
-  // module placed in its crate, so an `impl` path can be resolved against the
-  // module its type was declared in. Null when the file cannot be placed.
-  async function parsedChangedFile(file) {
-    if (!parsedCache.has(file)) {
+  // For a rule with scope "labels" the finding stands at its primary span,
+  // but it is new only when a labelled method of *this* type or trait was
+  // added. The compiler already decided which methods belong to the finding,
+  // so no `impl`/type name is matched: the count is compared per enclosing
+  // `impl`/`trait` block, the block the compiler's labels fall in. A labelled
+  // method on an added line is new unless the same block in the base had a
+  // method of the same name that was removed or displaced (an edit or a
+  // rename of the block's own method, or a move within it), or unless the
+  // base counted no method for that block at all in a way that cannot be
+  // reconciled — in every other case a removal from any other block, type,
+  // trait or file in the same file does not suppress it. A change to the
+  // item at the primary span alone — a new field, say — is not new by itself;
+  // a new type is covered because its blocks have no base counterpart.
+  async function isNewLabeledFinding(message) {
+    const labels = labeledPlaces(root, message);
+    const byFile = new Map();
+    for (const label of labels) {
+      if (!files.has(label.file)) {
+        continue;
+      }
+      if (!byFile.has(label.file)) {
+        byFile.set(label.file, []);
+      }
+      byFile.get(label.file).push(label);
+    }
+    for (const [file, fileLabels] of byFile) {
       const source = await sourceOf(file);
-      const parsed = source === null ? null : parseTypeModules(source);
-      const full = parsed === null ? null : resolveParsedFile(file, parsed);
-      parsedCache.set(file, full);
-    }
-    return parsedCache.get(file);
-  }
-
-  function resolveParsedFile(file, parsed) {
-    const fileModule = typeResolver.moduleOfFile(file);
-    // A file the module graph cannot place keeps its inline modules only; the
-    // caller then falls back to the unique-name check for its impls. The
-    // impl's own module stays file-local: `super::` in its path climbs from
-    // the file, and only a plain leading segment is tried from the crate
-    // root, so prepending the file's module here would climb too far.
-    const base = fileModule ?? [];
-    const placed = (entry) => [...base, ...entry.module];
-    return {
-      placed: fileModule !== null,
-      fileModule: base,
-      declarations: parsed.declarations.map((entry) => ({
-        name: entry.name,
-        line: entry.line,
-        module: placed(entry),
-      })),
-      impls: parsed.impls,
-      uses: parsed.uses,
-    };
-  }
-
-  function sameModuleChain(a, b) {
-    return a.length === b.length && a.every((segment, index) => segment === b[index]);
-  }
-
-  // Whether this `impl` is for the type `name` declared in `declarationModule`:
-  // its path resolves to that module. Where either file cannot be placed in
-  // the module graph at all, a same-file bare impl counts only when it stands
-  // in the declaration's own inline-module chain, and any other impl counts
-  // only when the crate declares that name once, so two types of the same
-  // name anywhere in the crate refute those fallbacks.
-  function implMatches(impl_, uses, name, declarationModule, declarationLine, declarationFile, implFile, fileModule, placed) {
-    if (declarationModule !== null && placed) {
-      const placedImpl = { ...impl_, module: [...fileModule, ...impl_.module] };
-      const placedUses = uses.map((entry) => ({ ...entry, module: [...fileModule, ...entry.module] }));
-      return implMatchesDeclaration(placedImpl, declarationModule, placedUses);
-    }
-    if (impl_.path.length === 1 && implFile === declarationFile) {
-      const inline = typeResolver.inlineModuleOfDeclaration(declarationFile, name, declarationLine);
-      if (inline !== null && sameModuleChain(inline, impl_.module)) {
+      if (source === null) {
         return true;
       }
-    }
-    return typeResolver.declaredOnceInCrate(declarationFile, name);
-  }
-
-  // A changed file counts for this type only when it belongs to the same
-  // crate: files under `crates/<name>/` share a crate, anything else (a
-  // test file at the repo root, a fixture crate) is its own. Bare names
-  // collide across crates, so a method added to `Other::Many` must not make
-  // `crates/a`'s `Many` look new.
-  function crateOf(file) {
-    const parts = file.split(path.sep);
-    return parts[0] === "crates" && parts.length > 1 ? `crates/${parts[1]}` : file;
-  }
-
-  // For `too_many_methods` the finding stands at the type, but the methods
-  // that make it new stand in its inherent `impl` blocks, possibly in
-  // other files. A changed line inside any of those blocks, in any changed
-  // file, makes the finding new.
-  async function isNewMethodsPlace(place) {
-    const source = await sourceOf(place.file);
-    if (source === null) {
-      return true;
-    }
-    const declaration = parseTypeModules(source).declarations.find((entry) => entry.line === place.line);
-    const name = declaration?.name;
-    if (name === undefined) {
-      return isNewItemPlace(place);
-    }
-    // A new type with over-limit methods in its own impls is new too, even
-    // when only the declaration file changed in a way the impl scan misses.
-    if (await isNewItemPlace(place)) {
-      return true;
-    }
-    const declarationCrate = crateOf(place.file);
-    const declarationModule = typeResolver.declarationModuleOf(place.file, name, place.line);
-    for (const file of files) {
-      if (crateOf(file) !== declarationCrate) {
-        continue;
-      }
-      const parsed = await parsedChangedFile(file);
-      if (parsed === null) {
-        continue;
-      }
-      const fileImpls = parsed.impls.filter(
-        (impl_) =>
-          impl_.name === name &&
-          implMatches(
-            impl_,
-            parsed.uses,
-            name,
-            declarationModule,
-            place.line,
-            place.file,
-            file,
-            parsed.fileModule,
-            parsed.placed,
-          ),
-      );
-      if (fileImpls.length === 0) {
-        continue;
-      }
-      const ranges = await rangesOfChanged({ file });
-      const changed = fileImpls.some((impl_) =>
-        ranges.some(
-          (range) =>
-            (range.added > 0 && range.start <= impl_.endLine && range.end >= impl_.startLine) ||
-            (range.removed > 0 && range.oldStart <= impl_.endLine && range.oldEnd >= impl_.startLine),
-        ),
-      );
-      if (changed) {
+      const sourceLines = source.split("\n");
+      const items = findItems(source);
+      const ranges = await rangesOf(file);
+      const baseSource = await baseSourceOf(file);
+      if (baseSource === null) {
         return true;
+      }
+      const baseLines = baseSource.split("\n");
+      const baseItems = findItems(baseSource);
+      const blocks = new Map();
+      for (const label of fileLabels) {
+        if (!(await isChangedLine(label))) {
+          continue;
+        }
+        const item = outerItemOf(items, label.line);
+        const key = item === null ? `${file}:top` : itemKey(file, item);
+        if (!blocks.has(key)) {
+          blocks.set(key, { item, added: [] });
+        }
+        blocks.get(key).added.push(labelName(source, label));
+      }
+      for (const { item: newItem, added } of blocks.values()) {
+        if (newItem === null || !isImplOrTraitItem(sourceLines, newItem)) {
+          return true;
+        }
+        const baseItem = baseItems.find(
+          (candidate) =>
+            isImplOrTraitItem(baseLines, candidate) && itemsCorrespond(ranges, candidate, newItem),
+        );
+        if (baseItem === undefined) {
+          return true;
+        }
+        const baseFn = fnEntriesOnLines(baseLines.slice(baseItem.startLine - 1, baseItem.endLine), baseItem.startLine);
+        const baseNames = new Map();
+        for (const entry of baseFn) {
+          if (!baseNames.has(entry.name)) {
+            baseNames.set(entry.name, []);
+          }
+          baseNames.get(entry.name).push(entry.line);
+        }
+        let consumedRemoved = 0;
+        for (const name of added) {
+          const lines = name === null ? undefined : baseNames.get(name);
+          if (lines !== undefined && lines.length > 0) {
+            lines.shift();
+            continue;
+          }
+          const removed = ((ranges ?? []).filter((range) => range.removed > 0)).reduce((total, range) => {
+            const start = Math.max(range.oldStart, baseItem.startLine);
+            const end = Math.min(range.oldEnd, baseItem.endLine);
+            return start <= end ? total + fnEntriesOnLines(baseLines.slice(start - 1, end), start).length : total;
+          }, 0);
+          // Consume against the block's total displaced count, not per-name:
+          // a rename inside this block displaces one `fn` however it is spelled.
+          if (removed > consumedRemoved) {
+            consumedRemoved += 1;
+            continue;
+          }
+          return true;
+        }
       }
     }
     return false;
@@ -329,23 +416,36 @@ async function main() {
   const counts = new Map();
   let total = 0;
   for (const { message, rule } of violations.values()) {
-    const candidates = places(root, message).filter(
-      ({ file }) => files.has(file) || rule.name === "too_many_methods",
-    );
+    const primary = places(root, message);
+    const candidates = primary.filter(({ file }) => files.has(file));
     let triggeringPlace = null;
     for (const place of candidates) {
       if (!rule.tests && (await isTestCode(place))) {
         continue;
       }
       const changed =
-        rule.name === "too_many_methods"
-          ? await isNewMethodsPlace(place)
+        rule.scope === "labels"
+          ? await isNewLabeledFinding(message)
           : rule.scope === "item"
             ? await isNewItemPlace(place)
             : await isChangedLine(place);
       if (changed) {
         triggeringPlace = place;
         break;
+      }
+    }
+    if (triggeringPlace === null && rule.scope === "labels") {
+      for (const place of primary) {
+        if (files.has(place.file)) {
+          continue;
+        }
+        if (!rule.tests && (await isTestCode(place))) {
+          continue;
+        }
+        if (await isNewLabeledFinding(message)) {
+          triggeringPlace = place;
+          break;
+        }
       }
     }
     if (triggeringPlace === null) {

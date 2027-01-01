@@ -81,7 +81,7 @@ export const CODE_RULES = [
     name: "too_many_methods",
     tool: "dylint",
     tests: true,
-    scope: "item",
+    scope: "labels",
     fix: "Move state and its methods into a type of its own that `self` owns.",
   },
   {

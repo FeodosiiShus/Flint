@@ -277,267 +277,188 @@ test("a new type over the limit in test code is an error", () => {
     expect(newViolations([parameters]).status).toBe(1);
     expect(newViolations([parameters]).stderr).toContain("too_many_parameters: function `f` has 4 parameters");
 
-    const methods = finding("crates/a/src/a.rs", 3, {
-      code: "too_many_methods",
-      message: "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-    });
+    const methods = methodsFinding("crates/a/src/a.rs", 3, [
+      label("crates/a/src/a.rs", 3, 12, 16),
+    ]);
     expect(newViolations([methods]).status).toBe(1);
     expect(newViolations([methods]).stderr).toContain("too_many_methods: type `Many` has 21 methods");
   });
 });
 
-test("a type that gains its 21st method in another file is an error", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const baseDecl = "pub struct Many;\n";
-  const implFile = (count) => `impl Many {\n${methods(count)}}\n`;
-  inRepo(
-    { "crates/a/src/decl.rs": baseDecl, "crates/a/src/impls.rs": implFile(20) },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/decl.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      // Untouched, the finding is old news.
-      expect(newViolations([finding_]).status).toBe(0);
-      // Adding the 21st method in the other file makes it new.
-      repo.write("crates/a/src/impls.rs", implFile(21));
-      const added = newViolations([finding_]);
-      expect(added.status).toBe(1);
-      expect(added.stderr).toContain("too_many_methods: type `Many` has 21 methods");
-      // A change to a different type's impl in that file does not.
-      repo.write("crates/a/src/impls.rs", implFile(20) + "\nstruct Other;\nimpl Other {\n    fn x(&self) {}\n}\n");
-      expect(newViolations([finding_]).status).toBe(0);
+function methodName(index) {
+  return `m${String(index + 1).padStart(2, "0")}`;
+}
+
+function methodLine(index) {
+  return `    fn ${methodName(index)}(&self) {}\n`;
+}
+
+function methodsText(count) {
+  return Array.from({ length: count }, (_, index) => methodLine(index)).join("");
+}
+
+function label(file, line, columnStart, columnEnd) {
+  return {
+    file_name: file,
+    line_start: line,
+    line_end: line,
+    column_start: columnStart,
+    column_end: columnEnd,
+    is_primary: false,
+    label: "method",
+    expansion: null,
+  };
+}
+
+function methodsFinding(declFile, declLine, labels) {
+  const message =
+    "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns";
+  const primary = {
+    file_name: declFile,
+    line_start: declLine,
+    line_end: declLine,
+    column_start: 8,
+    column_end: 12,
+    is_primary: true,
+    label: null,
+    expansion: null,
+  };
+  const spans = [primary, ...labels];
+  return {
+    reason: "compiler-message",
+    message: {
+      code: { code: "too_many_methods" },
+      level: "warning",
+      message,
+      spans,
+      rendered: `warning: ${message}\n  --> ${declFile}:${declLine}:8\n`,
     },
-  );
+  };
+}
+
+test("a type that gains its 21st method in another file is an error, by its labelled spans", () => {
+  const declFile = "crates/a/src/decl.rs";
+  const implsFile = "crates/a/src/impls.rs";
+  const implText = (count) => `impl Many {\n${methodsText(count)}}\n`;
+  inRepo({ [declFile]: "pub struct Many;\n", [implsFile]: implText(20) }, (repo, newViolations) => {
+    // m01..m20 stand at lines 2..21 of impls.rs, m21 at line 22 once added.
+    const labels = Array.from({ length: 20 }, (_, index) => label(implsFile, index + 2, 8, 11));
+    const before = methodsFinding(declFile, 1, labels);
+    expect(newViolations([before]).status).toBe(0);
+
+    repo.write(implsFile, implText(21));
+    const addedLabels = [...labels, label(implsFile, 22, 8, 11)];
+    const added = newViolations([methodsFinding(declFile, 1, addedLabels)]);
+    expect(added.status).toBe(1);
+    expect(added.stderr).toContain("too_many_methods: type `Many` has 21 methods");
+
+  });
 });
 
-test("the 21st method in a qualified impl in another file is an error", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (count) => `impl super::super::Many {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/src/lib.rs": "pub mod sub;\npub struct Many;\n",
-      "crates/a/src/sub/mod.rs": "pub mod impls;\n",
-      "crates/a/src/sub/impls.rs": implFile(20),
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/lib.rs", 2, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      expect(newViolations([finding_]).status).toBe(0);
-      repo.write("crates/a/src/sub/impls.rs", implFile(21));
-      expect(newViolations([finding_]).status).toBe(1);
-    },
-  );
+test("editing the body or signature of an existing method does not make too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    const finding_ = methodsFinding(file, 1, labels);
+    expect(newViolations([finding_]).status).toBe(0);
+    // Body of m01 changed: its `fn` line is untouched, so nothing is new.
+    repo.write(file, base.replace("fn m01(&self) {}", "fn m01(&self) { let _x = 1; }"));
+    expect(newViolations([finding_]).status).toBe(0);
+    // Signature of m02 changed: the line changes and a removed line names m02.
+    repo.write(file, base.replace("fn m02(&self) {}", "fn m02(&self, _extra: u8) {}"));
+    expect(newViolations([finding_]).status).toBe(0);
+  });
 });
 
-test("a method added to a different module's same-named type is not this type's", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (path, count) => `impl ${path} {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/src/lib.rs": "pub mod x;\npub mod y;\n",
-      "crates/a/src/x.rs": "pub struct Many;\n" + implFile("Many", 21),
-      "crates/a/src/y.rs": "pub struct Many;\n" + implFile("Many", 20),
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/x.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      // Untouched, the finding is old news.
-      expect(newViolations([finding_]).status).toBe(0);
-      // The 21st method of y::Many does not make x::Many new.
-      repo.write("crates/a/src/y.rs", "pub struct Many;\n" + implFile("Many", 21));
-      expect(newViolations([finding_]).status).toBe(0);
-      // The 22nd method of x::Many does.
-      repo.write("crates/a/src/x.rs", "pub struct Many;\n" + implFile("Many", 22));
-      expect(newViolations([finding_]).status).toBe(1);
-    },
-  );
+test("moving a method within its file does not make too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const lines = Array.from({ length: 21 }, (_, index) => methodLine(index));
+  const base = "pub struct Many;\nimpl Many {\n" + lines.join("") + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m21 moves from the last line to the first: its line is new, but a removed line names it.
+    const moved = [lines[20], ...lines.slice(0, 20)];
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + moved.join("") + "}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(0);
+  });
 });
 
-test("a bare impl in a submodule whose same-named type is distinct does not count", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (count) => `impl Many {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/src/lib.rs": "pub mod sub;\npub struct Many;\n",
-      "crates/a/src/sub/mod.rs": "pub mod impls;\npub struct Many;\n",
-      "crates/a/src/sub/impls.rs": implFile(20),
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/sub/mod.rs", 2, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      // An impl in the impls submodule, with no Many of its own, stands for
-      // nothing yet: the type at the crate root is not new.
-      expect(newViolations([finding_]).status).toBe(0);
-      // impls gets its own Many and a bare impl for it: that is still not
-      // sub::Many, the type this finding names.
-      repo.write("crates/a/src/sub/impls.rs", "pub struct Many;\n" + implFile(21));
-      expect(newViolations([finding_]).status).toBe(0);
-      // A bare impl in sub/mod.rs itself, for sub::Many, does count.
-      repo.write(
-        "crates/a/src/sub/mod.rs",
-        "pub mod impls;\npub struct Many;\nimpl Many {\n" + methods(21) + "}\n",
-      );
-      expect(newViolations([finding_]).status).toBe(1);
-    },
-  );
+test("a new field does not make too_many_methods new, and a new type with 21 methods is", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    const finding_ = methodsFinding(file, 1, labels);
+    // Only the type gains a field: the declaration item changes, but no method was added.
+    repo.write(file, base.replace("pub struct Many;", "pub struct Many {\n    x: u8,\n}"));
+    expect(newViolations([methodsFinding(file, 1, labels.map((span) => ({ ...span, line_start: span.line_start + 2, line_end: span.line_end + 2 })))]).status).toBe(0);
+    void finding_;
+  });
+  inRepo({ [file]: "fn f() {}\n" }, (repo, newViolations) => {
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
 });
 
-test("a method added through an import counts for the imported type only", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (count) => `use crate::x::Many;\nimpl Many {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/src/lib.rs": "pub mod x;\npub mod y;\n",
-      "crates/a/src/x.rs": "pub struct Many;\nimpl Many {\n" + methods(20) + "}\n",
-      "crates/a/src/y.rs": implFile(20),
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/x.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      expect(newViolations([finding_]).status).toBe(0);
-      // Writing the impl through the import still adds to x::Many, so it counts.
-      repo.write("crates/a/src/y.rs", implFile(21));
-      expect(newViolations([finding_]).status).toBe(1);
-    },
-  );
+test("a removed fn of the same name in another type or file does not hide a new method", () => {
+  const file = "crates/a/src/a.rs";
+  const otherFile = "crates/a/src/other.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(20) + "}\n";
+  const otherBase = "pub struct Other;\nimpl Other {\n    fn m21(&self) {}\n}\n";
+  inRepo({ [file]: base, [otherFile]: otherBase }, (repo, newViolations) => {
+    // m21 is added to Many while Other loses its own fn m21 in the same change.
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n");
+    repo.write(otherFile, "pub struct Other;\nimpl Other {\n}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
 });
 
-test("a same-named type in another crate does not make this one new", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (count) => `impl Many {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/src/decl.rs": "pub struct Many;\n",
-      "crates/a/src/impls.rs": implFile(21),
-      "crates/b/src/impls.rs": implFile(20),
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/decl.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      repo.write("crates/b/src/impls.rs", implFile(21));
-      expect(newViolations([finding_]).status).toBe(0);
-    },
-  );
+test("removing a method of another type in the same file does not hide a new method", () => {
+  const file = "crates/a/src/a.rs";
+  const base =
+    "pub struct Many;\nimpl Many {\n" + methodsText(20) + "}\npub struct Other;\nimpl Other {\n    fn m21(&self) {}\n}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m21 is added to Many while Other loses its own fn m21 (different name: added1) in the same change.
+    repo.write(
+      file,
+      "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\npub struct Other;\nimpl Other {\n}\n",
+    );
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
 });
 
-test("a crate with a lib path resolves impls by module, not by name", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (path, count) => `impl ${path} {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/Cargo.toml":
-        '[package]\nname = "a"\n\n[lib]\npath = "src/a.rs"\n',
-      "crates/a/src/a.rs": "pub mod x;\npub mod y;\n",
-      "crates/a/src/x.rs": "pub struct Many;\n",
-      "crates/a/src/y.rs": "pub struct Many;\nimpl Many {\n" + methods(20) + "}\n",
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/x.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      expect(newViolations([finding_]).status).toBe(0);
-      // The 21st method of y::Many does not make x::Many new.
-      repo.write("crates/a/src/y.rs", "pub struct Many;\nimpl Many {\n" + methods(21) + "}\n");
-      expect(newViolations([finding_]).status).toBe(0);
-      // A qualified impl for x::Many in y.rs does.
-      repo.write("crates/a/src/y.rs", "pub struct Many;\n" + implFile("crate::x::Many", 21));
-      expect(newViolations([finding_]).status).toBe(1);
-      // And a bare impl for x::Many's own sibling file does too.
-      repo.write("crates/a/src/x.rs", "pub struct Many;\n" + implFile("Many", 21));
-      expect(newViolations([finding_]).status).toBe(1);
-    },
-  );
+test("adding a method to a second impl of the same type while removing one from the first is new", () => {
+  const file = "crates/a/src/a.rs";
+  const first = Array.from({ length: 11 }, (_, index) => methodLine(index)).join("");
+  const secondBase = Array.from({ length: 9 }, (_, index) => methodLine(index + 11)).join("");
+  const secondNew = Array.from({ length: 10 }, (_, index) => methodLine(index + 11)).join("");
+  const base = "pub struct Many;\nimpl Many {\n" + first + "}\nimpl Many {\n" + secondBase + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // Remove m01 from the first block, add m21 to the second: the labels of the second block are new.
+    const firstNew = Array.from({ length: 10 }, (_, index) => methodLine(index + 1)).join("");
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + firstNew + "}\nimpl Many {\n" + secondNew + "}\n");
+    const labels = [
+      ...Array.from({ length: 10 }, (_, index) => label(file, index + 3, 8, 11)),
+      ...Array.from({ length: 10 }, (_, index) => label(file, index + 15, 8, 11)),
+    ];
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
 });
 
-test("an import in one module does not count a bare impl in a sibling module", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  inRepo(
-    {
-      "crates/a/src/lib.rs": "pub mod x;\npub mod y;\n",
-      "crates/a/src/x.rs": "pub struct Many;\n",
-      "crates/a/src/y.rs":
-        "use crate::x::Many;\npub struct Other;\nmod inner {\n    pub struct Many;\n    impl Many {\n" +
-        methods(20) +
-        "    }\n}\n",
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/x.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      expect(newViolations([finding_]).status).toBe(0);
-      repo.write(
-        "crates/a/src/y.rs",
-        "use crate::x::Many;\npub struct Other;\nmod inner {\n    pub struct Many;\n    impl Many {\n" +
-          methods(21) +
-          "    }\n}\n",
-      );
-      expect(newViolations([finding_]).status).toBe(0);
-    },
-  );
-});
-
-test("a bin-only module of a lib and bin crate resolves through the bin root", () => {
-  const methods = (count) =>
-    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
-  const implFile = (count) => `impl Many {\n${methods(count)}}\n`;
-  inRepo(
-    {
-      "crates/a/Cargo.toml":
-        '[package]\nname = "a"\n\n[lib]\npath = "src/a.rs"\n\n[[bin]]\nname = "a-bin"\npath = "src/main.rs"\n',
-      "crates/a/src/a.rs": "pub struct Many;\n",
-      "crates/a/src/main.rs": "mod completions;\n",
-      "crates/a/src/completions.rs": "pub struct Many;\n" + implFile(20),
-    },
-    (repo, newViolations) => {
-      const finding_ = finding("crates/a/src/completions.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      expect(newViolations([finding_]).status).toBe(0);
-      // The 21st method of the bin root's own Many counts, even though a
-      // second Many stands in the lib root: module resolution, not the name,
-      // decides, so the unique-name fallback must not be what finds it.
-      repo.write("crates/a/src/completions.rs", "pub struct Many;\n" + implFile(21));
-      expect(newViolations([finding_]).status).toBe(1);
-      // And the lib root's Many is untouched by it.
-      const libFinding = finding("crates/a/src/a.rs", 1, {
-        code: "too_many_methods",
-        message:
-          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
-      });
-      expect(newViolations([libFinding]).status).toBe(0);
-    },
-  );
+test("renaming a method of an over-limit type does not make too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m21 renamed to renamed: the new name's line is added, the removed line names m21.
+    repo.write(file, base.replace("fn m21(&self) {}", "fn renamed(&self) {}"));
+    const labels = Array.from({ length: 20 }, (_, index) => label(file, index + 3, 8, 11));
+    labels.push(label(file, 23, 8, 16));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(0);
+  });
 });
 
 test("rule-arguments prints the force-warn arguments of the list", () => {
