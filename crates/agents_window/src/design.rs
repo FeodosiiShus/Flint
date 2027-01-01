@@ -28,6 +28,13 @@ pub(crate) const MESSAGE_MARK_MIN_SLOT: Pixels = px(4.);
 pub(crate) const MESSAGE_MARK_STEP: Pixels = px(12.);
 /// Between the rail and the conversation, and between the rail and the scrollbar.
 pub(crate) const MESSAGE_RAIL_GAP: Pixels = px(8.);
+/// The popover beside a mark of the rail, with the beginning of its message and its answer.
+pub(crate) const MESSAGE_PREVIEW_WIDTH: Pixels = px(272.);
+pub(crate) const MESSAGE_PREVIEW_GAP: Pixels = px(8.);
+pub(crate) const MESSAGE_PREVIEW_PADDING: Pixels = px(12.);
+pub(crate) const MESSAGE_PREVIEW_TEXT_GAP: Pixels = px(6.);
+/// How many characters of a message or an answer the preview starts with.
+pub(crate) const MESSAGE_PREVIEW_CHARS: usize = 180;
 pub(crate) const PLAN_ROW_HEIGHT: Pixels = px(28.);
 pub(crate) const SESSION_ROW_HEIGHT: Pixels = px(32.);
 const QUESTION_PADDING: Pixels = px(15.);
