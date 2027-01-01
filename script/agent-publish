@@ -173,7 +173,7 @@ refused() {
     # The token of a run can't have the permission for this:
     # https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
     if grep -qF '.github/workflows' <<< "$1"; then
-        reason+=" -- A run can't push a change of .github/workflows. The patch is in the artifact agent-task-${LABEL}-${ROUND}, and a person applies it with \`git am\`, see .agents/skills/delegate/SKILL.md, \"The artifacts …\"."
+        reason+=" -- A run can't push a change of .github/workflows. The patch is in the artifact agent-task-${LABEL}-${ROUND}, and a person applies it with \`git am\`."
     fi
     echo "::error::${reason//%/%25}"
     echo "$reason" >> "$GITHUB_STEP_SUMMARY"
