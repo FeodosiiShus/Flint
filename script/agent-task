@@ -4,14 +4,16 @@
 # wrong, the first session fixes it, and they look again. The last word is always theirs, and
 # <work folder>/verdict says PASS only when none of them found anything.
 # CI runs at the same time: whenever the reviewers begin, <work folder>/candidate/<number> gets the change as a
-# patch, and script/agent-live.mjs writes what CI says about it into <work folder>/ci/<number>. Without a file
+# patch, unless the fast checks reject it already, and script/agent-live.mjs writes what CI says about it into
+# <work folder>/ci/<number>. Without a file
 # "start", which names the commit that the branch had, there is nobody who runs CI. If CI is still red at the
 # end, the workflow comes back with GO_ON=true.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # On Linux it needs bubblewrap and socat, see script/agent-install.
-# MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
+# MODEL picks the model, and REVIEW_MODEL another one for the reviews. EFFORT is how long it thinks while it writes,
+# REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
 # findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
@@ -183,7 +185,8 @@ message() {
 # What a writer does about a missing proof.
 how_to_prove="Change the test so that it compiles without the names that your fix adds, and fails at an assertion for the reason in the report. It stands in a file of tests, not in one with code of the fix. Then run it. Don't take the fix out for that: the workflow runs the test on the code of main itself. If the bug can't be reproduced by a test here, or Flint does already what is asked, say so in ${cause} and end. Don't bend a test until it fails."
 
-# say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
+# say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds> [<file that the
+# session has to write>]
 say() {
     local file end="$((SECONDS + $4))" called=0 answers=0 reminded=0
     message <<< "$1"
@@ -215,6 +218,12 @@ ${how_to_prove}"
 $(cat "$red")
 
 All tests pass on main, so this comes from the change, whichever stage it began in, and nobody repairs it after you. Read the code on the path from the action to the assertion, fix the cause, and run these tests again. If one is wrong itself, say so and why. Then correct what you wrote about the result, and end."
+        fi
+        # A reviewer doesn't see the clock either. Two of a slow model read for eight minutes, were stopped without an
+        # answer, and began again from nothing: sixteen minutes, and the round ended without a verdict.
+        if [ "$3" = "review" ] && [ "$called" = 0 ] && ((SECONDS >= end - ${REVIEW_LAST_CALL:-150})); then
+            called=1
+            message <<< "This stage ends in ${REVIEW_LAST_CALL:-150} seconds, and an answer that isn't in its file by then counts as none. Begin no new check. Write ${5} now, in the form that your part asks for, with what you are sure of: FAIL and those findings, or PASS if you have found nothing that must not be merged. Then end."
         fi
         # A message is about the code, so the reviewer doesn't get it.
         if [ "$3" != "review" ]; then
@@ -250,17 +259,24 @@ service_refused="${AGENT_TASK_WORK}/service-refused"
 
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
-    local effort="${EFFORT:-medium}" session prompt status attempt ended started refusal more="${MORE_TIME:-600}"
+    local effort="${EFFORT:-medium}" uses="$model" how session prompt status attempt ended started refusal more="${MORE_TIME:-600}"
     # Each reviewer that got no answer is asked again, so what is still refused is written again.
     rm -f "$service_refused"
-    if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; else rm -f "$service_failed"; fi
+    if [ "$1" = "review" ]; then
+        effort="${REVIEW_EFFORT:-high}"
+        uses="${REVIEW_MODEL:-$model}"
+    else
+        rm -f "$service_failed"
+    fi
+    how="effort ${effort}"
+    if [ "$uses" != "$model" ]; then how+=", ${uses}"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
     for attempt in 1 2; do
-        echo "=== $1 (effort $effort)"
+        echo "=== $1 (${how})"
         local rules="${AGENT_TASK_WORK}/writer.md"
         if [ "$1" = "review" ]; then rules="${AGENT_TASK_WORK}/reviewer.md"; fi
-        local call=(timeout --kill-after=10 "$2" claude -p --model "$model" --effort "$effort"
+        local call=(timeout --kill-after=10 "$2" claude -p --model "$uses" --effort "$effort"
             --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
             --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
         if [ "$1" = "review" ]; then call+=(Edit); else call+=(--add-dir "$experiments"); fi
@@ -276,11 +292,14 @@ ask() {
         status=0
         started="$SECONDS"
         ended="$(mktemp)"
-        say "$prompt" "$ended" "$1" "$2" |
+        say "$prompt" "$ended" "$1" "$2" "${4:-}" |
             {
                 # The scrub keeps the key from what the session itself starts:
                 # https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
-                ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 "${call[@]}" && code=0 || code=$?
+                # A subagent and the background work of a session ask for these names, and get its model.
+                ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 CLAUDE_CODE_SUBAGENT_MODEL="$uses" \
+                    ANTHROPIC_DEFAULT_OPUS_MODEL="$uses" ANTHROPIC_DEFAULT_SONNET_MODEL="$uses" ANTHROPIC_DEFAULT_HAIKU_MODEL="$uses" \
+                    "${call[@]}" && code=0 || code=$?
                 echo "$code" >> "$ended"
                 exit "$code"
             } |
