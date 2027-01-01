@@ -73,6 +73,7 @@ mod status_icon;
 mod step_line;
 mod subagent_progress;
 mod thoughts;
+mod turn_files;
 pub(super) use status_icon::state_icon;
 pub(super) use subagent_progress::render_progress;
 
@@ -1333,6 +1334,7 @@ impl Timeline {
         if let Some((run, key)) = self.folded_run_at(index)
             && run.rows.start != index
             && !self.is_expanded(&key, false)
+            && self.thread.read(cx).turn_files(index).1.is_empty()
         {
             return div().into_any_element();
         }
@@ -1344,7 +1346,20 @@ impl Timeline {
         let thread = thread.read(cx);
         let entries = thread.shown_entries();
         let row = match entries.get(index) {
-            Some(entry) => self.render_entry(index, entry, window, cx),
+            Some(entry) => {
+                let body = self.render_entry(index, entry, window, cx);
+                // The card of a finished turn hangs on its last entry, below
+                // what else that entry shows.
+                match self.render_turn_files_card(index, cx) {
+                    Some(card) => v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(body)
+                        .child(card)
+                        .into_any_element(),
+                    None => body,
+                }
+            }
             None => v_flex()
                 .pb(px(24.))
                 .children(self.render_start_state(cx))

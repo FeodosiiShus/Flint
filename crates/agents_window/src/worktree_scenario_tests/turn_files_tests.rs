@@ -29,7 +29,7 @@ impl AgentsTest {
                 .thread
                 .read(cx);
             for index in 0..thread.entries.len() {
-                let files = thread.turn_files(index);
+                let files = thread.turn_files(index).1;
                 if !files.is_empty() {
                     turns.push((index, files.to_vec()));
                 }

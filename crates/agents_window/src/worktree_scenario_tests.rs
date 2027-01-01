@@ -14,6 +14,7 @@ mod checkout_picker_tests;
 mod delete_dirty_worktree_tests;
 mod external_git_tests;
 mod new_worktree_start_page_tests;
+mod turn_files_card_tests;
 mod turn_files_tests;
 use external_git_tests::session_with_changes_shown;
 

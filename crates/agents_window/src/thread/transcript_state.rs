@@ -1,7 +1,7 @@
 //! What a session switch takes out of the thread and puts back when the
 //! switch fails: the transcript and everything that belongs to it alone.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::SharedString;
 
@@ -16,7 +16,7 @@ pub(crate) struct TranscriptState {
     pub(super) user_images: HashMap<usize, Vec<NamedImage>>,
     pub(super) user_image_numbers: HashMap<usize, Vec<usize>>,
     pub(super) attachments: transcript::AnswerAttachments,
-    pub(super) turn_files: HashMap<usize, Vec<ComputedDiff>>,
+    pub(super) turn_files: HashMap<usize, (PathBuf, Vec<ComputedDiff>)>,
     pub(super) plan: Vec<PlanItem>,
     pub(super) permissions: Vec<PendingPermission>,
     pub(super) elicitations: Vec<elicitation::Elicitation>,
