@@ -72,7 +72,7 @@ impl TreeMenus {
                             .update(cx, |this, cx| {
                                 let parts = ActionParts {
                                     tree: &mut this.file_tree,
-                                    fs: this.fs.clone(),
+                                    fs: this.disk_sync.fs.clone(),
                                     root: this.directory.clone(),
                                     changes: this.changes.clone(),
                                 };
@@ -88,7 +88,7 @@ impl TreeMenus {
                             .update(cx, |this, cx| {
                                 let parts = ActionParts {
                                     tree: &mut this.file_tree,
-                                    fs: this.fs.clone(),
+                                    fs: this.disk_sync.fs.clone(),
                                     root: this.directory.clone(),
                                     changes: this.changes.clone(),
                                 };
@@ -259,7 +259,7 @@ fn add_row_edit_items(mut menu: ContextMenu, items: RowEditItems) -> ContextMenu
                     .update(cx, |this, cx| {
                         let parts = ActionParts {
                             tree: &mut this.file_tree,
-                            fs: this.fs.clone(),
+                            fs: this.disk_sync.fs.clone(),
                             root: this.directory.clone(),
                             changes: this.changes.clone(),
                         };
@@ -275,7 +275,7 @@ fn add_row_edit_items(mut menu: ContextMenu, items: RowEditItems) -> ContextMenu
                     .update(cx, |this, cx| {
                         let parts = ActionParts {
                             tree: &mut this.file_tree,
-                            fs: this.fs.clone(),
+                            fs: this.disk_sync.fs.clone(),
                             root: this.directory.clone(),
                             changes: this.changes.clone(),
                         };
@@ -298,7 +298,7 @@ fn add_row_edit_items(mut menu: ContextMenu, items: RowEditItems) -> ContextMenu
                     .update(cx, |this, cx| {
                         let parts = ActionParts {
                             tree: &mut this.file_tree,
-                            fs: this.fs.clone(),
+                            fs: this.disk_sync.fs.clone(),
                             root: this.directory.clone(),
                             changes: this.changes.clone(),
                         };
@@ -313,7 +313,7 @@ fn add_row_edit_items(mut menu: ContextMenu, items: RowEditItems) -> ContextMenu
                 let paths = duplicate_paths.clone();
                 duplicate_inspector
                     .update(cx, |this, cx| {
-                        let fs = this.fs.clone();
+                        let fs = this.disk_sync.fs.clone();
                         this.file_actions.duplicate_paths(fs, paths, window, cx);
                     })
                     .ok();
@@ -326,7 +326,7 @@ fn add_row_edit_items(mut menu: ContextMenu, items: RowEditItems) -> ContextMenu
                     .update(cx, |this, cx| {
                         let mut parts = ActionParts {
                             tree: &mut this.file_tree,
-                            fs: this.fs.clone(),
+                            fs: this.disk_sync.fs.clone(),
                             root: this.directory.clone(),
                             changes: this.changes.clone(),
                         };

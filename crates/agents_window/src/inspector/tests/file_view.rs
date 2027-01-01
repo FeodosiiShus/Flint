@@ -43,7 +43,10 @@ fn set_changes(
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.changes = changes;
         inspector.sync_changes();
-        inspector.sync_file_diffs(window, cx);
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector.disk_sync.sync_file_diffs(&mut panel, window, cx);
+        }
         cx.notify();
     });
     cx.run_until_parked();
@@ -68,7 +71,7 @@ fn loaded_editor(
         inspector
             .tabs
             .iter()
-            .find(|tab| tab.path.as_path() == file)
+            .find(|tab| tab.path() == file)
             .and_then(|tab| match &tab.content {
                 FileContent::Loaded { editor, .. } => Some(editor.clone()),
                 FileContent::Loading
@@ -306,7 +309,10 @@ async fn a_new_edit_on_disk_adds_marks(cx: &mut TestAppContext) {
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.read_file_again(&path("src/main.rs"), window, cx);
+        let mut panel = super::disk_sync::panel_of!(inspector);
+        inspector
+            .disk_sync
+            .read_file_again(&mut panel, &path("src/main.rs"), window, cx);
     });
     cx.run_until_parked();
     draw(cx);
@@ -450,7 +456,7 @@ fn shown_text(inspector: &Entity<Inspector>, file: &str, cx: &mut VisualTestCont
         inspector
             .tabs
             .iter()
-            .find(|tab| tab.path == path(file))
+            .find(|tab| tab.path() == path(file))
             .map(|tab| match &tab.content {
                 FileContent::Loaded { editor, .. } => Ok(editor.clone()),
                 FileContent::Failed(error) => Err(error.to_string()),

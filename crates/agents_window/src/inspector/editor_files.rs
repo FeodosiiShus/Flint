@@ -1,11 +1,19 @@
 //! What the editor windows have of the open files, which may not be saved yet.
 
-use gpui::{EntityId, WeakEntity};
-use language::{BufferEvent, Rope};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use gpui::{App, Context, Entity, EntityId, Subscription, WeakEntity};
+use language::{Buffer, BufferEvent, Rope};
 use project::{Project, buffer_store::BufferStoreEvent};
 use workspace::{AppState, Workspace};
 
-use super::*;
+use super::Inspector;
+use super::disk_sync::DiskSync;
+use super::disk_watch::ChangeCollector;
+use super::file_tab::FileTab;
 
 /// Tells when the files of the panel change in an editor.
 #[derive(Default)]
@@ -15,7 +23,7 @@ pub(super) struct EditorFiles {
     buffers: HashMap<(PathBuf, EntityId), [Subscription; 2]>,
 }
 
-fn editor_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
+pub(super) fn editor_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
     let Some(app_state) = AppState::try_global(cx) else {
         return Vec::new();
     };
@@ -27,7 +35,11 @@ fn editor_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
         .collect()
 }
 
-fn buffer_of(project: &Entity<Project>, path: &Path, cx: &App) -> Option<Entity<Buffer>> {
+pub(super) fn buffer_of(
+    project: &Entity<Project>,
+    path: &Path,
+    cx: &App,
+) -> Option<Entity<Buffer>> {
     let project = project.read(cx);
     let project_path = project.project_path_for_absolute_path(path, cx)?;
     project.get_open_buffer(&project_path, cx)
@@ -37,14 +49,13 @@ pub(super) fn has_unsaved_changes(path: &Path, cx: &App) -> bool {
     editor_workspaces(cx).iter().any(|workspace| {
         let project = workspace.read(cx).project().clone();
         let project = project.read(cx);
-        let dirty = project
+        project
             .dirty_buffers(cx)
             .filter_map(|project_path| {
                 let worktree = project.worktree_for_id(project_path.worktree_id, cx)?;
                 Some(worktree.read(cx).absolutize(&project_path.path))
             })
-            .any(|dirty_path| dirty_path == path || dirty_path.starts_with(path));
-        dirty
+            .any(|dirty_path| dirty_path == path || dirty_path.starts_with(path))
     })
 }
 
@@ -55,84 +66,95 @@ pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {
         .iter()
         .filter_map(|workspace| buffer_of(workspace.read(cx).project(), path, cx))
         .map(|buffer| buffer.read(cx))
-        .find(|buffer| buffer.is_dirty() && buffer.len() as u64 <= MAX_FILE_BYTES)
+        .find(|buffer| buffer.is_dirty() && buffer.len() as u64 <= super::MAX_FILE_BYTES)
         .map(|buffer| buffer.as_rope().clone())
 }
 
-impl Inspector {
+impl EditorFiles {
     /// An editor window can open while the panel is on screen, and its files count as well.
-    pub(super) fn follow_new_editors(&self, cx: &mut Context<Self>) -> Subscription {
-        let changes = self.disk_sync.changes.clone();
+    pub(super) fn follow_new_editors(
+        changes: ChangeCollector,
+        cx: &mut Context<Inspector>,
+    ) -> Subscription {
         // It is among the editors only once it is made, which is when the change is taken.
         cx.observe_new(move |_: &mut Workspace, _, _| {
             changes.add(|changes| changes.editor_files = true)
         })
     }
 
-    pub(super) fn sync_editor_files(&mut self, cx: &mut Context<Self>) {
-        if !self.disk_sync.is_watching() {
-            return;
-        }
-        let mut previous = std::mem::take(&mut self.disk_sync.editor_files);
+    pub(super) fn sync(
+        &mut self,
+        changes: &ChangeCollector,
+        tabs: &[FileTab],
+        cx: &mut Context<Inspector>,
+    ) {
+        let mut previous = std::mem::take(self);
         let mut current = EditorFiles::default();
-        for workspace in editor_workspaces(cx) {
-            let project = workspace.read(cx).project().clone();
-            let id = workspace.entity_id();
+        let tab_paths: Vec<PathBuf> = tabs.iter().map(|tab| tab.path().to_path_buf()).collect();
+        for workspace_entity in editor_workspaces(cx) {
+            let project = workspace_entity.read(cx).project().clone();
+            let id = workspace_entity.entity_id();
+            let workspace_paths = tab_paths.clone();
+            let workspace_changes = changes.clone();
             let closing = previous.workspaces.remove(&id).unwrap_or_else(|| {
-                // Something else can keep its buffers for longer.
-                cx.observe_release(&workspace, |this, _, _| {
-                    for tab in &this.tabs {
-                        this.file_changed_in_editor(tab.path.clone());
+                cx.observe_release(&workspace_entity, move |this, _, _| {
+                    for path in &workspace_paths {
+                        DiskSync::file_changed_path(&this.disk_sync.changes, path.clone());
                     }
+                    let _ = &workspace_changes;
                 })
             });
             current.workspaces.insert(id, closing);
             let store = project.read(cx).buffer_store().clone();
+            let store_changes = changes.clone();
             let subscription = previous
                 .projects
                 .remove(&store.entity_id())
                 .unwrap_or_else(|| {
-                    cx.subscribe(&store, |this, _, event, _| match event {
+                    cx.subscribe(&store, move |_, _, event, _| match event {
                         BufferStoreEvent::BufferAdded(_)
-                        | BufferStoreEvent::BufferChangedFilePath { .. } => this
-                            .disk_sync
-                            .changes
-                            .add(|changes| changes.editor_files = true),
+                        | BufferStoreEvent::BufferChangedFilePath { .. } => {
+                            store_changes.add(|changes| changes.editor_files = true)
+                        }
                         BufferStoreEvent::SharedBufferClosed(..)
                         | BufferStoreEvent::BufferDropped(_) => {}
                     })
                 });
             current.projects.insert(store.entity_id(), subscription);
-            for tab in &self.tabs {
-                let Some(buffer) = buffer_of(&project, &tab.path, cx) else {
+            for path in &tab_paths {
+                let Some(buffer) = buffer_of(&project, path, cx) else {
                     continue;
                 };
-                let key = (tab.path.clone(), buffer.entity_id());
+                let key = (path.clone(), buffer.entity_id());
                 let subscriptions = previous.buffers.remove(&key).unwrap_or_else(|| {
                     if buffer.read(cx).is_dirty() {
-                        self.file_changed_in_editor(tab.path.clone());
+                        DiskSync::file_changed_path(changes, path.clone());
                     }
-                    self.follow_buffer(tab.path.clone(), &buffer, cx)
+                    Self::follow_buffer(changes, path.clone(), &buffer, cx)
                 });
                 current.buffers.insert(key, subscriptions);
             }
         }
-        self.disk_sync.editor_files = current;
+        *self = current;
     }
 
     fn follow_buffer(
-        &self,
+        changes: &ChangeCollector,
         path: PathBuf,
         buffer: &Entity<Buffer>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Inspector>,
     ) -> [Subscription; 2] {
         let released_path = path.clone();
+        let edited_changes = changes.clone();
+        let released_changes = changes.clone();
         [
             cx.subscribe(buffer, move |this, _, event, _| match event {
                 BufferEvent::Edited { .. }
                 | BufferEvent::DirtyChanged
                 | BufferEvent::Saved
-                | BufferEvent::Reloaded => this.file_changed_in_editor(path.clone()),
+                | BufferEvent::Reloaded => edited_changes.add(|changes| {
+                    changes.files.insert(path.clone());
+                }),
                 BufferEvent::Operation { .. }
                 | BufferEvent::FileHandleChanged
                 | BufferEvent::ReloadNeeded
@@ -143,14 +165,18 @@ impl Inspector {
                 | BufferEvent::CapabilityChanged => {}
             }),
             // Its unsaved text is gone with it.
-            cx.observe_release(buffer, move |this, _, _| {
-                this.file_changed_in_editor(released_path)
+            cx.observe_release(buffer, move |_, _, _| {
+                released_changes.add(|changes| {
+                    changes.files.insert(released_path.clone());
+                })
             }),
         ]
     }
+}
 
-    fn file_changed_in_editor(&self, path: PathBuf) {
-        self.disk_sync.changes.add(|changes| {
+impl DiskSync {
+    pub(super) fn file_changed_path(changes: &ChangeCollector, path: PathBuf) {
+        changes.add(|changes| {
             changes.files.insert(path);
         });
     }

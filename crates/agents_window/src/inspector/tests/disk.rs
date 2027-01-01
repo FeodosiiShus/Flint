@@ -484,14 +484,22 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
     let (mut window, _first, _second, inspector) = window_with_a_reviewed_file(cx).await;
     let fs = window.app_state.fs.as_fake();
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
-        inspector.start_load(&path("a.rs"), window, cx);
-        inspector.tabs[0].path = path("renamed.rs");
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector
+                .disk_sync
+                .start_load(&mut panel, &path("a.rs"), window, cx);
+        }
+        inspector.tabs[0].rename_path(path("renamed.rs"));
     });
     window.cx.run_until_parked();
     fs.insert_file(path("renamed.rs"), b"renamed\n".to_vec())
         .await;
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
-        inspector.read_file_again(&path("renamed.rs"), window, cx);
+        let mut panel = super::disk_sync::panel_of!(inspector);
+        inspector
+            .disk_sync
+            .read_file_again(&mut panel, &path("renamed.rs"), window, cx);
     });
     window.cx.run_until_parked();
     window.draw();
@@ -500,7 +508,9 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
         Some("renamed\n")
     );
     assert!(
-        !inspector.read_with(&window.cx, |inspector, _| inspector.tabs[0].is_loading),
+        !inspector.read_with(&window.cx, |inspector, _| inspector.tabs[0]
+            .loading
+            .is_loading),
         "the tab is not left loading"
     );
 }

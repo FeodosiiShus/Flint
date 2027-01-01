@@ -42,10 +42,11 @@ mod diff_comment;
 mod diff_note_blocks;
 mod diff_note_origin;
 mod diff_notes;
-mod disk_sync;
+pub(crate) mod disk_sync;
 mod disk_watch;
 mod editor_files;
 mod file_actions;
+pub(crate) mod file_tab;
 pub(crate) mod file_tree;
 mod file_view;
 mod media;
@@ -58,18 +59,20 @@ mod tab_strip;
 mod tests;
 mod text_diff;
 mod toolbar;
-mod working_folder_sync;
+pub(crate) mod working_folder_sync;
 
 use changes_view::{ChangesView, ChangesViewEvent};
-use disk_sync::DiskSync;
+use disk_sync::{DiskSetup, DiskSync};
 use file_actions::FileActions;
 pub(crate) use file_actions::{
     DraggedFiles, PathMenuAction, PathMenuActions, path_menu, reveal_in_file_manager,
 };
+use file_tab::{FileParts, FileTab, keep_focus_of_content};
 use file_tree::FileTree;
 #[cfg(test)]
 pub(crate) use file_tree::Listing;
 pub(crate) use file_tree::{Folder, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata};
+use file_view::{FileTabBase, FileTabPlace};
 use messages::loading_message;
 use moved_files::FileIdentity;
 use text_diff::TextDiff;
@@ -122,48 +125,6 @@ enum FileContent {
     Image(Entity<ImageView>),
     Video(Entity<VideoView>),
     Failed(SharedString),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileTabPlace {
-    FirstChange,
-    Row(u32),
-}
-
-#[derive(Clone, Debug)]
-enum FileTabBase {
-    Text,
-    Committed(Arc<FileDiff>),
-}
-
-impl PartialEq for FileTabBase {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Text, Self::Text) => true,
-            (Self::Committed(one), Self::Committed(other)) => {
-                Arc::ptr_eq(one, other) || one.old_text == other.old_text
-            }
-            (Self::Text, Self::Committed(_)) | (Self::Committed(_), Self::Text) => false,
-        }
-    }
-}
-
-struct FileTab {
-    path: PathBuf,
-    content: FileContent,
-    /// The file that was read last, to find it again under another name.
-    identity: Option<FileIdentity>,
-    is_deleted: bool,
-    is_loading: bool,
-    /// The file changed while it was being read.
-    is_outdated: bool,
-    place: Option<FileTabPlace>,
-    text_revision: u64,
-    synced_text: u64,
-    synced_base: Option<FileTabBase>,
-    _editor_sides: Option<Subscription>,
-    _diff_sync: Task<()>,
-    _load: Task<()>,
 }
 
 #[derive(Clone)]
@@ -258,22 +219,31 @@ impl Inspector {
                 },
             ),
             cx.observe(&changes_view, |_, _, cx| cx.notify()),
-            cx.observe_self(Self::pause_hidden_videos),
+            cx.observe_self(|this, cx| {
+                for tab in &this.tabs {
+                    tab.pause_video_hidden(this.active_file.as_deref(), cx);
+                }
+            }),
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)
             }),
-            cx.subscribe_in(&thread, window, Self::handle_thread_event),
+            cx.subscribe_in(&thread, window, |this, thread, event, window, cx| {
+                this.disk_sync
+                    .handle_thread_event(thread, event, window, cx);
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.read_disk_again(window, cx);
+                    let mut panel = disk_sync::panel_of!(this);
+                    this.disk_sync.read_disk_again(&mut panel, window, cx);
                 }
             }),
         ];
         let changes_revision = thread.read(cx).changes_revision();
+        let changes_view_for_disk = changes_view.clone();
         let mut this = Self {
             directory: directory.clone(),
             thread,
-            fs,
+            fs: fs.clone(),
             language_registry: language_registry.clone(),
             changes: Vec::new(),
             changes_revision,
@@ -286,9 +256,18 @@ impl Inspector {
             active_file: None,
             changes_tab_closed: false,
             shown_before: None,
-            toolbar: PanelToolbar::new(language_registry, window, cx),
+            toolbar: PanelToolbar::new(language_registry.clone(), window, cx),
             disk_refresh: None,
-            disk_sync: DiskSync::new(window, cx),
+            disk_sync: DiskSync::new(
+                DiskSetup {
+                    fs: fs.clone(),
+                    directory: directory.clone(),
+                    language_registry: language_registry.clone(),
+                    changes_view: changes_view_for_disk.clone(),
+                },
+                window,
+                cx,
+            ),
             file_actions,
             loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
@@ -310,15 +289,15 @@ impl Inspector {
         });
         this.file_tree
             .ignored
-            .refresh(this.fs.clone(), this.directory.clone(), cx);
+            .refresh(fs.clone(), this.directory.clone(), cx);
         this.file_tree.check_deleted_files(
             &this.changes.clone(),
-            this.fs.clone(),
+            fs.clone(),
             this.changes_view.clone(),
             window,
             cx,
         );
-        this.file_tree.listings.load(this.fs.clone(), directory, cx);
+        this.file_tree.listings.load(fs.clone(), directory, cx);
         this
     }
 
@@ -378,7 +357,7 @@ impl Inspector {
     fn keep_focus_of_shown(&self, window: &mut Window, cx: &mut App) {
         match &self.active_file {
             Some(path) => {
-                if let Some(tab) = self.tabs.iter().find(|tab| &tab.path == path) {
+                if let Some(tab) = self.tabs.iter().find(|tab| tab.path() == path.as_path()) {
                     self.keep_focus_of_content(&tab.content, window, cx);
                 }
             }
@@ -402,24 +381,32 @@ impl Inspector {
             self.keep_focus_of_shown(window, cx);
         }
         let reveal_path = path.clone();
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.path() == path.as_path())
+        {
             self.shown_before = None;
             if let Some(row) = row {
-                tab.place = Some(FileTabPlace::Row(row));
+                tab.diff.place = Some(FileTabPlace::Row(row));
             }
             self.active_file = Some(path.clone());
-            self.apply_file_place(&path, window, cx);
-            self.read_file_again(&path, window, cx);
+            let mut panel = disk_sync::panel_of!(self);
+            self.disk_sync
+                .apply_file_place(&mut panel, &path, window, cx);
+            self.disk_sync
+                .read_file_again(&mut panel, &path, window, cx);
         } else {
             self.tabs.push(FileTab::new(path.clone()));
             if let Some(tab) = self.tabs.last_mut() {
-                tab.place = Some(match row {
+                tab.diff.place = Some(match row {
                     Some(row) => FileTabPlace::Row(row),
                     None => FileTabPlace::FirstChange,
                 });
             }
-            self.start_load(&path, window, cx);
-            self.sync_disk_watch(cx);
+            let mut panel = disk_sync::panel_of!(self);
+            self.disk_sync.start_load(&mut panel, &path, window, cx);
+            self.disk_sync.sync_watch(&mut panel, cx);
             if self.shown_before.is_none() {
                 self.shown_before = Some(self.active_file.clone());
             }
@@ -432,20 +419,23 @@ impl Inspector {
     }
 
     pub fn close_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+        let Some(index) = self.tabs.iter().position(|tab| tab.path() == path) else {
             return;
         };
         let closed = self.tabs.remove(index);
-        self.sync_disk_watch(cx);
+        {
+            let mut panel = disk_sync::panel_of!(self);
+            self.disk_sync.sync_watch(&mut panel, cx);
+        }
         self.shown_before = None;
-        self.keep_focus_of_content(&closed.content, window, cx);
+        file_tab::keep_focus_of_content(&closed.content, &self.focus_handle, window, cx);
         if self.active_file.as_deref() == Some(path) {
             // The tab that slides into the closed one's place, as browsers do.
             self.active_file = self
                 .tabs
                 .get(index)
                 .or_else(|| index.checked_sub(1).and_then(|index| self.tabs.get(index)))
-                .map(|tab| tab.path.clone());
+                .map(|tab| tab.path().to_path_buf());
         }
         if self.changes_tab_closed && self.tabs.is_empty() {
             self.close_with_last_tab(cx);
@@ -464,7 +454,7 @@ impl Inspector {
         if self.active_file.is_none() {
             self.keep_focus_of_changes_view(window, cx);
         }
-        let Some(first_file) = self.tabs.first().map(|tab| tab.path.clone()) else {
+        let Some(first_file) = self.tabs.first().map(|tab| tab.path().to_path_buf()) else {
             self.close_with_last_tab(cx);
             return;
         };
@@ -520,7 +510,7 @@ impl Inspector {
     #[cfg(test)]
     pub(crate) fn active_file_text(&self, cx: &App) -> Option<String> {
         let path = self.active_file.as_ref()?;
-        let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
+        let tab = self.tabs.iter().find(|tab| tab.path() == path.as_path())?;
         match &tab.content {
             FileContent::Loaded { text_diff, .. } => Some(text_diff.buffer.read(cx).text()),
             FileContent::Loading
@@ -538,21 +528,6 @@ impl Inspector {
             util::external_terminal::open_in_external_terminal(&directory).await
         })
         .detach_and_log_err(cx);
-    }
-
-    fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {
-        let is_loaded = matches!(&content, FileContent::Loaded { .. });
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
-            if is_loaded {
-                tab.text_revision += 1;
-                tab.synced_base = None;
-            }
-            tab.content = content;
-        }
-        if self.active_file.as_deref() == Some(path) {
-            self.shown_before = None;
-        }
-        cx.notify();
     }
 
     /// Whether something the panel shows is still being read.
@@ -589,9 +564,31 @@ impl Render for Inspector {
         };
         let content = match shown_file
             .as_ref()
-            .and_then(|path| self.tabs.iter().find(|tab| &tab.path == path))
+            .and_then(|path| self.tabs.iter().find(|tab| tab.path() == path.as_path()))
         {
-            Some(tab) => self.render_file(tab, cx),
+            Some(tab) => {
+                let change = self
+                    .changes
+                    .iter()
+                    .find(|change| change.diff.path.as_path() == tab.path());
+                let counts = change.and_then(|change| change.counts().lines());
+                let has_change = change.is_some();
+                let has_editor = tab.editor().is_some();
+                let change_controls = (has_change && has_editor)
+                    .then(|| self.change_controls(tab.editor().expect("checked"), cx));
+                let diff_controls = (has_change && has_editor)
+                    .then(|| self.diff_style_controls(tab.editor().expect("checked"), cx));
+                tab.render(
+                    FileParts {
+                        directory: &self.directory,
+                        counts,
+                        change_controls,
+                        diff_controls,
+                        placeholder_visible: self.loading.placeholder_visible(),
+                    },
+                    cx,
+                )
+            }
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(window, cx);
@@ -600,7 +597,7 @@ impl Render for Inspector {
             let paint = file_tree::TreePaint {
                 changes: Rc::from(self.changes.clone()),
                 directory: self.directory.clone(),
-                fs: self.fs.clone(),
+                fs: self.disk_sync.fs.clone(),
                 active_file: self.active_file.clone(),
                 open_menu: self.open_tree_menu.clone(),
                 changes_view: self.changes_view.clone(),

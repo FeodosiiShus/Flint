@@ -66,7 +66,7 @@ fn bind_copy_actions(
             if let Some(path) = this.file_tree.selection.focused().map(Path::to_path_buf) {
                 let parts = ActionParts {
                     tree: &mut this.file_tree,
-                    fs: this.fs.clone(),
+                    fs: this.disk_sync.fs.clone(),
                     root: this.directory.clone(),
                     changes: this.changes.clone(),
                 };
@@ -76,12 +76,14 @@ fn bind_copy_actions(
         }))
         .on_action(cx.listener(|this, _: &TrashTreeEntries, window, cx| {
             let paths = this.file_tree.selection.selected_present(&|path: &Path| {
-                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+                this.file_tree
+                    .deleted
+                    .still_present(this.disk_sync.fs.as_ref(), path)
             });
             if !paths.is_empty() {
                 let mut parts = ActionParts {
                     tree: &mut this.file_tree,
-                    fs: this.fs.clone(),
+                    fs: this.disk_sync.fs.clone(),
                     root: this.directory.clone(),
                     changes: this.changes.clone(),
                 };
@@ -94,7 +96,9 @@ fn bind_copy_actions(
         }))
         .on_action(cx.listener(|this, _: &CopyTreeEntries, _, cx| {
             let paths = this.file_tree.selection.selected_present(&|path: &Path| {
-                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+                this.file_tree
+                    .deleted
+                    .still_present(this.disk_sync.fs.as_ref(), path)
             });
             if !paths.is_empty() {
                 this.file_actions.copy_paths(paths, cx);
@@ -102,7 +106,9 @@ fn bind_copy_actions(
         }))
         .on_action(cx.listener(|this, _: &CopyTreePath, _, cx| {
             let paths = this.file_tree.selection.selected_present(&|path: &Path| {
-                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+                this.file_tree
+                    .deleted
+                    .still_present(this.disk_sync.fs.as_ref(), path)
             });
             if !paths.is_empty() {
                 this.file_actions.copy_paths(paths, cx);
@@ -110,7 +116,9 @@ fn bind_copy_actions(
         }))
         .on_action(cx.listener(|this, _: &CopyTreeRelativePath, _, cx| {
             let paths = this.file_tree.selection.selected_present(&|path: &Path| {
-                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+                this.file_tree
+                    .deleted
+                    .still_present(this.disk_sync.fs.as_ref(), path)
             });
             if !paths.is_empty() {
                 let root = this.directory.clone();
@@ -119,10 +127,12 @@ fn bind_copy_actions(
         }))
         .on_action(cx.listener(|this, _: &DuplicateTreeEntries, window, cx| {
             let paths = this.file_tree.selection.selected_present(&|path: &Path| {
-                this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+                this.file_tree
+                    .deleted
+                    .still_present(this.disk_sync.fs.as_ref(), path)
             });
             if !paths.is_empty() {
-                let fs = this.fs.clone();
+                let fs = this.disk_sync.fs.clone();
                 this.file_actions.duplicate_paths(fs, paths, window, cx);
             }
         }))
@@ -387,12 +397,20 @@ pub(super) fn toggle_directory(this: &mut Inspector, path: PathBuf, cx: &mut Con
         &path,
     ) {
         for directory in to_load {
-            this.file_tree.listings.load(this.fs.clone(), directory, cx);
+            this.file_tree
+                .listings
+                .load(this.disk_sync.fs.clone(), directory, cx);
         }
-        this.sync_disk_watch(cx);
+        {
+            let mut panel = super::super::disk_sync::panel_of!(this);
+            this.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
     } else {
-        this.sync_disk_watch(cx);
+        {
+            let mut panel = super::super::disk_sync::panel_of!(this);
+            this.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
     }
 }
@@ -416,7 +434,10 @@ pub(super) fn collapse_selected(
         &rows,
     ) {
         CollapseOutcome::Collapse => {
-            this.sync_disk_watch(cx);
+            {
+                let mut panel = super::super::disk_sync::panel_of!(this);
+                this.disk_sync.sync_watch(&mut panel, cx);
+            }
             cx.notify();
         }
         CollapseOutcome::FocusParent(_) => cx.notify(),
@@ -444,8 +465,13 @@ pub(super) fn expand_selected(
     ) {
         ExpandOutcome::Expand => {
             if let Some(path) = this.file_tree.selection.focused().map(Path::to_path_buf) {
-                this.file_tree.listings.load(this.fs.clone(), path, cx);
-                this.sync_disk_watch(cx);
+                this.file_tree
+                    .listings
+                    .load(this.disk_sync.fs.clone(), path, cx);
+                {
+                    let mut panel = super::super::disk_sync::panel_of!(this);
+                    this.disk_sync.sync_watch(&mut panel, cx);
+                }
             }
             cx.notify();
         }
@@ -462,7 +488,10 @@ pub(super) fn expand_selected(
 pub(super) fn collapse_all(this: &mut Inspector, cx: &mut Context<Inspector>) {
     this.file_tree.listings.collapse_all();
     this.file_tree.display.invalidate_rows();
-    this.sync_disk_watch(cx);
+    {
+        let mut panel = super::super::disk_sync::panel_of!(this);
+        this.disk_sync.sync_watch(&mut panel, cx);
+    }
     cx.notify();
 }
 

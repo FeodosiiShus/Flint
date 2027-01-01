@@ -686,7 +686,9 @@ impl ThreadView {
     /// Files may have changed while the side panel was out of sight.
     pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.review_panel() {
-            inspector.update(cx, |inspector, cx| inspector.read_disk_again(window, cx));
+            inspector.update(cx, |inspector, cx| {
+                crate::inspector::disk_sync::read_disk_again_of(inspector, window, cx);
+            });
         }
     }
 

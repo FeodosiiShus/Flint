@@ -64,7 +64,10 @@ impl PanelToolbar {
 impl Inspector {
     pub(super) fn shown_editor(&self, cx: &App) -> Option<Entity<SplittableEditor>> {
         if let Some(shown_file) = &self.active_file {
-            let tab = self.tabs.iter().find(|tab| &tab.path == shown_file)?;
+            let tab = self
+                .tabs
+                .iter()
+                .find(|tab| tab.path() == shown_file.as_path())?;
             match &tab.content {
                 FileContent::Loaded { editor, .. } => Some(editor.clone()),
                 FileContent::Loading

@@ -871,7 +871,7 @@ fn with_file_actions(tree: Div, cx: &mut Context<Inspector>) -> Div {
             if this.file_actions.is_editing() {
                 let mut parts = ActionParts {
                     tree: &mut this.file_tree,
-                    fs: this.fs.clone(),
+                    fs: this.disk_sync.fs.clone(),
                     root: this.directory.clone(),
                     changes: this.changes.clone(),
                 };

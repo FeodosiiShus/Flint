@@ -1,308 +1,40 @@
-use super::changes_view::{InspectorPathMenu, extend_inspector_path_menu};
-use super::messages::message;
-use super::*;
+//! A loaded file's editor setup, and what its diff is compared against.
+
+use std::sync::Arc;
+
 use editor::{
     Bias, Direction, HiddenDiffHunkRenderer, SelectionEffects, ToPoint as _, scroll::Autoscroll,
 };
-use gpui::WeakEntity;
-use language::{Point, language_settings::SoftWrap};
+use gpui::{App, Context, Entity, WeakEntity, Window};
+use language::language_settings::SoftWrap;
+use language::{Buffer, Point};
 
-impl Inspector {
-    pub(super) fn render_file(&self, tab: &FileTab, cx: &mut Context<Self>) -> AnyElement {
-        let copy_path = tab.path.clone();
-        let flint_path = tab.path.clone();
-        let folder = tab
-            .path
-            .parent()
-            .map(|parent| relative_path(parent, &self.directory))
-            .filter(|folder| !folder.is_empty());
-        let change = self
-            .changes
-            .iter()
-            .find(|change| change.diff.path.as_path() == tab.path.as_path());
-        let editor = match &tab.content {
-            FileContent::Loaded { editor, .. } => Some(editor),
-            FileContent::Loading
-            | FileContent::Image(_)
-            | FileContent::Video(_)
-            | FileContent::Failed(_) => None,
-        };
-        let actions = {
-            let mut actions = h_flex().flex_none().items_center().gap(px(2.));
-            if change.is_some() {
-                if let Some(editor) = editor {
-                    actions = actions
-                        .child(div().flex_none().child(self.change_controls(editor, cx)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(self.diff_style_controls(editor, cx)),
-                        );
-                }
-            }
-            actions.child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .child(named(
-                        "inspector-copy-path",
-                        IconButton::new("inspector-copy-path", IconName::Copy)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Copy Path"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_path.to_string_lossy().into_owned(),
-                                ));
-                            })),
-                    ))
-                    .child(named(
-                        "inspector-open-in-flint",
-                        IconButton::new("inspector-open-in-flint", IconName::ArrowUpRight)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Open in Flint"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(InspectorEvent::OpenInFlint(flint_path.clone(), None));
-                            })),
-                    )),
-            )
-        };
-        let counts = change.and_then(|change| change.counts().lines());
-        let title = h_flex()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .items_center()
-            .gap(px(8.))
-            .child(file_icon(&tab.path, cx))
-            .child(
-                div()
-                    .debug_selector(|| "inspector-file-name".into())
-                    .min_w_0()
-                    .flex_shrink(1.)
-                    .overflow_hidden()
-                    .child(
-                        Label::new(file_name(&tab.path))
-                            .size(LabelSize::Default)
-                            .truncate(),
-                    ),
-            )
-            .when_some(folder, |this, folder| {
-                this.child(
-                    div()
-                        .debug_selector(|| "inspector-file-folder".into())
-                        .min_w_0()
-                        .flex_shrink(1000.)
-                        .overflow_hidden()
-                        .child(
-                            Label::new(folder)
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .truncate(),
-                        ),
-                )
-            })
-            .child(div().flex_1().min_w_0())
-            .children(counts.map(|(added, removed)| {
-                div()
-                    .min_w_0()
-                    .flex_shrink(100.)
-                    .overflow_hidden()
-                    .child(line_counts(added, removed))
-            }));
-        let header = h_flex()
-            .debug_selector(|| "inspector-file-header".into())
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .h(LIST_ROW_HEIGHT)
-            .pl(px(16.))
-            .pr(px(8.))
-            .items_center()
-            .gap(px(8.))
-            .child(title)
-            .child(actions);
-        let body = match &tab.content {
-            FileContent::Loading => div()
-                .size_full()
-                .when(self.loading.placeholder_visible(), |this| {
-                    this.child(loading_message("Loading…"))
-                })
-                .into_any_element(),
-            FileContent::Failed(error) => div()
-                .size_full()
-                .child(message(error.clone()))
-                .into_any_element(),
-            FileContent::Loaded { editor, .. } => {
-                div().size_full().child(editor.clone()).into_any_element()
-            }
-            FileContent::Image(view) => div().size_full().child(view.clone()).into_any_element(),
-            FileContent::Video(view) => div().size_full().child(view.clone()).into_any_element(),
-        };
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .size_full()
-            .overflow_hidden()
-            .child(header)
-            .child(
-                div()
-                    .debug_selector(|| "inspector-file-body".into())
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(body),
-            )
-            .into_any_element()
-    }
+use super::changes_view::{InspectorPathMenu, extend_inspector_path_menu};
+use super::file_tab::FileTab;
+use super::*;
+use crate::thread::DiffState;
 
-    pub(super) fn sync_file_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for index in 0..self.tabs.len() {
-            let Some(tab) = self.tabs.get(index) else {
-                continue;
-            };
-            let path = tab.path.clone();
-            if tab.is_deleted {
-                let change = self
-                    .changes
-                    .iter()
-                    .find(|change| change.diff.path.as_path() == path.as_path());
-                let note = change.and_then(deleted_note);
-                let has_change = change.is_some();
-                if let Some(note) = note {
-                    let note = SharedString::from(note);
-                    let already =
-                        matches!(&tab.content, FileContent::Failed(error) if error == &note);
-                    if !already {
-                        self.set_content(&path, FileContent::Failed(note), cx);
-                    }
-                    continue;
-                }
-                if !has_change {
-                    let missing = SharedString::new_static("The file no longer exists.");
-                    let already = matches!(
-                        &tab.content,
-                        FileContent::Failed(error) if error == &missing
-                    );
-                    if !already {
-                        self.set_content(&path, FileContent::Failed(missing), cx);
-                    }
-                    continue;
-                }
-                if !matches!(
-                    &tab.content,
-                    FileContent::Loaded { .. } | FileContent::Loading
-                ) {
-                    self.read_file_again(&path, window, cx);
-                    continue;
-                }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FileTabPlace {
+    FirstChange,
+    Row(u32),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum FileTabBase {
+    Text,
+    Committed(Arc<crate::thread::FileDiff>),
+}
+
+impl PartialEq for FileTabBase {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text, Self::Text) => true,
+            (Self::Committed(one), Self::Committed(other)) => {
+                Arc::ptr_eq(one, other) || one.old_text == other.old_text
             }
-            let Some(tab) = self.tabs.get(index) else {
-                continue;
-            };
-            let FileContent::Loaded { text_diff, editor } = &tab.content else {
-                continue;
-            };
-            let base = desired_file_base(&self.changes, &path)
-                .or_else(|| tab.synced_base.clone())
-                .unwrap_or(FileTabBase::Text);
-            let revision = tab.text_revision;
-            if tab.synced_base.as_ref() == Some(&base) && tab.synced_text == revision {
-                if tab.place.is_some() {
-                    self.apply_file_place(&path, window, cx);
-                }
-                continue;
-            }
-            let has_entry = self
-                .changes
-                .iter()
-                .any(|change| change.diff.path.as_path() == path.as_path());
-            let buffer = text_diff.buffer.clone();
-            let base_text = base_text(&base, &buffer, cx);
-            let editor_id = editor.entity_id();
-            let editor_handle = editor.downgrade();
-            let editor = editor.clone();
-            if has_entry {
-                let multibuffer = editor.read(cx).rhs_editor().read(cx).buffer().clone();
-                let buffer_id = buffer.read(cx).remote_id();
-                let diff = text_diff.diff.clone();
-                multibuffer.update(cx, |multibuffer, cx| {
-                    if multibuffer.diff_for(buffer_id).is_none() {
-                        multibuffer.add_diff(diff, cx);
-                    }
-                });
-            }
-            let set_base = text_diff.set_base_text(base_text, cx);
-            let task = cx.spawn_in(window, {
-                let path = path.clone();
-                async move |this, cx| {
-                    set_base.await;
-                    this.update_in(cx, |this, window, cx| {
-                        let Some(index) = this.tabs.iter().position(|tab| tab.path == path) else {
-                            return;
-                        };
-                        let same_editor = match &this.tabs[index].content {
-                            FileContent::Loaded { editor, .. } => editor.entity_id() == editor_id,
-                            FileContent::Loading
-                            | FileContent::Image(_)
-                            | FileContent::Video(_)
-                            | FileContent::Failed(_) => false,
-                        };
-                        if !same_editor {
-                            return;
-                        }
-                        this.tabs[index].synced_base = Some(base.clone());
-                        this.tabs[index].synced_text = revision;
-                        if let Some(editor) = editor_handle.upgrade() {
-                            editor.update(cx, |editor, cx| editor.update_split(window, cx));
-                            let inspector = cx.weak_entity();
-                            configure_file_editor_sides(&editor, &path, inspector, cx);
-                        }
-                        this.apply_file_place(&path, window, cx);
-                    })
-                    .log_err();
-                }
-            });
-            if let Some(tab) = self.tabs.get_mut(index) {
-                tab._diff_sync = task;
-            }
+            (Self::Text, Self::Committed(_)) | (Self::Committed(_), Self::Text) => false,
         }
-    }
-
-    pub(super) fn apply_file_place(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pending = self
-            .changes
-            .iter()
-            .find(|change| change.diff.path.as_path() == path)
-            .is_some_and(|change| change.state == DiffState::Pending);
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
-            return;
-        };
-        let Some(place) = tab.place else {
-            return;
-        };
-        if pending && matches!(place, FileTabPlace::FirstChange) {
-            return;
-        }
-        let Some(place) = tab.place.take() else {
-            return;
-        };
-        let FileContent::Loaded { editor, .. } = &tab.content else {
-            tab.place = Some(place);
-            return;
-        };
-        let editor = editor.clone();
-        apply_place_to_editor(&editor, place, window, cx);
     }
 }
 
@@ -487,4 +219,22 @@ pub(super) fn setup_file_editor(
     editor.update(cx, |editor, cx| {
         editor.set_diff_hunk_renderer(Some(Arc::new(HiddenDiffHunkRenderer)), cx);
     });
+}
+
+pub(super) fn apply_place(tab: &mut FileTab, is_pending: bool, window: &mut Window, cx: &mut App) {
+    let Some(place) = tab.diff.place else {
+        return;
+    };
+    if is_pending && matches!(place, FileTabPlace::FirstChange) {
+        return;
+    }
+    let Some(place) = tab.diff.place.take() else {
+        return;
+    };
+    let FileContent::Loaded { editor, .. } = &tab.content else {
+        tab.diff.place = Some(place);
+        return;
+    };
+    let editor = editor.clone();
+    apply_place_to_editor(&editor, place, window, cx);
 }

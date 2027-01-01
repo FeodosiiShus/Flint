@@ -103,7 +103,7 @@ async fn a_file_that_may_be_deleted_has_no_row_until_the_disk_answers(cx: &mut T
         inspector.sync_changes();
         inspector.file_tree.check_deleted_files(
             &inspector.changes.clone(),
-            inspector.fs.clone(),
+            inspector.disk_sync.fs.clone(),
             inspector.changes_view.clone(),
             window,
             cx,

@@ -1114,7 +1114,7 @@ async fn a_deleted_folders_menu_leaves_out_what_cannot_work(cx: &mut TestAppCont
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.file_tree.check_deleted_files(
             &inspector.changes.clone(),
-            inspector.fs.clone(),
+            inspector.disk_sync.fs.clone(),
             inspector.changes_view.clone(),
             window,
             cx,

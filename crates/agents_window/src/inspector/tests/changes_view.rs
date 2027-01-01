@@ -684,7 +684,7 @@ async fn clicking_a_file_name_opens_its_tab_at_that_line(cx: &mut TestAppContext
         inspector
             .tabs
             .iter()
-            .find(|tab| tab.path == path("src/main.rs"))
+            .find(|tab| tab.path() == path("src/main.rs"))
             .and_then(|tab| match &tab.content {
                 FileContent::Loaded { editor, .. } => Some(editor.clone()),
                 FileContent::Loading

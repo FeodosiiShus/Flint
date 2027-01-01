@@ -73,13 +73,17 @@ async fn a_video_stops_when_another_session_is_shown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     draw(&mut cx);
     click_painted("video-play-pause", &mut cx);
-    assert!(inspector.read_with(&cx, |inspector, cx| inspector.is_playing(cx)));
+    assert!(inspector.read_with(&cx, |inspector, cx| {
+        inspector.tabs.iter().any(|tab| tab.is_playing(cx))
+    }));
 
     view.update_in(&mut cx, |this, window, cx| {
         this.activate_session(Some(second), window, cx)
     });
     cx.run_until_parked();
-    assert!(!inspector.read_with(&cx, |inspector, cx| inspector.is_playing(cx)));
+    assert!(!inspector.read_with(&cx, |inspector, cx| {
+        inspector.tabs.iter().any(|tab| tab.is_playing(cx))
+    }));
 }
 
 #[gpui::test]

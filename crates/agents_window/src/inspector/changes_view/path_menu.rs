@@ -26,7 +26,7 @@ pub(in crate::inspector) fn extend_inspector_path_menu(
         (
             inspector.file_tree.deleted.contains(path),
             inspector.directory.clone(),
-            inspector.fs.clone(),
+            inspector.disk_sync.fs.clone(),
         )
     });
     let actions = path_menu_actions(inspector, fs, row);

@@ -164,7 +164,10 @@ impl FolderListings {
                     let pending_rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
                     this.file_tree.display.finish_pending_reveal(&pending_rows);
                     if holds_one_folder {
-                        this.sync_disk_watch(cx);
+                        {
+                            let mut panel = super::super::disk_sync::panel_of!(this);
+                            this.disk_sync.sync_watch(&mut panel, cx);
+                        }
                     }
                     cx.notify();
                 })

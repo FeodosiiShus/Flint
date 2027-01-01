@@ -97,7 +97,7 @@ impl Inspector {
         let change_colors: Vec<Option<Color>> = self
             .tabs
             .iter()
-            .map(|tab| self.file_tree.status_of(&tab.path))
+            .map(|tab| self.file_tree.status_of(tab.path()))
             .collect();
         let file_tabs = file_tabs(
             FileTabsArgs {
@@ -189,18 +189,18 @@ fn file_tabs(args: FileTabsArgs<'_>, cx: &mut Context<Inspector>) -> Vec<PillTab
     tabs.iter()
         .enumerate()
         .map(|(index, tab)| {
-            let is_active = active_file == Some(&tab.path);
+            let is_active = active_file == Some(tab.path());
             let color = ui::pill_tab_label_color(is_active, cx);
             let name = SharedString::from(
-                tab.path
+                tab.path()
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| tab.path.to_string_lossy().into_owned()),
+                    .unwrap_or_else(|| tab.path().to_string_lossy().into_owned()),
             );
-            let is_deleted = tab.is_deleted;
+            let is_deleted = tab.is_deleted();
             let change_color = change_colors.get(index).copied().flatten();
-            let open_path = tab.path.clone();
-            let close_path = tab.path.clone();
+            let open_path = tab.path().to_path_buf();
+            let close_path = tab.path().to_path_buf();
             let close_slot = if is_active {
                 TabCloseSlot::new(icon_scale)
             } else {
@@ -225,7 +225,7 @@ fn file_tabs(args: FileTabsArgs<'_>, cx: &mut Context<Inspector>) -> Vec<PillTab
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_file(open_path.clone(), window, cx)
                 }))
-                .child(file_icon(&tab.path, cx))
+                .child(file_icon(tab.path(), cx))
                 .name(move |_, _| {
                     Label::new(name.clone())
                         .size(LabelSize::Default)

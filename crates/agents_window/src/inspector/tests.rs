@@ -162,7 +162,7 @@ fn listing(inspector: &Inspector, directory: &Path) -> Vec<String> {
 }
 
 fn tab_text(inspector: &Inspector, file: &Path, cx: &App) -> Option<String> {
-    let tab = inspector.tabs.iter().find(|tab| tab.path == file)?;
+    let tab = inspector.tabs.iter().find(|tab| tab.path() == file)?;
     match &tab.content {
         FileContent::Loaded { text_diff, .. } => Some(text_diff.buffer.read(cx).text()),
         FileContent::Loading => Some("<loading>".to_string()),
@@ -173,7 +173,11 @@ fn tab_text(inspector: &Inspector, file: &Path, cx: &App) -> Option<String> {
 }
 
 fn tab_paths(inspector: &Inspector) -> Vec<PathBuf> {
-    inspector.tabs.iter().map(|tab| tab.path.clone()).collect()
+    inspector
+        .tabs
+        .iter()
+        .map(|tab| tab.path().to_path_buf())
+        .collect()
 }
 
 #[gpui::test]
@@ -219,10 +223,13 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
                 inspector
                     .file_tree
                     .listings
-                    .load(inspector.fs.clone(), directory, cx);
+                    .load(inspector.disk_sync.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
     });
     cx.run_until_parked();
@@ -241,10 +248,13 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
                 inspector
                     .file_tree
                     .listings
-                    .load(inspector.fs.clone(), directory, cx);
+                    .load(inspector.disk_sync.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
     });
@@ -1211,10 +1221,13 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
                 inspector
                     .file_tree
                     .listings
-                    .load(inspector.fs.clone(), directory, cx);
+                    .load(inspector.disk_sync.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
     });
     cx.run_until_parked();
@@ -1231,10 +1244,13 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
                 inspector
                     .file_tree
                     .listings
-                    .load(inspector.fs.clone(), directory, cx);
+                    .load(inspector.disk_sync.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
         if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
@@ -1249,10 +1265,13 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
                 inspector
                     .file_tree
                     .listings
-                    .load(inspector.fs.clone(), directory, cx);
+                    .load(inspector.disk_sync.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        {
+            let mut panel = super::disk_sync::panel_of!(inspector);
+            inspector.disk_sync.sync_watch(&mut panel, cx);
+        }
         cx.notify();
         assert!(inspector.file_tree.listings.is_expanded(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
@@ -1431,7 +1450,7 @@ async fn a_folder_the_agent_creates_appears_in_the_tree(cx: &mut TestAppContext)
         inspector
             .file_tree
             .listings
-            .load(inspector.fs.clone(), path("src"), cx)
+            .load(inspector.disk_sync.fs.clone(), path("src"), cx)
     });
     cx.run_until_parked();
 

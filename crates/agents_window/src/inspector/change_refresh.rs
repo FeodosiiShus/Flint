@@ -51,7 +51,7 @@ impl Inspector {
         });
         self.file_tree.check_deleted_files(
             &self.changes.clone(),
-            self.fs.clone(),
+            self.disk_sync.fs.clone(),
             self.changes_view.clone(),
             window,
             cx,
@@ -67,23 +67,28 @@ impl Inspector {
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
         for parent in written_parents {
-            self.file_tree.listings.load(self.fs.clone(), parent, cx);
+            self.file_tree
+                .listings
+                .load(self.disk_sync.fs.clone(), parent, cx);
         }
         for path in edited_files {
-            self.read_file_again(&path, window, cx);
+            let mut panel = super::disk_sync::panel_of!(self);
+            self.disk_sync
+                .read_file_again(&mut panel, &path, window, cx);
         }
         if has_other_files {
             self.file_tree.invalidate_filter_index(cx);
             self.file_tree
                 .ignored
-                .refresh(self.fs.clone(), self.directory.clone(), cx);
+                .refresh(self.disk_sync.fs.clone(), self.directory.clone(), cx);
             self.file_tree.rerun_filter(
                 self.file_tree
-                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                    .search_context_for(self.disk_sync.fs.clone(), self.directory.clone()),
                 cx,
             );
         }
-        self.sync_file_diffs(window, cx);
+        let mut panel = super::disk_sync::panel_of!(self);
+        self.disk_sync.sync_file_diffs(&mut panel, window, cx);
         cx.notify();
     }
 }

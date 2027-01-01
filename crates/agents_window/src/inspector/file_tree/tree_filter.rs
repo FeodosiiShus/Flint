@@ -270,7 +270,7 @@ impl TreeFilter {
                 this.file_tree.display.invalidate_rows();
                 if this.file_tree.filter.take_outdated() {
                     let context = SearchContext {
-                        fs: this.fs.clone(),
+                        fs: this.disk_sync.fs.clone(),
                         root: this.directory.clone(),
                         composer: this.file_tree.composer.clone(),
                     };

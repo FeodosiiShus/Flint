@@ -43,7 +43,7 @@ impl<'a> ActionParts<'a> {
 
 /// Creating, renaming, duplicating, moving and trashing files of the folder
 /// tree, with the field in which a name is typed and the tree's menus.
-pub(super) struct FileActions {
+pub(crate) struct FileActions {
     pub(super) menus: tree_menus::TreeMenus,
     name_field: name_field::NameField,
 }
@@ -56,7 +56,7 @@ impl FileActions {
         }
     }
 
-    pub(super) fn edit(&self) -> Option<&NameEdit> {
+    pub(crate) fn edit(&self) -> Option<&NameEdit> {
         self.name_field.edit()
     }
 

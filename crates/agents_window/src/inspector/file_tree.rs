@@ -280,7 +280,7 @@ impl FileTree {
             if query != this.file_tree.filter.query.as_str() {
                 let context = this
                     .file_tree
-                    .search_context_for(this.fs.clone(), this.directory.clone());
+                    .search_context_for(this.disk_sync.fs.clone(), this.directory.clone());
                 this.file_tree.set_filter(query, context, cx);
             }
         });
@@ -623,7 +623,7 @@ pub(super) fn reveal_path(inspector: &mut Inspector, path: &Path, cx: &mut Conte
         inspector
             .file_tree
             .listings
-            .load(inspector.fs.clone(), directory, cx);
+            .load(inspector.disk_sync.fs.clone(), directory, cx);
     }
     let reveal_rows = inspector.file_tree.tree_rows(
         &inspector.changes.clone(),
@@ -670,6 +670,6 @@ pub(crate) fn show_folder_for(
     folder: Folder,
     cx: &mut Context<Inspector>,
 ) {
-    let fs = inspector.fs.clone();
+    let fs = inspector.disk_sync.fs.clone();
     inspector.file_tree.show_folder(folder, fs, cx);
 }

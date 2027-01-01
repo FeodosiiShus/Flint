@@ -12,7 +12,7 @@ pub(in crate::inspector) enum ValidationState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::inspector) struct NameEdit {
+pub(crate) struct NameEdit {
     pub(in crate::inspector) directory: PathBuf,
     pub(in crate::inspector) replaces: Option<PathBuf>,
     pub(in crate::inspector) is_directory: bool,
@@ -54,11 +54,11 @@ impl NameField {
             window,
             |this: &mut Inspector, _, event: &EditorEvent, window, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
-                    let fs = this.fs.clone();
+                    let fs = this.disk_sync.fs.clone();
                     this.file_actions.validate_name_edit(fs.as_ref(), cx);
                 }
                 if matches!(event, EditorEvent::Blurred) && window.is_window_active() {
-                    let fs = this.fs.clone();
+                    let fs = this.disk_sync.fs.clone();
                     match this.file_actions.confirm_name_edit_on_blur(fs.as_ref(), cx) {
                         BlurOutcome::Ready(ready) => {
                             super::follow_ups::spawn_name_edit(this, ready, window, cx);
@@ -66,7 +66,7 @@ impl NameField {
                         BlurOutcome::Cancel => {
                             let mut parts = ActionParts {
                                 tree: &mut this.file_tree,
-                                fs: this.fs.clone(),
+                                fs: this.disk_sync.fs.clone(),
                                 root: this.directory.clone(),
                                 changes: this.changes.clone(),
                             };

@@ -21,7 +21,7 @@ async fn simple_tree(cx: &mut TestAppContext, tree: serde_json::Value) -> Arc<Fa
 }
 
 fn tab_editor(inspector: &Inspector, file: &Path) -> Option<Entity<SplittableEditor>> {
-    let tab = inspector.tabs.iter().find(|tab| tab.path == file)?;
+    let tab = inspector.tabs.iter().find(|tab| tab.path() == file)?;
     match &tab.content {
         FileContent::Loaded { editor, .. } => Some(editor.clone()),
         FileContent::Loading
@@ -99,7 +99,7 @@ async fn a_deleted_file_in_a_missing_folder_is_struck_out_and_opens_its_text(
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.file_tree.check_deleted_files(
             &inspector.changes.clone(),
-            inspector.fs.clone(),
+            inspector.disk_sync.fs.clone(),
             inspector.changes_view.clone(),
             window,
             cx,
@@ -460,9 +460,12 @@ async fn a_deleted_file_in_a_folder_with_one_subfolder_keeps_its_row(cx: &mut Te
         .await
         .expect("the file is there");
     inspector.update(cx, |inspector, cx| {
-        inspector
-            .file_tree
-            .reload_directory(inspector.fs.clone(), path("."), &path("src"), cx);
+        inspector.file_tree.reload_directory(
+            inspector.disk_sync.fs.clone(),
+            path("."),
+            &path("src"),
+            cx,
+        );
     });
     cx.run_until_parked();
     set_inspector_changes(
@@ -473,7 +476,7 @@ async fn a_deleted_file_in_a_folder_with_one_subfolder_keeps_its_row(cx: &mut Te
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.file_tree.check_deleted_files(
             &inspector.changes.clone(),
-            inspector.fs.clone(),
+            inspector.disk_sync.fs.clone(),
             inspector.changes_view.clone(),
             window,
             cx,
@@ -624,7 +627,7 @@ async fn created_modified_and_deleted_files_show_a_m_d(cx: &mut TestAppContext) 
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.file_tree.check_deleted_files(
             &inspector.changes.clone(),
-            inspector.fs.clone(),
+            inspector.disk_sync.fs.clone(),
             inspector.changes_view.clone(),
             window,
             cx,

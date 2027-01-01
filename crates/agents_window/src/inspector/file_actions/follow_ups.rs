@@ -15,7 +15,7 @@ pub(super) fn reload_directory(
     directory: &Path,
     cx: &mut Context<Inspector>,
 ) {
-    let fs = this.fs.clone();
+    let fs = this.disk_sync.fs.clone();
     let root = this.directory.clone();
     this.file_tree.reload_directory(fs, root, directory, cx);
 }
@@ -31,10 +31,10 @@ pub(super) fn spawn_name_edit(
         failure_message,
         base_directory,
     } = ready;
-    let fs = this.fs.clone();
+    let fs = this.disk_sync.fs.clone();
     let mut parts = ActionParts {
         tree: &mut this.file_tree,
-        fs: this.fs.clone(),
+        fs: this.disk_sync.fs.clone(),
         root: this.directory.clone(),
         changes: this.changes.clone(),
     };
@@ -140,7 +140,10 @@ fn apply_renamed_name_edit(
         reload_directory(this, &base_directory, cx);
     }
     super::super::file_tree::reveal_and_select(this, &to, cx);
-    this.sync_disk_watch(cx);
+    {
+        let mut panel = super::super::disk_sync::panel_of!(this);
+        this.disk_sync.sync_watch(&mut panel, cx);
+    }
     cx.notify();
 }
 
@@ -173,7 +176,7 @@ struct TabMove {
 fn tab_moves(this: &mut Inspector, from: &Path, to: &Path) -> Vec<TabMove> {
     let mut moves = Vec::new();
     for (index, tab) in this.tabs.iter().enumerate() {
-        let Ok(suffix) = tab.path.strip_prefix(from) else {
+        let Ok(suffix) = tab.path().strip_prefix(from) else {
             continue;
         };
         let new_path = if suffix.as_os_str().is_empty() {
@@ -181,7 +184,7 @@ fn tab_moves(this: &mut Inspector, from: &Path, to: &Path) -> Vec<TabMove> {
         } else {
             to.join(suffix)
         };
-        if new_path == tab.path {
+        if new_path == tab.path() {
             continue;
         }
         let buffer = match &tab.content {
@@ -193,7 +196,7 @@ fn tab_moves(this: &mut Inspector, from: &Path, to: &Path) -> Vec<TabMove> {
         };
         moves.push(TabMove {
             index,
-            old_path: tab.path.clone(),
+            old_path: tab.path().to_path_buf(),
             new_path,
             buffer,
         });
@@ -209,12 +212,12 @@ fn apply_tab_move(this: &mut Inspector, tab_move: TabMove, cx: &mut Context<Insp
         buffer,
     } = tab_move;
     if let Some(tab) = this.tabs.get_mut(index) {
-        tab.path = new_path.clone();
+        tab.rename_path(new_path.clone());
     }
     if old_path.extension() != new_path.extension()
         && let Some(buffer) = buffer
     {
-        this.color(buffer, new_path.clone(), cx).detach();
+        this.disk_sync.color(buffer, new_path.clone(), cx).detach();
     }
     if this.active_file.as_deref() == Some(old_path.as_path()) {
         this.active_file = Some(new_path.clone());
@@ -242,7 +245,7 @@ pub(in crate::inspector) fn confirm_trash(
         &["Trash", "Cancel"],
         cx,
     );
-    let fs = this.fs.clone();
+    let fs = this.disk_sync.fs.clone();
     cx.spawn_in(window, async move |this, cx| {
         if answer.await != Ok(0) {
             return;
@@ -278,7 +281,7 @@ fn apply_trash_outcome(
     if !trashed.is_empty() {
         this.file_tree.check_deleted_files(
             &this.changes.clone(),
-            this.fs.clone(),
+            this.disk_sync.fs.clone(),
             this.changes_view.clone(),
             window,
             cx,
@@ -305,7 +308,7 @@ fn close_tabs_under(
     let to_close = this
         .tabs
         .iter()
-        .map(|tab| tab.path.clone())
+        .map(|tab| tab.path().to_path_buf())
         .filter(|tab_path| tab_path.as_path() == path || tab_path.starts_with(path))
         .collect::<Vec<_>>();
     for tab_path in to_close {
@@ -351,13 +354,13 @@ pub(in crate::inspector) fn confirm_name_edit(
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    let fs = this.fs.clone();
+    let fs = this.disk_sync.fs.clone();
     match this.file_actions.confirm_field(fs.as_ref(), cx) {
         ConfirmedNameEdit::Ready(ready) => spawn_name_edit(this, ready, window, cx),
         ConfirmedNameEdit::Cancelled => {
             let mut parts = ActionParts {
                 tree: &mut this.file_tree,
-                fs: this.fs.clone(),
+                fs: this.disk_sync.fs.clone(),
                 root: this.directory.clone(),
                 changes: this.changes.clone(),
             };
@@ -378,7 +381,11 @@ pub(in crate::inspector) fn tree_background_menu(
 }
 
 fn tree_background_args(this: &Inspector, cx: &mut Context<Inspector>) -> BackgroundMenu {
-    BackgroundMenu::new(cx.weak_entity(), this.directory.clone(), this.fs.clone())
+    BackgroundMenu::new(
+        cx.weak_entity(),
+        this.directory.clone(),
+        this.disk_sync.fs.clone(),
+    )
 }
 
 pub(in crate::inspector) fn tree_row_menu(
@@ -388,7 +395,7 @@ pub(in crate::inspector) fn tree_row_menu(
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) -> Entity<ContextMenu> {
-    let deleted = this.file_tree.deleted.contains(path) || !this.fs.path_exists(path);
+    let deleted = this.file_tree.deleted.contains(path) || !this.disk_sync.fs.path_exists(path);
     let targets = paths_for_target(this, path);
     let (copy_path_text, copy_relative_text) = copy_texts(&targets, &this.directory);
     let menu = RowMenu {
@@ -396,7 +403,7 @@ pub(in crate::inspector) fn tree_row_menu(
         is_directory,
         deleted,
         directory: this.directory.clone(),
-        actions: path_menu_actions_for(cx.weak_entity(), this.fs.clone()),
+        actions: path_menu_actions_for(cx.weak_entity(), this.disk_sync.fs.clone()),
         copy_path_text,
         copy_relative_text,
         targets,
@@ -406,7 +413,9 @@ pub(in crate::inspector) fn tree_row_menu(
 
 fn paths_for_target(this: &Inspector, target: &Path) -> Vec<PathBuf> {
     let selected = this.file_tree.selection.selected_present(&|path: &Path| {
-        this.file_tree.deleted.still_present(this.fs.as_ref(), path)
+        this.file_tree
+            .deleted
+            .still_present(this.disk_sync.fs.as_ref(), path)
     });
     if selected.iter().any(|path| path == target) {
         selected
@@ -432,7 +441,10 @@ fn copy_texts(paths: &[PathBuf], directory: &Path) -> (String, String) {
 pub(super) fn collapse_all_folders(this: &mut Inspector, cx: &mut Context<Inspector>) {
     this.file_tree.listings.collapse_all();
     this.file_tree.display.invalidate_rows();
-    this.sync_disk_watch(cx);
+    {
+        let mut panel = super::super::disk_sync::panel_of!(this);
+        this.disk_sync.sync_watch(&mut panel, cx);
+    }
     cx.notify();
 }
 

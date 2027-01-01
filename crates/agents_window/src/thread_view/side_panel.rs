@@ -114,7 +114,12 @@ impl ThreadView {
     pub(super) fn sync_panel_on_screen(&self, cx: &mut Context<Self>) {
         if let Some(inspector) = &self.inspector {
             let on_screen = self.review_open && self.thread.read(cx).is_on_screen();
-            inspector.update(cx, |inspector, cx| inspector.set_on_screen(on_screen, cx));
+            inspector.update(cx, |inspector, cx| {
+                if !on_screen {
+                    crate::inspector::file_tab::inspector_pause_all(inspector, cx);
+                }
+                crate::inspector::disk_sync::set_on_screen_of(inspector, on_screen, cx);
+            });
         }
     }
 }
