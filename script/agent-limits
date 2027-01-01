@@ -1,63 +1,119 @@
 #!/usr/bin/env bash
-# Which types and functions have more fields or parameters than our lints allow. For script/agent-task:
-# the lints run only in CI, and a session that heard of them there had planned its change without them.
+# Which types and functions have more fields, methods or parameters than our lints allow. For script/agent-task:
+# the lints run only in CI, a quarter of an hour later, and what they find there costs the change another round.
+# Most of the candidates that they rejected on 2027-01-01 had added a method to a type with too many.
+# script/agent-limits.yml says what only the lints know, because they know the types.
 #
-# Usage: script/agent-limits <commit to compare with>   what the change touches, as the check in CI counts it
+# Usage: script/agent-limits <commit to compare with>   what CI would reject in the change
 #        script/agent-limits --types <folder>...        every type that is over a limit already
 set -euo pipefail
 
-rules="$(cd "$(dirname "$0")" && pwd)/agent-limits.yml"
+here="$(cd "$(dirname "$0")" && pwd)"
 if ! command -v ast-grep > /dev/null; then exit; fi
 
-# scan <crate>...: one line for each finding, "file<tab>first line<tab>last line<tab>rule<tab>message<tab>name of the type"
-scan() {
-    ast-grep scan --rule "$rules" --json=stream "$@" | jq --slurp --raw-output '
-        def type: .metaVariables.single.TYPE.text | sub("<(.|\n)*"; "") | sub(".*::"; "");
-        def of_crate: [(.file | sub("/src/.*"; "")), type];
-        def line($rule; $message; $name):
-            [.file, .range.start.line + 1, .range.end.line + 1, $rule, $message, $name] | @tsv;
-        (map(select(.ruleId == "method")) | group_by(of_crate) | map({
-            key: (.[0] | of_crate | tojson),
-            # A method can stand there twice, once for each platform.
-            value: (map(.metaVariables.single.NAME.text) | unique | length)
-        }) | from_entries) as $methods
-        | (map(select(.ruleId == "type")) | group_by(of_crate) | .[] | select(length == 1) | .[0]
-            | ($methods[of_crate | tojson] // 0) as $count | select($count > 20)
-            | line("too_many_methods"; "\(type) has \($count) methods, over all files of the crate, and may have 20. Move state together with its methods into a type of its own that it owns. Methods that only call the other type count as well."; type)),
-        (.[] | select(.message != "")
-            | line(.ruleId; .message; (.text | capture("(^|\\n)\\s*(pub(\\([^)]*\\))?\\s+)?(struct\\s+|trait\\s+)?(?<name>[A-Z]\\w*)").name? // "")))'
+# over_the_limits <folder or file>...: one JSON object for each finding of the lints, old ones too
+over_the_limits() {
+    ast-grep scan --rule "${here}/agent-limits.yml" --report-style short --color never "$@" |
+        LC_ALL=C sort --field-separator : --key 1,1 --key 2,2n --key 3,3n |
+        jq --null-input --raw-input --compact-output '
+        # The files that the compiler sees together: those of a crate, or of one program with tests.
+        def crate: .file | split("/") | if .[2] == "src" then .[:2] else .[:4] end | join("/");
+        def index_by(key): group_by(key) | map({key: (.[0] | key), value: .}) | from_entries;
+        def over($limit; $rule; $what; $counted; $methods): ($counted | length) as $count
+            | select($count > $limit) | {$rule, file, line, column, $what, $count, $limit, $methods};
+
+        # Each line is a part of the code. Fields and parameters follow the part that owns them.
+        [foreach inputs as $text ({owner: 0};
+            ($text | split(": help[part]: ") | (.[0] | split(":")) as [$file, $line, $column]
+                | (.[1] | fromjson | with_entries(select(.value != ""))) + {$file, line: ($line | tonumber), column: ($column | tonumber)}) as $part
+            | if $part.field or $part.parameter then . else .owner += 1 end
+            | .enum = ($part.type // .enum)
+            | .part = $part + {owner, enum};
+            .part)]
+        # The file behind "#[cfg(windows)] mod other;" is for another system as well.
+        | map(select(.elsewhere) | (.file | sub("[^/]*$"; ""), sub("\\.rs$"; "/")) + .elsewhere + (".rs", "/")) as $elsewhere
+        | map(select(.file as $file | $elsewhere | any(. as $start | $file | startswith($start)) | not))
+        | group_by(.owner) | map(.[0] + {fields: map(.field // empty | .[1:]), parameters: map(.parameter // empty | .[1:])})
+
+        # With "type Pair = (u32, u32)" a Pair is two parameters, and with "type Maybe<T> = Option<T>" a Maybe is an Option.
+        | (map(select(.alias)) | index_by("\(crate) \(.alias)")) as $aliases
+        | def meant($crate; $depth): $aliases["\($crate) \(.)"] as $alias
+            | if $alias == null or $depth == 0 then . else $alias[0].parameters[] | meant($crate; $depth - 1) end;
+
+        # The methods of a type can be in many files. Where two types have its name, it is the one in the same
+        # file or in a module above. If neither is, only the compiler knows, and both get the method.
+        (map(select(.struct or .type)) | index_by("\(crate) \(.struct // .type)")) as $types
+        | (map(select(.of) | . as $method | $types["\(crate) \(.of | sub("<.*"; "") | sub(".*::"; ""))"] // []
+            | map(select(.file == $method.file)) as $here
+            | map(select((.file | rtrimstr("/mod.rs") | rtrimstr(".rs") | . + "/") as $module | $method.file | startswith($module))) as $above
+            | if $here != [] then $here | map(select(.owner < $method.owner)) | last // $here[0]
+                elif $above != [] then $above | max_by(.file | length)
+                else .[] end
+            | $method + {type: (.owner | tostring)}) | index_by(.type)) as $methods
+        | (map(select(.in)) | index_by("\(.file) \(.in)")) as $required
+
+        | .[] | crate as $crate | if .function or .closure then
+                (if .closure then "closure" elif .of then "method `\(.function)`" elif .in then "trait method `\(.function)`" else "function `\(.function)`" end) as $what
+                | over(3; "too_many_parameters"; $what; [.parameters[] | meant($crate; 9)]; [])
+            elif .struct or .variant then
+                (if .struct then "struct \(.struct)" else "variant \(.enum)::\(.variant)" end) as $what
+                # macOS dictates this one, and the lint lets it pass by its name.
+                | (select(.struct != "RusageInfoV4Prefix") | over(10; "too_many_fields"; $what; .fields; [])),
+                over(3; "too_many_optional_fields"; $what; [.fields[] | meant($crate; 9) | select(. == "Option")]; [])
+            else empty end,
+            # What stands twice in one block is there once for each system or feature.
+            (select(.struct or .type) | ($methods[.owner | tostring] // []) as $own
+                | over(20; "too_many_methods"; "type `\(.struct // .type)`"; $own | unique_by([.of, .function]); $own)),
+            (select(.trait) | ($required["\(.file) \(.trait)"] // []) as $own
+                | over(10; "too_many_methods"; "trait `\(.trait)`"; $own | unique_by(.function); $own))'
 }
 
 if [ "$1" = "--types" ]; then
     shift
-    scan "$@" | awk -F '\t' '$4 != "too_many_parameters" { print $1 ":" $2 ": " $6 }' | sort --unique --version-sort
+    # First what it means for a plan, and last the name.
+    over_the_limits "$@" | jq --slurp --raw-output '
+        map(select(.rule != "too_many_parameters")) | group_by([.file, .line])[]
+        | map("\(.count) \(.rule | ltrimstr("too_many_") | gsub("_"; " ")) (limit \(.limit))") as $counts
+        | (map(if .rule == "too_many_methods" then "no method" else "no field" end) | unique | join(" and ")) as $forbidden
+        | "\($counts | join(", ")), so add \($forbidden): \(.[0] | "\(.file):\(.line): \(.what | split(" ") | last | gsub("`"; ""))")"'
     exit
 fi
 
+# The one that decides in CI what is new. The workflow "Agent task" copies only script/, so there it comes
+# from the repository of the task, like the linters of script/agent-checks.
+is_new="${here}/../tooling/fast-lints/bin/new-violations.js"
+if [ ! -f "$is_new" ]; then is_new="tooling/fast-lints/bin/new-violations.js"; fi
+
 # Also files that Git doesn't know yet. An index of its own, because the other one belongs to the task.
-GIT_INDEX_FILE="$(mktemp)"
-export GIT_INDEX_FILE
-trap 'rm -f "$GIT_INDEX_FILE"' EXIT
-git read-tree HEAD
+index="$(mktemp)"
+trap 'rm -f "$index"' EXIT
+cp "$(git rev-parse --git-path index)" "$index"
+export GIT_INDEX_FILE="$index"
 git add --all
-# One line for each changed place: "file<tab>first line<tab>last line". Where lines only went away, the one above.
-changed="$(git diff --cached --find-renames --diff-filter=d --unified=0 --no-color --no-ext-diff "$1" -- '*.rs' ':!tooling/lints/ui' ':!tooling/lints/test_fixture' | awk '
-    /^\+\+\+ / { file = substr($0, 7); if (substr($0, 5) == "/dev/null") file = ""; next }
-    /^@@ / {
-        if (file == "") next
-        split(substr($3, 2), at, ",")
-        count = at[2] == "" ? 1 : at[2]
-        print file "\t" at[1] "\t" at[1] + (count ? count - 1 : 0)
-    }')"
+# Whole crates, because the methods of a type can be in many files. CI checks nothing outside of crates/.
+changed="$(git diff --cached --name-only --diff-filter=d "$1" -- 'crates/*.rs' |
+    sed -E 's,^(crates/[^/]+)/src/.*,\1,; s,^(([^/]+/){3}[^/]+)/.*,\1,' | sort -u)"
 if [ -z "$changed" ]; then exit; fi
-# Whole crates, because the methods of a type can be in many files.
-mapfile -t crates < <(cut -f 1 <<< "$changed" | sed -E 's,/src/.*,,' | sort -u)
-scan "${crates[@]}" |
-    awk -F '\t' '
-        FNR == NR { places[++number] = $0; next }
-        {
-            for (i = 1; i <= number; i++) {
-                split(places[i], place, "\t")
-                if (place[1] == $1 && place[2] <= $3 && place[3] >= $2) { print $1 ":" $2 ": " $4 ": " $5; next }
-            }
-        }' <(echo "$changed") - | sort --version-sort
+mapfile -t crates <<< "$changed"
+
+# In the form in which the compiler gives its findings to the one in CI. That one puts the advice for people
+# behind ours, so a tab shows where to cut it off.
+findings="$(over_the_limits "${crates[@]}" | jq --compact-output '
+    def span: {file_name: .file, line_start: .line, line_end: .line, column_start: .column, column_end: (.column + (.function // "" | length))};
+    {
+        too_many_fields: "leave its definition as it was, or group what belongs together into types of their own until it keeps the limit. Each change of a line in it counts, not only a new field.",
+        too_many_optional_fields: "leave its definition as it was, or group what is present or absent together into types of their own, such as an enum whose variants hold what exists in that state. Each change of a line in it counts.",
+        too_many_parameters: "put values that belong together in a type of their own, or make it a method on the type that owns them. A tuple counts as its elements, self, window and cx do not count, and an old function counts when a line in it changed.",
+        too_many_methods: "add no method to it, and move none to another file or `impl` block, which counts as adding. Write a free function, or move state and its methods into a type of its own that `self` owns."
+    }[.rule] as $advice
+    | {reason: "compiler-message", message: {
+        level: "warning", code: {code: .rule},
+        rendered: "warning: \(.what) has \(.count) \(.rule | ltrimstr("too_many_") | gsub("_"; " ")), limit \(.limit): \($advice)\tCI\n--> \(.file):\(.line)\n",
+        spans: [(span + {is_primary: true}), (.methods[] | span + {is_primary: false})]
+    }}')"
+# It ends with an error for each finding, but also if it failed itself.
+said="$(node "$is_new" "$1" 2>&1 <<< "$findings")" || true
+sed -nE 's/^error: (.*)\tCI.*/\1/p' <<< "$said" | sort --version-sort
+failure="$(grep -vE $'\tCI|^-->|^error: [0-9]+ findings? of |^$' <<< "$said")" || exit 0
+echo "$failure" >&2
+exit 1

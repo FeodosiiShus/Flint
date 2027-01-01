@@ -1,79 +1,125 @@
-# The limits of our lints for fields and parameters, as far as the text shows them. The lints in
-# tooling/lints know the types and decide in CI. These answer within a second while the code is written.
-id: too_many_fields
+# The parts of the code that our limits count, for script/agent-limits: what owns them, such as a struct
+# or a function, and after it each of its fields or parameters. The lints in tooling/lints know the types
+# and decide in CI. This sees only the text, but answers within seconds while the code is written.
+#
+# What the text doesn't show, and what happens then:
+# - What a macro writes, or gets as its argument, isn't counted. The lints count methods from a macro.
+# - An alias from another crate is one parameter, and no Option.
+# - In a closure, "window" and "cx" without a type are taken for what they are called, and "_" isn't counted.
+# - In a crate that is as a whole for another system, such as gpui_macos, everything is counted.
+id: part
 language: Rust
-severity: warning
-message: a type has at most 10 fields, and who touches one that has more splits it. Group what belongs together into types of their own.
-rule:
-  any: [{ kind: struct_item }, { kind: enum_variant }]
-  has:
-    field: body
-    has: { kind: field_declaration, nthChild: { position: 11, ofRule: { kind: field_declaration } } }
----
-id: too_many_optional_fields
-language: Rust
-severity: warning
-message: a type has at most 3 Option fields, and who touches one that has more splits it. Write an enum whose variants hold what exists in that state.
+severity: hint
+# A variable that didn't match stays empty.
+message: '{"struct":"$STRUCT","type":"$TYPE","variant":"$VARIANT","trait":"$TRAIT","alias":"$ALIAS","function":"$FUNCTION","closure":"$NAMED","of":"$IMPLEMENTED","in":"$IN","field":"$FIELD_NAME$PLAIN","parameter":"$PARAMETER_NAME","elsewhere":"$MODULE"}'
+transform:
+  NAMED: { replace: { source: $CLOSURE, replace: '[\s\S]+', by: closure } }
+  # With the types in "<...>": two blocks for one type may each have a method "new".
+  IMPLEMENTED: { replace: { source: $IMPL, replace: '[^\w:<>,&]+', by: '' } }
+  PLAIN: { replace: { source: $NO_OPTION, replace: '[\s\S]+', by: '=' } }
+  # "=Option" for "std::option::Option<u32>", and "=" for a type without a name, such as "&str".
+  FIELD_NAME: { replace: { source: $FIELD, replace: &name '^(?:(?:::)?(?:\w+::)*(\w+)(?:\s*<[\s\S]*)?|[\s\S]+)$', by: '=$1' } }
+  PARAMETER_NAME: { replace: { source: $PARAMETER, replace: *name, by: '=$1' } }
 utils:
-  optional: { kind: field_declaration, has: { field: type, regex: '^((std|core)::option::)?Option\s*<' } }
-rule:
-  any: [{ kind: struct_item }, { kind: enum_variant }]
-  has:
-    field: body
-    has: { matches: optional, nthChild: { position: 4, ofRule: { matches: optional } } }
----
-id: too_many_parameters
-language: Rust
-severity: warning
-message: a function has at most 3 parameters besides self, window and cx, also an old one that is touched. Make a type of the values that belong together, or a method on the type that owns them.
-utils:
-  counted:
-    kind: parameter
-    not:
-      has:
-        field: type
-        regex: '^(&\s*(''\w+\s+)?(mut\s+)?)?(gpui::)?(Window|App|TestApp|(Async|Test|VisualTest|VisualTestApp|BenchApp|BenchWindow|HeadlessApp)Context|AsyncApp|AsyncWindowContext|TestAppContext|Context\s*<[\s\S]*>)$'
-rule:
-  any: [{ kind: function_item }, { kind: function_signature_item }]
-  has:
-    field: parameters
-    has: { matches: counted, nthChild: { position: 4, ofRule: { matches: counted } } }
-  not:
+  # The type of a field, also of one without a name.
+  held: { inside: { field: type, kind: ':is(field_declaration, ordered_field_declaration_list)' } }
+  own_option: { regex: ^Option\b, inside: { stopBy: end, has: { kind: enum_item, has: { field: name, regex: ^Option$ } } } }
+  # Dylint runs on Linux, and never sees what is only for another system.
+  for_another_system:
     any:
-      # The trait dictates it, and what is declared as extern comes from outside.
-      - inside: { kind: declaration_list, inside: { kind: impl_item, has: { field: trait, regex: . } } }
-      - inside: { kind: declaration_list, inside: { kind: foreign_mod_item } }
+      - regex: '^#!?\[cfg\((all\(([^()]*, )?)?((target_os|target_family) = "(macos|ios|windows|freebsd|android|wasi|wasm)"|windows)[,)]'
+      - regex: '^#!?\[cfg\(any\(((target_os|target_family) = "(macos|ios|windows|freebsd|android|wasi|wasm)"(, )?)+\)\)\]$'
+      - regex: '^#!?\[cfg\(not\((unix|target_os = "linux"|any\(.*(unix|"linux").*\))\)\)\]$'
+  elsewhere:
+    any:
+      - follows:
+          all: [{ kind: attribute_item }, { matches: for_another_system }]
+          stopBy: { not: { kind: ':is(attribute_item, line_comment, block_comment)' } }
+      - has: { all: [{ kind: inner_attribute_item }, { matches: for_another_system }] }
+  bound_to_a_name:
+    any:
+      - inside: { field: value, kind: ':is(let_declaration, field_initializer)' }
+      - inside: { field: right, kind: assignment_expression }
+      - inside: { kind: ':is(reference_expression, parenthesized_expression, block)', matches: bound_to_a_name }
+  parameters_of_a_named_closure:
+    kind: closure_parameters
+    inside: { kind: closure_expression, matches: bound_to_a_name, not: { regex: ^async\b } }
+  # By a trait, or by the other side of an "extern".
+  dictated:
+    any:
+      - { kind: function_type }
       - has: { kind: function_modifiers, regex: extern }
----
-id: too_many_methods
-language: Rust
-severity: warning
-message: a trait has at most 10 methods, and who touches one that has more splits it.
+      - inside: { kind: declaration_list, inside: { any: [{ kind: foreign_mod_item }, { kind: impl_item, has: { field: trait, regex: . } }] } }
+  alias: { kind: type_item, not: { inside: { kind: declaration_list, inside: { kind: ':is(impl_item, trait_item)' } } } }
+  # A tuple is as many parameters as it has elements.
+  passed:
+    any:
+      - inside:
+          field: type
+          kind: parameter
+          not: { has: { field: pattern, kind: self } }
+          inside: { any: [{ kind: parameters, not: { inside: { matches: dictated } } }, { matches: parameters_of_a_named_closure }] }
+      - inside: { field: type, matches: alias }
+      - inside: { kind: tuple_type, matches: passed }
+  passed_without_type:
+    any:
+      - inside: { matches: parameters_of_a_named_closure }
+      - inside: { kind: tuple_pattern, matches: passed_without_type }
+  is_a_context: { kind: trait_bounds, has: { regex: '^((gpui|crate|super)::)*AppContext$' } }
+  context:
+    any:
+      - regex: '^(&\s*(''\w+\s+)?(mut\s+)?)*((gpui|ui|crate|super|self)::)*(Window|App|AsyncApp|AsyncWindowContext|TestApp|TestAppContext|VisualTestContext|VisualTestAppContext|HeadlessAppContext|(BenchAppContext|BenchWindowContext)(\s*<[^<>]*>)?)$'
+      # Not "Context" or "Context<'_>", which are types of somebody else.
+      - regex: '^(&\s*(''\w+\s+)?(mut\s+)?)*((gpui|ui|crate|super|self)::)*Context\s*<\s*(''\w+\s*,\s*)?[^''\s][\s\S]*>$'
+      - regex: '^(&\s*(''\w+\s+)?(mut\s+)?)*\(?\s*impl\s+([^<>]*\+\s*)?((gpui|crate|super)::)*AppContext\b'
+      - all:
+          - any: [{ kind: type_identifier, pattern: $C }, { kind: reference_type, has: { field: type, kind: type_identifier, pattern: $C } }]
+          - inside: { stopBy: end, kind: parameters }
+          - inside:
+              stopBy: end
+              any:
+                - has: { field: type_parameters, has: { all: [{ has: { field: name, pattern: $C } }, { has: { matches: is_a_context } }] } }
+                - has: { kind: where_clause, has: { all: [{ has: { field: left, pattern: $C } }, { has: { matches: is_a_context } }] } }
 rule:
-  kind: trait_item
-  has:
-    field: body
-    has: { matches: method, nthChild: { position: 11, ofRule: { matches: method } } }
-utils:
-  method: { any: [{ kind: function_item }, { kind: function_signature_item }] }
----
-# No findings: script/agent-limits counts the methods of a type over all files of its crate with these two.
-id: method
-language: Rust
-severity: hint
-rule:
-  kind: function_item
-  has: { field: name, pattern: $NAME }
-  inside:
-    kind: declaration_list
-    inside:
-      kind: impl_item
-      has: { field: type, pattern: $TYPE }
-      not: { has: { field: trait, regex: . } }
----
-id: type
-language: Rust
-severity: hint
-rule:
-  any: [{ kind: struct_item }, { kind: enum_item }, { kind: union_item }]
-  has: { field: name, pattern: $TYPE }
+  all:
+    - any:
+        - all:
+            - kind: identifier
+            - inside: { field: name, kind: ':is(function_item, function_signature_item, enum_variant, mod_item)' }
+            - any:
+                - all: [{ inside: { kind: enum_variant } }, { pattern: $VARIANT }]
+                - all: [{ inside: { kind: mod_item, matches: elsewhere, not: { has: { field: body, regex: . } } } }, { pattern: $MODULE }]
+                - all:
+                    - inside:
+                        kind: ':is(function_item, function_signature_item)'
+                        any:
+                          - inside: { kind: declaration_list, inside: { kind: impl_item, not: { has: { field: trait, regex: . } }, has: { field: type, pattern: $IMPL } } }
+                          - inside: { kind: declaration_list, inside: { kind: trait_item, has: { field: name, pattern: $IN } } }
+                          - regex: .
+                    - pattern: $FUNCTION
+        - all:
+            - kind: type_identifier
+            - inside: { field: name, kind: ':is(struct_item, enum_item, union_item, trait_item, type_item)' }
+            - any:
+                - all: [{ inside: { kind: struct_item } }, { pattern: $STRUCT }]
+                - all: [{ inside: { kind: ':is(enum_item, union_item)' } }, { pattern: $TYPE }]
+                - all: [{ inside: { kind: trait_item } }, { pattern: $TRAIT }]
+                - all: [{ inside: { matches: alias } }, { pattern: $ALIAS }]
+        - all: [{ matches: parameters_of_a_named_closure }, { pattern: $CLOSURE }]
+        - all:
+            - kind: &type ':is(type_identifier, scoped_type_identifier, generic_type, primitive_type, reference_type, pointer_type, array_type, function_type, abstract_type, dynamic_type, bounded_type, unit_type, never_type, macro_invocation)'
+            - inside: { field: type, kind: ':is(parameter, type_item, field_declaration, ordered_field_declaration_list)' }
+            - any:
+                - all: [{ matches: passed }, { not: { matches: context } }, { pattern: $PARAMETER }]
+                - all: [{ matches: held }, { matches: own_option }, { pattern: $NO_OPTION }]
+                - all: [{ matches: held }, { pattern: $FIELD }]
+        - all: [{ kind: *type }, { inside: { kind: tuple_type, matches: passed } }, { not: { matches: context } }, { pattern: $PARAMETER }]
+        - all: [{ kind: tuple_type }, { matches: held }, { pattern: $FIELD }]
+        - all:
+            - kind: ':is(identifier, mut_pattern, ref_pattern, reference_pattern, struct_pattern, tuple_struct_pattern, slice_pattern)'
+            - inside: { kind: ':is(closure_parameters, tuple_pattern)' }
+            - { matches: passed_without_type }
+            - not: { regex: ^_?(window|cx)$ }
+            - pattern: $PARAMETER
+    # Except a module, which is named here because its file is for another system.
+    - any: [{ kind: identifier, inside: { kind: mod_item } }, { not: { any: [{ matches: elsewhere }, { inside: { stopBy: end, matches: elsewhere } }] } }]
