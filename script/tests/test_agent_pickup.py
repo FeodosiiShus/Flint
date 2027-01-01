@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections import defaultdict
 from pathlib import Path
 
 from script_loader import SCRIPT_DIRECTORY
@@ -46,11 +47,13 @@ if arguments[:2] == ["api", "graphql"]:
     if number not in issues:
         sys.exit("gh: Could not resolve to an Issue")
     issue = issues[number]
+    asked = re.search("itemTypes: [[]([A-Z_, ]+)[]]", call)[1].split(", ")
+    kinds = {"LabeledEvent": "LABELED_EVENT", "RenamedTitleEvent": "RENAMED_TITLE_EVENT"}
     answer = {
         "number": int(number), "state": issue["state"], "title": issue["title"], "body": issue["body"],
         "lastEditedAt": issue["lastEditedAt"], "labels": {"nodes": [{"name": name} for name in issue["labels"]]},
         "blockedBy": {"nodes": [{"number": other, "state": issues[str(other)]["state"]} for other in issue["blockedBy"]]},
-        "timelineItems": {"nodes": issue["events"]}}
+        "timelineItems": {"nodes": [event for event in issue["events"] if kinds[event["__typename"]] in asked]}}
     print(json.dumps({"data": {"repository": {"issue": answer}}}))
     # What somebody does just after this was read.
     issue.update(state.get("then", {}).pop(number, {}))
@@ -99,14 +102,16 @@ def evaluate(expression, context):
         translate, expression.strip())
 
     def get(path):
+        # For GitHub, what isn't there is the empty string.
         value = context
         for part in path.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
+            value = value.get(part, "") if isinstance(value, dict) else ""
         return {"true": True, "false": False}.get(path, value)
 
     return eval(python.strip(), {"__builtins__": {}}, {
         "get": get, "cancelled": lambda: False, "format": lambda form, *values: form.format(*map(text, values)),
-        "fromJSON": json.loads})
+        "fromJSON": lambda written: json.loads(
+            written, object_hook=lambda found: defaultdict(str, found))})
 
 
 def render(template, context):
@@ -184,8 +189,12 @@ class AgentPickupTest(unittest.TestCase):
                 continue
             if "uses" in step:
                 if step["uses"].startswith("actions/upload-artifact@"):
-                    run = self.read()["runs"][str(context["github"]["run_id"])]
-                    run["artifacts"].append(render(step["with"]["name"], context))
+                    if self.read().get("no_uploads"):
+                        if not render(step.get("continue-on-error", False), context):
+                            result = "failure"
+                        continue
+                    self.state["runs"][str(context["github"]["run_id"])]["artifacts"].append(
+                        render(step["with"]["name"], context))
                     self.save()
                 continue
             ran = self.run_step(step, context)
@@ -214,6 +223,13 @@ class AgentPickupTest(unittest.TestCase):
 
     def play(self, event, inputs, switch="true", sender=OWNER, actor=OWNER, triggering_actor=None, payload=None, run=None):
         """A run up to its tasks. It goes on running until `finish`."""
+        # GitHub starts nothing that `on` doesn't name. Ruby reads that key as true.
+        triggers = self.workflow["true"]
+        self.assertIn(event, triggers)
+        if event == "issues":
+            self.assertEqual(triggers[event], {"types": ["labeled"]})
+        else:
+            self.assertLessEqual(set(inputs), set(triggers[event]["inputs"]))
         self.log = ""
         (self.root / "summary").write_text("")
         if run is None:
@@ -292,7 +308,7 @@ class AgentPickupTest(unittest.TestCase):
         task = automatic["tasks"]["13"]
         self.assertEqual(
             [task[name] for name in ("merge", "ref", "task", "model", "effort", "review_effort")],
-            [True, "main", None, "muse-ember-1.1", "medium", "high"])
+            [True, "main", "", "muse-ember-1.1", "medium", "high"])
         pick = self.workflow["jobs"]["pick"]
         self.assertEqual(pick["concurrency"], {"group": "agent-pickup", "queue": "max"})
         self.assertEqual(self.workflow["jobs"]["task"]["concurrency"]["queue"], "max")
@@ -429,9 +445,25 @@ class AgentPickupTest(unittest.TestCase):
         self.assertEqual(run["tasks"]["dock"]["group"], f"agent-task-{run['id']}")
         self.assertEqual(run["title"], "Agent task: dock")
         # What goes wrong with the record for the pickup doesn't stop it.
-        self.read()["broken"] = "actions/"
+        self.read()["no_uploads"] = True
         self.save()
         self.assertEqual(list(self.dispatch(issue="11")["tasks"]), ["11"])
+
+    def test_a_run_counts_also_while_it_waits(self):
+        for status in ("requested", "waiting", "pending", "queued", "in_progress"):
+            with self.subTest(status):
+                self.read()["runs"] = {"7": {"status": status, "artifacts": ["agent-holds-auto-8-9", "live-issue-8-1"]}}
+                self.save()
+                self.approved(11)
+                self.assertEqual(self.labeled(11)["tasks"], {})
+
+    def test_a_record_that_fails_starts_no_automatic_task(self):
+        self.approved(11)
+        self.read()["no_uploads"] = True
+        self.save()
+        with self.assertRaisesRegex(AssertionError, "failure"):
+            self.labeled(11)
+        self.assertEqual(self.labels(11), ["agent-ready"])
 
     def test_a_pickup_that_cannot_count_starts_nothing(self):
         self.approved(11)
