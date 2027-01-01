@@ -41,7 +41,7 @@ fn keep_conversation(window: &mut TestWindow, id: ThreadId, messages: &[&str]) {
     window.cx.update(|_, cx| {
         ThreadStore::global(cx)
             .read(cx)
-            .save_transcript(id, TranscriptTail::of_stopped(&entries, None, &[]))
+            .save_transcript(id, TranscriptTail::of(&entries))
     });
     window.draw();
 }

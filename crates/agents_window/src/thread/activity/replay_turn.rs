@@ -104,6 +104,25 @@ impl AgentThread {
         source == Some("steer") || id.is_some_and(|id| id.starts_with("steer-"))
     }
 
+    /// Routes a replay update: work shown while loading opens a turn in
+    /// the replay, so a user message after it joined that turn; a turn-end
+    /// the agent sends in the replay closes it again.
+    pub(in crate::thread) fn note_replay_update(&mut self, update: &SessionUpdate) {
+        if matches!(
+            update,
+            SessionUpdate::AgentMessageChunk(_)
+                | SessionUpdate::AgentThoughtChunk(_)
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::ToolCallUpdate(_)
+                | SessionUpdate::Plan(_)
+                | SessionUpdate::SessionMessage(_)
+        ) {
+            self.note_replay_work();
+        } else {
+            self.note_replay_boundary(update);
+        }
+    }
+
     pub(in crate::thread) fn push_user_entry(&mut self, text: impl Into<SharedString>) {
         self.entries.push(ThreadEntry::User { text: text.into() });
     }

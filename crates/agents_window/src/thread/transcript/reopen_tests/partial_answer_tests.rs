@@ -47,13 +47,15 @@ fn tail_of(thread: &Entity<AgentThread>, cx: &mut TestAppContext) -> TranscriptT
 }
 
 /// A reopen whose stored seam is cleared, replaying a failed turn's work,
-/// then a turn-end, a genuine prompt and a message steered into it. The
-/// seam saved afterwards must come from the replay itself: the genuine
-/// prompt is a start, the steered message is not.
+/// then a turn-end, a genuine prompt and a message steered into it. Returns
+/// what the user sees and the conversation kept again afterwards, so a
+/// second reopen can show whether the seam saved from the replay itself —
+/// the genuine prompt recorded, the steered message not — kept the stopped
+/// answer under its own prompt.
 fn reopen_cleared_with_work(
     tail: TranscriptTail,
     cx: &mut TestAppContext,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, TranscriptTail) {
     let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -105,20 +107,7 @@ fn reopen_cleared_with_work(
     reopened.read_with(cx, |thread, _| {
         assert!(thread.stored_tail().is_none(), "the replay has arrived");
         let saved = thread.tail_to_store().expect("kept again");
-        let prompts = saved
-            .turn_prompts()
-            .iter()
-            .filter_map(|at| {
-                thread
-                    .shown_entries()
-                    .get(*at)
-                    .and_then(|entry| match entry {
-                        ThreadEntry::User { text } => Some(text.to_string()),
-                        _ => None,
-                    })
-            })
-            .collect::<Vec<_>>();
-        (shown(thread), prompts)
+        (shown(thread), saved)
     })
 }
 
@@ -140,19 +129,25 @@ fn reopen_with(
                 // sends them; each user message has its own.
                 let mut answer_id: Option<String> = None;
                 for (index, (kind, text)) in replayed.iter().enumerate() {
-                    let message_id = if *kind == "agent_message_chunk" {
-                        answer_id
-                            .get_or_insert_with(|| format!("msg-{index}"))
-                            .clone()
+                    let update = if *kind == "session_info_update" {
+                        json!({"sessionUpdate": kind, "_meta": {"kiro": {"kind": text}}})
+                    } else if *kind == "user_message_chunk" && *text == "steered" {
+                        json!({"sessionUpdate": kind, "messageId": text,
+                            "_meta": {"kiro": {"messageId": "steer-1", "source": "steer"}},
+                            "content": {"type": "text", "text": text}})
                     } else {
-                        answer_id = None;
-                        format!("msg-{index}")
-                    };
-                    agent.update(
-                        "session-1",
+                        let message_id = if *kind == "agent_message_chunk" {
+                            answer_id
+                                .get_or_insert_with(|| format!("msg-{index}"))
+                                .clone()
+                        } else {
+                            answer_id = None;
+                            format!("msg-{index}")
+                        };
                         json!({"sessionUpdate": kind, "messageId": message_id,
-                            "content": {"type": "text", "text": text}}),
-                    );
+                            "content": {"type": "text", "text": text}})
+                    };
+                    agent.update("session-1", update);
                 }
                 agent.respond(id, json!({}));
             }
@@ -785,8 +780,8 @@ async fn a_later_stopped_turn_stays_under_its_prompt_when_an_earlier_stopped_tur
     );
 
     // Reopen once more, from a tail kept off that reopen's shown
-    // conversation, and assert the seam it saved: "third" must be a
-    // recorded turn start at its shifted place, not only display right.
+    // conversation: "third" must still be a recorded turn start at its
+    // shifted place, so its stopped answer stays under it.
     let session = PastSession {
         id: "session-1".into(),
         cwd: PathBuf::from("/code/app"),
@@ -829,24 +824,9 @@ async fn a_later_stopped_turn_stays_under_its_prompt_when_an_earlier_stopped_tur
         reopened
     });
     cx.run_until_parked();
-    let (again, prompts) = reopened.read_with(cx, |thread, _| {
-        let again = thread.tail_to_store().expect("kept again");
-        let prompts = again
-            .turn_prompts()
-            .iter()
-            .filter_map(|at| {
-                thread
-                    .shown_entries()
-                    .get(*at)
-                    .and_then(|entry| match entry {
-                        ThreadEntry::User { text } => Some(text.to_string()),
-                        _ => None,
-                    })
-            })
-            .collect::<Vec<_>>();
-        (again, prompts)
-    });
-    assert_eq!(prompts, ["first", "second", "third"]);
+    let again = reopened
+        .read_with(cx, |thread, _| thread.tail_to_store())
+        .expect("kept again");
     assert_eq!(
         reopen_with(
             Harness::KiroCli,
@@ -896,14 +876,14 @@ async fn a_cleared_stored_seam_keeps_the_replay_recorded_starts(cx: &mut TestApp
         thread.take_joining_message(joining);
     });
     cx.run_until_parked();
-    // A later turn, which Flint quits during: its prompt stands after the
-    // stopped turn's kept answer, so a seam saved off the reopen must
-    // remap it past the inserted answer and notice.
     thread.update(cx, |thread, _| {
         thread.turn = None;
         thread.sent_messages.clear();
     });
     cx.run_until_parked();
+    // A later turn, which Flint quits during: its prompt stands after the
+    // stopped turn's kept answer, so a seam saved off the reopen must
+    // remap it past the inserted answer and notice.
     replay_user(&thread, "third", cx);
     thread.update(cx, |thread, _cx| {
         thread.note_sent_message("third");
@@ -933,7 +913,7 @@ async fn a_cleared_stored_seam_keeps_the_replay_recorded_starts(cx: &mut TestApp
         let encoded = zstd::encode_all(json.as_slice(), 3).expect("it compresses");
         tail = TranscriptTail::decode(&encoded).expect("it can be read");
     }
-    let (first, prompts) = reopen_cleared_with_work(tail, cx);
+    let (first, again) = reopen_cleared_with_work(tail, cx);
     assert_eq!(
         first,
         [
@@ -947,5 +927,25 @@ async fn a_cleared_stored_seam_keeps_the_replay_recorded_starts(cx: &mut TestApp
             "notice: Stopped.",
         ]
     );
-    assert_eq!(prompts, ["first", "second", "third"]);
+    // Opening that kept conversation again, replaying everything but the
+    // last turn's answer, must show the same conversation: the seam saved
+    // off the first reopen kept "third answer" under "third", at its
+    // shifted place past the replayed steered message.
+    assert_eq!(
+        reopen_with(
+            Harness::KiroCli,
+            again,
+            &[
+                ("user_message_chunk", "first"),
+                ("agent_message_chunk", "first answer"),
+                ("session_info_update", "turn_completion"),
+                ("user_message_chunk", "second"),
+                ("agent_message_chunk", "second answer"),
+                ("user_message_chunk", "steered"),
+                ("user_message_chunk", "third"),
+            ],
+            cx,
+        ),
+        first
+    );
 }

@@ -170,7 +170,10 @@ impl TranscriptTail {
                 }
                 let size = entry.size();
                 if size > bytes_left {
-                    tail.extend(entry.cut(bytes_left));
+                    if let Some(cut) = entry.cut(bytes_left) {
+                        kept_at.push(index);
+                        tail.push(cut);
+                    }
                     break;
                 }
                 bytes_left -= size;
@@ -199,6 +202,32 @@ impl TranscriptTail {
             entries: tail,
             turn_prompts: prompts,
             stopped_at,
+        }
+    }
+
+    /// The tail as `main` saved it, with no seam and no stopped mark, for
+    /// tests that save a conversation the way an older build did.
+    #[cfg(test)]
+    pub(crate) fn of(entries: &[ThreadEntry]) -> Self {
+        let mut tail = Vec::new();
+        let mut bytes_left = MAX_BYTES;
+        for entry in entries.iter().rev().filter_map(TailEntry::of) {
+            if tail.len() == MAX_ENTRIES {
+                break;
+            }
+            let size = entry.size();
+            if size > bytes_left {
+                tail.extend(entry.cut(bytes_left));
+                break;
+            }
+            bytes_left -= size;
+            tail.push(entry);
+        }
+        tail.reverse();
+        Self {
+            entries: tail,
+            turn_prompts: Vec::new(),
+            stopped_at: None,
         }
     }
 
@@ -639,7 +668,7 @@ mod tests {
     }
 
     fn stored(entries: &[ThreadEntry]) -> TranscriptTail {
-        let encoded = TranscriptTail::of_stopped(entries, None, &[])
+        let encoded = TranscriptTail::of(entries)
             .encode()
             .expect("it can be stored");
         TranscriptTail::decode(&encoded).expect("it can be read")
@@ -733,7 +762,7 @@ mod tests {
         let entries = (0..500)
             .map(|index| user(format!("message {index}")))
             .collect::<Vec<_>>();
-        let TranscriptTail { entries: tail, .. } = TranscriptTail::of_stopped(&entries, None, &[]);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&entries);
         assert_eq!(tail.len(), MAX_ENTRIES);
         assert_eq!(
             tail.last(),
@@ -747,7 +776,7 @@ mod tests {
     fn long_texts_keep_their_end() {
         let long = "żółw\n".repeat(MAX_BYTES);
         let entries = [user("first"), user(long), user("last")];
-        let TranscriptTail { entries: tail, .. } = TranscriptTail::of_stopped(&entries, None, &[]);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&entries);
         assert_eq!(tail.len(), 2, "nothing fits before the long one");
         assert!(tail.iter().map(TailEntry::size).sum::<usize>() <= MAX_BYTES);
         assert!(
@@ -771,7 +800,7 @@ mod tests {
             diffs: vec![diff(&large), diff("small")],
             ..tool("read")
         });
-        let TranscriptTail { entries: tail, .. } = TranscriptTail::of_stopped(&[entry], None, &[]);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&[entry]);
         let [TailEntry::Tool(tool)] = tail.as_slice() else {
             panic!("the tool is kept: {tail:?}");
         };
@@ -782,6 +811,26 @@ mod tests {
             Some(MAX_TOOL_OUTPUT_BYTES)
         );
         assert_eq!(tool.diffs.len(), 1);
+    }
+
+    #[test]
+    fn a_cut_entry_before_a_prompt_keeps_the_seam_aligned() {
+        // The newest entries fill the byte cap, so the oldest kept entry is
+        // cut rather than whole. Its index must still be recorded, or every
+        // later prompt points one entry early in the saved tail.
+        let big = "żółw\n".repeat(9_000);
+        let entries = vec![
+            user("old prompt"),
+            user(big.clone()),
+            user("prompt after big"),
+            user(big),
+        ];
+        let tail = TranscriptTail::of_stopped(&entries, None, &[0, 1, 2]);
+        assert_eq!(tail.turn_prompts(), [0, 1]);
+        assert!(matches!(
+            tail.entries.get(1),
+            Some(TailEntry::User { text }) if text.as_ref() == "prompt after big"
+        ));
     }
 
     #[test]

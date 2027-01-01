@@ -394,7 +394,7 @@ impl Transcript {
         tail: &[ThreadEntry],
         turn_prompts: &[usize],
         stopped_at: Option<usize>,
-        starts: &mut Vec<usize>,
+        starts: &mut [usize],
     ) {
         // Stable, so answers come back in the order they were shown and
         // always before the notice that stopped their turn.

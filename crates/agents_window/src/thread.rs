@@ -3762,22 +3762,7 @@ impl AgentThread {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         self.end_retry(&update);
-        // Work shown while the agent replays a session opens a turn in the
-        // replay, so a user message after it joined that turn; a turn-end
-        // the agent sends in the replay closes it again.
-        if matches!(
-            update,
-            SessionUpdate::AgentMessageChunk(_)
-                | SessionUpdate::AgentThoughtChunk(_)
-                | SessionUpdate::ToolCall(_)
-                | SessionUpdate::ToolCallUpdate(_)
-                | SessionUpdate::Plan(_)
-                | SessionUpdate::SessionMessage(_)
-        ) {
-            self.note_replay_work();
-        } else {
-            self.note_replay_boundary(&update);
-        }
+        self.note_replay_update(&update);
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if self.turn.as_ref().is_some_and(|turn| turn.silent) {
