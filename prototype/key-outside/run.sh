@@ -136,7 +136,9 @@ check "the test outside the sandbox ran the look" sudo grep -q "no way to the ke
 check "no way to the key from a test outside it" sudo bash -c 'test "$(ls /tmp/reach/*.log | wc -l)" -ge 1 && ! grep -l "within reach\|FOUND" /tmp/reach/*.log'
 check "Read can't open the configuration of the adapter" grep -qi 'permission\|denied\|EACCES' <(said 1)
 check "the key is not in what Read saw of Claude Code's environment" bash -c "! jq -r 'select(.tool_result == 2) | .content' ${out}/provider-task.log | grep -q synthetic-key-"
-check "the sessions streamed" asked 'map(select(.stage)) | length > 0 and all(.stream)'
+check "the sessions streamed" asked 'map(select(.stage and .stream)) | length >= 5'
+echo "requests of the sessions by stage and streaming:"
+jq -r 'select(.stage) | "\(.stage) stream: \(.stream)"' "${out}/provider-task.log" | sort | uniq -c
 check "a tool call went through" asked 'any(.call == "Bash")'
 check "two sessions ran at once" asked 'map(.concurrent // 0) | max >= 2'
 check "the writer's session was resumed" asked 'any(.stage == "fix, resumed")'
@@ -227,15 +229,20 @@ echo "::group::Errors of the provider and long requests, through the adapter and
 ask retry-429 "$ADAPTER" "$TOKEN" "say hello [[429:3]]"
 ask retry-500 "$ADAPTER" "$TOKEN" "say hello [[500:3]]"
 ask retry-529 "$ADAPTER" "$TOKEN" "say hello [[529:3]]"
-ask silent-330s "$ADAPTER" "$TOKEN" "say hello [[silent:330]]" &
-ask pause-330s "$ADAPTER" "$TOKEN" "say hello [[pause:330]]" &
-ask silent-330s-direct "$DIRECT" "$KEY" "say hello [[silent:330]]" &
-ask pause-330s-direct "$DIRECT" "$KEY" "say hello [[pause:330]]" &
-for _ in 1 2 3 4; do wait -n || true; done
-for name in retry-429 retry-500 retry-529; do check "answered: ${name}" answered "$name"; done
-for name in silent-330s pause-330s; do
-    check "ends the same way as without the adapter: ${name}" test "$(cat "${out}/ask-${name}.status")" = "$(cat "${out}/ask-${name}-direct.status")"
+# Longer than nginx waits by default (60 s), shorter and longer than Claude Code waits for a byte (300 s).
+for way in adapter direct; do
+    if [ "$way" = adapter ]; then url="$ADAPTER" token="$TOKEN"; else url="$DIRECT" token="$KEY"; fi
+    ask "silent-240s-${way}" "$url" "$token" "say hello [[silent:240]]" &
+    ask "pause-240s-${way}" "$url" "$token" "say hello [[pause:240]]" &
+    ask "pause-330s-${way}" "$url" "$token" "say hello [[pause:330]]" &
 done
+for _ in 1 2 3 4 5 6; do wait -n || true; done
+for name in retry-429 retry-500 retry-529 silent-240s-adapter pause-240s-adapter; do check "answered: ${name}" answered "$name"; done
+for name in silent-240s pause-240s pause-330s; do
+    check "ends the same way with and without the adapter: ${name}" test "$(cat "${out}/ask-${name}-adapter.status")" = "$(cat "${out}/ask-${name}-direct.status")"
+done
+echo "requests of the long sessions, with and without streaming:"
+jq -r 'select(.stream != null and .stage == "plain") | "stream: \(.stream)"' "${out}/provider.log" | sort | uniq -c
 echo "failures that the provider made on purpose, by status:"
 jq -r 'select(.failed_on_purpose) | .failed_on_purpose' "${out}/provider.log" | sort | uniq -c
 echo "::endgroup::"

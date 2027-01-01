@@ -25,7 +25,7 @@ export ADAPTER_SECRET
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=provider.test -addext subjectAltName=DNS:provider.test \
     -keyout "${out}/provider.key" -out "${out}/provider.crt" 2> /dev/null
 echo "127.0.0.1 provider.test" | sudo tee -a /etc/hosts > /dev/null
-STANDIN_KEY="$KEY" python3 "${here}/provider.py" 8443 "${out}/provider.crt" "${out}/provider.key" "${out}/provider.log" \
+STANDIN_KEY="$KEY" STANDIN_SECRET_FILE=/tmp/adapter/nginx.conf python3 "${here}/provider.py" 8443 "${out}/provider.crt" "${out}/provider.key" "${out}/provider.log" \
     > "${out}/provider.out" 2>&1 &
 sleep 1
 
