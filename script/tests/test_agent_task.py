@@ -993,13 +993,28 @@ fn no_test() {}"""
         self.assertTrue(told.partition("New tests that never failed")[2].startswith(
             " while the change was written:\n- always_green\n\n"), told)
 
-    def test_a_task_that_cannot_be_done_as_it_is_ends_at_once(self):
-        result, stages, patch = self.run_task(FAKE_STOPS="Say what happens to the draft.")
-        self.assertEqual(stages, ["write"], result.stderr)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.left["verdict"], "STOPPED\n")
-        self.assertIn("Say what happens to the draft.", self.left["history.md"])
-        self.assertEqual(patch, "", "nothing half-done goes on")
+    def test_a_writer_that_gives_up_after_its_edits_is_asked_once_whether_that_is_a_reason(self):
+        # One removed every place of its task, had green tests, and gave it back because a linter wanted two
+        # functions split. Three minutes of work that was right were thrown away.
+        gives_up = 'echo "$FAKE_CODE" > code\necho "$FAKE_STOPS" > "$AGENT_TASK_WORK/stopped.md"\n'
+        first = 'if [ "$(grep -c "^write$" "$FAKE_STAGES")" = 1 ]; then ' + gives_up
+        cases = [
+            ("it finishes the change then", first + "else echo done > code; fi", ["write", "write", *WHOLE.split()], "PASS\n"),
+            ("it stays with it", gives_up, ["write", "write"], "STOPPED\n"),
+        ]
+        for name, writes, expected, verdict in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(FAKE_STOPS="Say what happens to the draft 🙂, что с черновиком.", FAKE_WRITES=writes)
+                self.assertEqual(stages, expected, result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.left["verdict"], verdict, result.stderr)
+                self.assertIn("Say what happens to the draft 🙂, что с черновиком.", self.prompts["write"])
+                self.assertIn("Your change is still there", self.prompts["write"])
+                if verdict == "STOPPED\n":
+                    self.assertIn("Say what happens to the draft 🙂", self.left["history.md"])
+                    self.assertEqual(patch, "", "nothing half-done goes on")
+                else:
+                    self.assertIn("+done", patch)
 
     def test_a_writer_that_gives_up_before_its_first_edit_is_asked_once_whether_that_is_a_reason(self):
         # One read two files and gave a task of the usual size back after 46 seconds, because it was "beyond a single change".
