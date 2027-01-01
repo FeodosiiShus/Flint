@@ -86,8 +86,6 @@ impl PlatformTextSystem for NoopTextSystem {
     fn layout_line(&self, text: &str, font_size: Pixels, _runs: &[FontRun]) -> LineLayout {
         let mut position = px(0.);
         let metrics = self.font_metrics(FontId(0));
-        // `glyph_for_char` always returns a glyph and `advance` always succeeds
-        // for this system, so the fallbacks only keep the layout total.
         let m_advance = self
             .glyph_for_char(FontId(0), 'm')
             .and_then(|glyph_id| self.advance(FontId(0), glyph_id).ok())
