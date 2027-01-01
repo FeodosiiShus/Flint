@@ -231,6 +231,11 @@ def main():
             sys.exit(1)
     # Without this a session that never got ready would leave the reader of the messages waiting.
     ready.set()
+    # What was still to be said to a session that is gone can't be written any more.
+    try:
+        omp.stdin.close()
+    except (BrokenPipeError, ValueError):
+        pass
     told.unlink(missing_ok=True)
     sys.exit(omp.wait())
 

@@ -121,7 +121,7 @@ class AgentScrubTest(unittest.TestCase):
         environment = os.environ | {
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_AUTH_TOKEN": KEY,
             "CLAUDE_CONFIG_DIR": str(root / "config"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "LOOK": str(root / "look.py"), "MODEL": "muse-ember-1.1", "MAIN": "HEAD",
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "LOOK": str(root / "look.py"), "MODEL": "muse-ember-1.1", "MAIN": "HEAD", "HARNESS": "claude",
         }
         ran = subprocess.run([str(SCRIPT_DIRECTORY / "agent-task"), str(root / "task.md"), str(work)],
                              cwd=repository, env=environment, capture_output=True, text=True, timeout=240)
