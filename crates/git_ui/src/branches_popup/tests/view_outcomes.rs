@@ -16,7 +16,7 @@ use super::checkout_outcomes::{PopupFixture, popup_with_base, popup_with_remote,
 use crate::branch_diff::BranchDiff;
 use crate::branch_operations::compare_view::{CompareSide, CompareView};
 use crate::branch_operations::operation_tests::{
-    GitFixture, commit_file, git, initialize_repository, real_git_directory,
+    GitFixture, commit_file, git, initialize_repository, real_git_directory, trust_all_worktrees,
 };
 use crate::branch_refs::RefTarget;
 use crate::branches_popup::ref_menu::{
@@ -375,19 +375,115 @@ async fn show_diff_with_working_tree_from_the_popup_opens_the_working_tree_diff(
 
 // ---- Commit… --------------------------------------------------------------------
 
+/// Two repositories in one project, `other` active: a popup opened for the
+/// first must commit there, not in the active one.
+async fn popup_with_base_and_other_active(
+    cx: &mut TestAppContext,
+) -> (PopupFixture, std::path::PathBuf, std::path::PathBuf) {
+    let directory = real_git_directory(cx, json!({}));
+    let base = directory
+        .path()
+        .canonicalize()
+        .expect("the directory exists");
+    let root = base.join("project");
+    let other_root = base.join("other");
+    initialize_repository(&root).await;
+    std::fs::write(root.join("file.txt"), "base\n").expect("base file");
+    git(&root, &["add", "file.txt"]).await;
+    git(&root, &["commit", "-q", "-m", "base"]).await;
+    initialize_repository(&other_root).await;
+    std::fs::write(other_root.join("file.txt"), "other\n").expect("other file");
+    git(&other_root, &["add", "file.txt"]).await;
+    git(&other_root, &["commit", "-q", "-m", "base"]).await;
+
+    let mut fixture = GitFixture::open(cx, directory).await;
+    let project = fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, _| workspace.project().clone());
+    project
+        .update(&mut fixture.cx, |project, cx| {
+            project.find_or_create_worktree(&other_root, true, cx)
+        })
+        .await
+        .expect("the second worktree is added");
+    trust_all_worktrees(&project, &mut fixture.cx);
+    fixture.cx.run_until_parked();
+    fixture
+        .wait_for("the second repository to load", |f| {
+            f.workspace.read_with(&f.cx, |workspace, cx| {
+                workspace
+                    .project()
+                    .read(cx)
+                    .repositories(cx)
+                    .values()
+                    .any(|repository| {
+                        repository.read(cx).work_directory_abs_path.as_ref() == other_root
+                    })
+            })
+        })
+        .await;
+    let other = project
+        .read_with(&fixture.cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| {
+                    repository.read(cx).work_directory_abs_path.as_ref() == other_root
+                })
+                .cloned()
+        })
+        .expect("the second repository is loaded");
+    other.update(&mut fixture.cx, |repository, cx| {
+        repository.set_as_active_repository(cx)
+    });
+    fixture.cx.run_until_parked();
+    let active = project
+        .read_with(&fixture.cx, |project, cx| project.active_repository(cx))
+        .expect("a repository is active");
+    assert_eq!(active.entity_id(), other.entity_id());
+
+    let repository = fixture.context.repository.clone();
+    let popup = fixture.cx.update(|window, c| {
+        c.new(|c| {
+            crate::branches_popup::BranchesPopup::new(
+                fixture.workspace.downgrade(),
+                Some(repository),
+                crate::branches_popup::BranchesPopupStyle::Modal,
+                window,
+                c,
+            )
+        })
+    });
+    fixture.cx.run_until_parked();
+    (PopupFixture { fixture, popup }, root, other_root)
+}
+
 #[gpui::test]
 async fn commit_from_the_popup_opens_the_commit_dialog_and_commits(cx: &mut TestAppContext) {
-    let (mut fixture, root) = popup_with_base(cx).await;
+    let (mut fixture, root, other_root) = popup_with_base_and_other_active(cx).await;
+    let other_head_before = tip(&other_root, "HEAD").await;
     std::fs::write(root.join("file.txt"), "changed by popup test\n").expect("change file");
+    std::fs::write(
+        other_root.join("file.txt"),
+        "changed in the other repository\n",
+    )
+    .expect("change the other file");
     fixture.reload().await;
     set_real_fs(&mut fixture);
-    fixture
-        .fixture
-        .context
-        .repository
-        .update(&mut fixture.fixture.cx, |repository, cx| {
-            repository.set_as_active_repository(cx)
-        });
+    assert_ne!(
+        fixture
+            .fixture
+            .workspace
+            .read_with(&fixture.fixture.cx, |workspace, cx| {
+                workspace
+                    .project()
+                    .read(cx)
+                    .active_repository(cx)
+                    .map(|repository| repository.entity_id())
+            }),
+        Some(fixture.fixture.context.repository.entity_id()),
+        "the active repository is the other one, not the popup's"
+    );
     {
         let project = fixture
             .fixture
@@ -434,6 +530,11 @@ async fn commit_from_the_popup_opens_the_commit_dialog_and_commits(cx: &mut Test
     click_commit_button(&mut fixture).await;
     wait_for_panel_idle(&mut fixture).await;
 
+    assert_eq!(
+        tip(&other_root, "HEAD").await,
+        other_head_before,
+        "the commit did not land in the active repository"
+    );
     assert_eq!(
         git(&root, &["log", "-1", "--format=%s"]).await,
         "From the branches popup"
@@ -492,7 +593,7 @@ async fn open_worktree_from_the_popup_switches_the_project_to_the_linked_worktre
             handles.iter().any(|handle| {
                 handle
                     .downcast::<workspace::MultiWorkspace>()
-                    .and_then(|window| {
+                    .map(|window| {
                         window
                             .read_with(&f.cx, |multi, cx| {
                                 multi.workspaces().any(|workspace| {
@@ -503,7 +604,7 @@ async fn open_worktree_from_the_popup_switches_the_project_to_the_linked_worktre
                                         .any(|path| path.as_ref() == linked.as_path())
                                 })
                             })
-                            .ok()
+                            .expect("the MultiWorkspace window is still open")
                     })
                     .unwrap_or(false)
             })
