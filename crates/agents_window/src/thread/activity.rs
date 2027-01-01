@@ -33,6 +33,7 @@ use crate::{acp, harness::Harness};
 
 mod chooser;
 mod close;
+mod replay_turn;
 mod tokens;
 pub(super) use tokens::{estimated_argument_tokens, estimated_tokens, live_token_rate};
 
@@ -851,6 +852,7 @@ impl AgentThread {
                 self.reported_message = Some((self.entries.len(), id));
                 self.push_user_entry("");
                 let index = self.entries.len().saturating_sub(1);
+                self.note_replayed_prompt(index);
                 self.entries
                     .set_user_pictures(index, vec![NamedImage::new(image)]);
             }
@@ -898,6 +900,10 @@ impl AgentThread {
         } else {
             self.reported_message = Some((self.entries.len(), id));
             self.push_user_entry(text.to_string());
+            // A replayed message starts a turn here, in the replayed
+            // entries, so the next kept end knows it — unless a turn is
+            // still open in the replay, into which it was steered.
+            self.note_replayed_prompt(self.entries.len().saturating_sub(1));
         }
     }
 
@@ -1278,6 +1284,7 @@ impl AgentThread {
     /// it returns tells whoever waits on the agent whether the thread still
     /// waits for the same session.
     pub(super) fn begin_loading(&mut self, loading: Loading, cx: &mut Context<Self>) -> usize {
+        self.replay_turn_open = false;
         self.loading = Some(loading);
         self.loading_id += 1;
         if self.status != ThreadStatus::Starting {
@@ -1299,10 +1306,12 @@ impl AgentThread {
         let Some(loading) = self.loading.take() else {
             // The load was given up on while its replay was still coming in,
             // which has ended now.
+            self.replay_turn_open = false;
             self.place_kept_marks();
             cx.notify();
             return;
         };
+        self.replay_turn_open = false;
         let was_reattaching = std::mem::replace(&mut self.reattaching, false);
         self.loading_id += 1;
         // Asked again, as the other agent may have got work while this one loaded the session.

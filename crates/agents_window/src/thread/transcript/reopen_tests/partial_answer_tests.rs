@@ -30,6 +30,16 @@ fn with_user(thread: &Entity<AgentThread>, text: &str, cx: &mut TestAppContext) 
     cx.run_until_parked();
 }
 
+fn replay_user(thread: &Entity<AgentThread>, text: &str, cx: &mut TestAppContext) {
+    let chunk = agent_client_protocol_schema::v1::ContentChunk::new(
+        agent_client_protocol_schema::v1::ContentBlock::Text(
+            agent_client_protocol_schema::v1::TextContent::new(text.to_string()),
+        ),
+    );
+    thread.update(cx, |thread, _| thread.apply_user_message(chunk));
+    cx.run_until_parked();
+}
+
 fn tail_of(thread: &Entity<AgentThread>, cx: &mut TestAppContext) -> TranscriptTail {
     thread
         .read_with(cx, |thread, _| thread.tail_to_store())
@@ -228,13 +238,10 @@ async fn a_stopped_turn_before_a_later_turn_keeps_its_answer(cx: &mut TestAppCon
     with_answer(&thread, "401\n402", cx);
     thread.update(cx, |thread, _| thread.push_notice("Stopped.", false));
     cx.run_until_parked();
-    with_user(&thread, "second", cx);
+    replay_user(&thread, "second", cx);
     thread.update(cx, |thread, _| {
         thread.turn = None;
         thread.note_sent_message("second");
-        if let Some(entry) = thread.sent_messages.last().and_then(|sent| sent.entry) {
-            thread.turn_prompt_entries.push(entry);
-        }
     });
     cx.run_until_parked();
     let tail = tail_of(&thread, cx);
@@ -351,12 +358,9 @@ async fn a_stopped_turn_after_a_failed_one_keeps_its_own_answer(cx: &mut TestApp
         thread.sent_messages.clear();
     });
     cx.run_until_parked();
-    with_user(&thread, "second", cx);
+    replay_user(&thread, "second", cx);
     thread.update(cx, |thread, _cx| {
         thread.note_sent_message("second");
-        if let Some(entry) = thread.sent_messages.last().and_then(|sent| sent.entry) {
-            thread.turn_prompt_entries.push(entry);
-        }
         // Back to a running turn for "second", as run_turn left it.
         let mut turn =
             crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
@@ -405,12 +409,9 @@ async fn a_first_stopped_turn_does_not_hide_the_running_ones_stop(cx: &mut TestA
         thread.sent_messages.clear();
     });
     cx.run_until_parked();
-    with_user(&thread, "second", cx);
+    replay_user(&thread, "second", cx);
     thread.update(cx, |thread, _| {
         thread.note_sent_message("second");
-        if let Some(entry) = thread.sent_messages.last().and_then(|sent| sent.entry) {
-            thread.turn_prompt_entries.push(entry);
-        }
         let mut turn =
             crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
         turn.message = Some(crate::thread::message_queue::UserMessage::from(
@@ -470,5 +471,317 @@ async fn a_steer_with_the_prompts_own_words_still_keeps_the_partial(cx: &mut Tes
             "user: continue",
             "notice: Stopped.",
         ]
+    );
+}
+
+#[gpui::test]
+async fn a_stopped_answer_stays_under_its_prompt_after_reopening_twice(cx: &mut TestAppContext) {
+    // First turn fails with no TurnEnd, second stops mid-answer. The kept
+    // end must still place the stopped answer under "second" when the
+    // session is opened again, without any hand-recorded seam.
+    let thread = start(Harness::KiroCli, "first", cx);
+    with_answer(&thread, "first answer", cx);
+    thread.update(cx, |thread, _| {
+        thread.turn = None;
+        thread.sent_messages.clear();
+    });
+    cx.run_until_parked();
+    replay_user(&thread, "second", cx);
+    thread.update(cx, |thread, _cx| {
+        thread.note_sent_message("second");
+        let mut turn =
+            crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
+        turn.message = Some(crate::thread::message_queue::UserMessage::from(
+            "second".to_string(),
+        ));
+        thread.turn = Some(turn);
+    });
+    cx.run_until_parked();
+    with_answer(&thread, "second answer", cx);
+    let tail = tail_of(&thread, cx);
+
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") => {
+                for (kind, text) in [
+                    ("user_message_chunk", "first"),
+                    ("agent_message_chunk", "first answer"),
+                    ("user_message_chunk", "second"),
+                ] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": kind, "messageId": text,
+                            "content": {"type": "text", "text": text}}),
+                    );
+                }
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    let session = PastSession {
+        id: "session-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    let reopened = cx.new(|cx| {
+        let mut reopened =
+            AgentThread::restore(options(Harness::KiroCli), session, launcher, None, cx);
+        reopened.show_until_loaded(tail.clone(), cx);
+        reopened
+    });
+    cx.run_until_parked();
+    let first = reopened.read_with(cx, |thread, _| shown(thread));
+    assert_eq!(
+        first,
+        [
+            "user: first",
+            "agent: first answer",
+            "user: second",
+            "agent: second answer",
+            "notice: Stopped.",
+        ]
+    );
+
+    // Keeping the shown conversation again, before any new turn, must not
+    // move the stopped answer under the earlier prompt.
+    let again = reopened
+        .read_with(cx, |thread, _| thread.tail_to_store())
+        .expect("the shown conversation is kept again");
+    let session2 = PastSession {
+        id: "session-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    let launcher2 = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") => {
+                for (kind, text) in [
+                    ("user_message_chunk", "first"),
+                    ("agent_message_chunk", "first answer"),
+                    ("user_message_chunk", "second"),
+                ] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": kind, "messageId": text,
+                            "content": {"type": "text", "text": text}}),
+                    );
+                }
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    let reopened2 = cx.new(|cx| {
+        let mut reopened =
+            AgentThread::restore(options(Harness::KiroCli), session2, launcher2, None, cx);
+        reopened.show_until_loaded(again, cx);
+        reopened
+    });
+    cx.run_until_parked();
+    reopened2.read_with(cx, |thread, _| {
+        assert_eq!(shown(thread), first);
+    });
+}
+
+#[gpui::test]
+async fn a_tail_whose_turn_start_no_longer_points_at_a_user_is_dropped_not_fatal(
+    cx: &mut TestAppContext,
+) {
+    // A stored tail that still decodes but whose recorded start no longer
+    // points at a User must lose that mark, not panic the app. The turn is
+    // then found by the scan the marks code falls back to, so the answer
+    // survives under its prompt.
+    let thread = start(Harness::KiroCli, "first", cx);
+    with_answer(&thread, "first answer", cx);
+    let good = tail_of(&thread, cx);
+    let encoded = good.encode().expect("it can be stored");
+    let mut decoded = TranscriptTail::decode(&encoded).expect("it can be read");
+    // Point the seam at a non-User entry, as a truncated or hand-edited
+    // stored row could.
+    cx.update(|_| {
+        decoded = {
+            let json = zstd::decode_all(encoded.as_slice()).expect("it expands");
+            let mut value: serde_json::Value = serde_json::from_slice(&json).expect("it reads");
+            if let Some(prompts) = value.get_mut("turn_prompts").and_then(|v| v.as_array_mut()) {
+                for prompt in prompts.iter_mut() {
+                    *prompt = serde_json::json!(1);
+                }
+            }
+            let json = serde_json::to_vec(&value).expect("it writes");
+            let encoded = zstd::encode_all(json.as_slice(), 3).expect("it compresses");
+            TranscriptTail::decode(&encoded).expect("it can be read")
+        };
+    });
+    assert_eq!(
+        reopen_with(
+            Harness::KiroCli,
+            decoded,
+            &[("user_message_chunk", "first")],
+            cx
+        ),
+        ["user: first", "agent: first answer", "notice: Stopped.",]
+    );
+}
+
+#[gpui::test]
+async fn a_later_stopped_turn_stays_under_its_prompt_when_an_earlier_stopped_turn_is_restored(
+    cx: &mut TestAppContext,
+) {
+    // "first" fails with no TurnEnd and the agent replays none of its
+    // answer. "second" stops mid-answer; "third" then runs and Flint
+    // quits during it. On reopen the kept "second" answer and its notice
+    // are inserted before "third", shifting where "third" stands — only
+    // the rebuilt seam keeps "third" a turn start for the next save.
+    let thread = start(Harness::KiroCli, "first", cx);
+    thread.update(cx, |thread, _| {
+        thread.turn = None;
+        thread.sent_messages.clear();
+    });
+    cx.run_until_parked();
+    replay_user(&thread, "second", cx);
+    thread.update(cx, |thread, _cx| {
+        thread.note_sent_message("second");
+        let mut turn =
+            crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
+        turn.message = Some(crate::thread::message_queue::UserMessage::from(
+            "second".to_string(),
+        ));
+        thread.turn = Some(turn);
+    });
+    cx.run_until_parked();
+    with_answer(&thread, "second answer", cx);
+    thread.update(cx, |thread, _| thread.push_notice("Stopped.", false));
+    thread.update(cx, |thread, _| {
+        thread.turn = None;
+        thread.sent_messages.clear();
+    });
+    cx.run_until_parked();
+    replay_user(&thread, "third", cx);
+    thread.update(cx, |thread, _cx| {
+        thread.note_sent_message("third");
+        let mut turn =
+            crate::thread::activity::RunningTurn::new(None, crate::thread::MidTurnMessages::Join);
+        turn.message = Some(crate::thread::message_queue::UserMessage::from(
+            "third".to_string(),
+        ));
+        thread.turn = Some(turn);
+    });
+    cx.run_until_parked();
+    with_answer(&thread, "third answer", cx);
+    let tail = tail_of(&thread, cx);
+
+    // The agent replays no answer for "first" or "second": both kept
+    // answers come only from the tail, inserted before "third".
+    let first = reopen_with(
+        Harness::KiroCli,
+        tail.clone(),
+        &[
+            ("user_message_chunk", "first"),
+            ("user_message_chunk", "second"),
+            ("user_message_chunk", "third"),
+        ],
+        cx,
+    );
+    assert_eq!(
+        first,
+        [
+            "user: first",
+            "user: second",
+            "agent: second answer",
+            "notice: Stopped.",
+            "user: third",
+            "agent: third answer",
+            "notice: Stopped.",
+        ]
+    );
+
+    // Reopen once more, from a tail kept off that reopen's shown
+    // conversation, and assert the seam it saved: "third" must be a
+    // recorded turn start at its shifted place, not only display right.
+    let session = PastSession {
+        id: "session-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") => {
+                for (kind, text) in [
+                    ("user_message_chunk", "first"),
+                    ("user_message_chunk", "second"),
+                    ("user_message_chunk", "third"),
+                ] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": kind, "messageId": text,
+                            "content": {"type": "text", "text": text}}),
+                    );
+                }
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    let reopened = cx.new(|cx| {
+        let mut reopened = AgentThread::restore(
+            options(Harness::KiroCli),
+            session.clone(),
+            launcher,
+            None,
+            cx,
+        );
+        reopened.show_until_loaded(tail, cx);
+        reopened
+    });
+    cx.run_until_parked();
+    let (again, prompts) = reopened.read_with(cx, |thread, _| {
+        let again = thread.tail_to_store().expect("kept again");
+        let prompts = again
+            .turn_prompts()
+            .iter()
+            .filter_map(|at| {
+                thread
+                    .shown_entries()
+                    .get(*at)
+                    .and_then(|entry| match entry {
+                        ThreadEntry::User { text } => Some(text.to_string()),
+                        _ => None,
+                    })
+            })
+            .collect::<Vec<_>>();
+        (again, prompts)
+    });
+    assert_eq!(prompts, ["first", "second", "third"]);
+    assert_eq!(
+        reopen_with(
+            Harness::KiroCli,
+            again,
+            &[
+                ("user_message_chunk", "first"),
+                ("user_message_chunk", "second"),
+                ("user_message_chunk", "third"),
+            ],
+            cx,
+        ),
+        first
     );
 }

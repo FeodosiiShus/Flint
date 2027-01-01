@@ -143,10 +143,6 @@ impl From<StoredDiff> for TailDiff {
 }
 
 impl TranscriptTail {
-    pub(crate) fn of(entries: &[ThreadEntry]) -> Self {
-        Self::of_stopped(entries, None, &[])
-    }
-
     /// The kept end of a conversation whose last turn stops here: the prompt
     /// that started that turn (`prompt_at`, across any messages that joined
     /// it) and everything it showed are kept whole, even past the usual
@@ -498,8 +494,33 @@ fn end_of(text: &str, limit: usize) -> &str {
 }
 
 impl AgentThread {
+    /// The end of what is shown now, kept as it is when the thread is given a
+    /// new agent: its turn starts are the ones this thread recorded, not
+    /// what a scan of the entries would guess.
+    pub(crate) fn shown_tail(&self) -> TranscriptTail {
+        let mut prompts = if self.stored_tail.is_some() {
+            self.stored_turn_prompts.clone()
+        } else {
+            self.turn_prompt_entries.clone()
+        };
+        if self.stored_tail.is_none()
+            && let Some(first) = self.sent_messages.first().and_then(|sent| sent.entry)
+            && !prompts.contains(&first)
+        {
+            prompts.push(first);
+        }
+        TranscriptTail::of_stopped(self.shown_entries(), None, &prompts)
+    }
+
     /// The end of the conversation to keep, unless it is not all there yet.
     pub(crate) fn tail_to_store(&self) -> Option<TranscriptTail> {
+        // Showing a stored tail before the agent has replayed it: keep it
+        // as it was decoded, even while this thread still loads. Rebuilding
+        // it would apply the usual window again and truncate a stopped
+        // turn that was kept whole past it.
+        if self.stored_tail.is_some() && self.loading.is_some() {
+            return self.stored_tail_as_kept.clone();
+        }
         let is_whole = self.loading.is_none() && self.stored_tail.is_none();
         (is_whole && self.session_id.is_some() && self.has_conversation()).then(|| {
             // A turn still running when the app goes away, and not one Flint
@@ -531,22 +552,23 @@ impl AgentThread {
             {
                 turn_prompts.push(first);
             }
-            // A restored or test-built transcript may not have recorded
-            // them: then a `User` at the start, or the first after a
-            // `TurnEnd`, starts a turn. A joining message never does,
-            // because it follows its turn's prompt without a `TurnEnd`.
-            let mut at_turn_start = true;
-            for (index, entry) in self.entries.iter().enumerate() {
-                match entry {
-                    ThreadEntry::User { .. } if at_turn_start => {
-                        if !turn_prompts.contains(&index) {
+            // Only when no recorded start falls inside the kept window, as
+            // for a transcript built by hand: then a `User` at the start, or
+            // the first after a `TurnEnd`, starts a turn. A joining message
+            // never does, because it follows its turn's prompt without a
+            // `TurnEnd`.
+            if turn_prompts.is_empty() || seam_incomplete(&self.entries, &turn_prompts) {
+                let mut at_turn_start = true;
+                for (index, entry) in self.entries.iter().enumerate() {
+                    match entry {
+                        ThreadEntry::User { .. } if at_turn_start => {
                             turn_prompts.push(index);
+                            at_turn_start = false;
                         }
-                        at_turn_start = false;
+                        ThreadEntry::User { .. } => {}
+                        ThreadEntry::TurnEnd(_) => at_turn_start = true,
+                        _ => {}
                     }
-                    ThreadEntry::User { .. } => {}
-                    ThreadEntry::TurnEnd(_) => at_turn_start = true,
-                    _ => {}
                 }
             }
             turn_prompts.sort_unstable();
@@ -554,6 +576,29 @@ impl AgentThread {
             TranscriptTail::of_stopped(&self.entries, prompt_at, &turn_prompts)
         })
     }
+}
+
+/// Whether the recorded starts miss a turn the entries themselves show:
+/// a `User` after a `TurnEnd` that no recorded start covers. A transcript
+/// built by hand records the first turn's start and leaves the rest to
+/// this scan; a replayed or live transcript records every start, so the
+/// scan adds nothing there.
+fn seam_incomplete(entries: &[ThreadEntry], prompts: &[usize]) -> bool {
+    let mut at_turn_start = true;
+    for (index, entry) in entries.iter().enumerate() {
+        match entry {
+            ThreadEntry::User { .. } if at_turn_start => {
+                if !prompts.contains(&index) {
+                    return true;
+                }
+                at_turn_start = false;
+            }
+            ThreadEntry::User { .. } => {}
+            ThreadEntry::TurnEnd(_) => at_turn_start = true,
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -589,7 +634,7 @@ mod tests {
     }
 
     fn stored(entries: &[ThreadEntry]) -> TranscriptTail {
-        let encoded = TranscriptTail::of(entries)
+        let encoded = TranscriptTail::of_stopped(entries, None, &[])
             .encode()
             .expect("it can be stored");
         TranscriptTail::decode(&encoded).expect("it can be read")
@@ -683,7 +728,7 @@ mod tests {
         let entries = (0..500)
             .map(|index| user(format!("message {index}")))
             .collect::<Vec<_>>();
-        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&entries);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of_stopped(&entries, None, &[]);
         assert_eq!(tail.len(), MAX_ENTRIES);
         assert_eq!(
             tail.last(),
@@ -697,7 +742,7 @@ mod tests {
     fn long_texts_keep_their_end() {
         let long = "żółw\n".repeat(MAX_BYTES);
         let entries = [user("first"), user(long), user("last")];
-        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&entries);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of_stopped(&entries, None, &[]);
         assert_eq!(tail.len(), 2, "nothing fits before the long one");
         assert!(tail.iter().map(TailEntry::size).sum::<usize>() <= MAX_BYTES);
         assert!(
@@ -721,7 +766,7 @@ mod tests {
             diffs: vec![diff(&large), diff("small")],
             ..tool("read")
         });
-        let TranscriptTail { entries: tail, .. } = TranscriptTail::of(&[entry]);
+        let TranscriptTail { entries: tail, .. } = TranscriptTail::of_stopped(&[entry], None, &[]);
         let [TailEntry::Tool(tool)] = tail.as_slice() else {
             panic!("the tool is kept: {tail:?}");
         };

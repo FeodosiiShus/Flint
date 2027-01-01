@@ -124,10 +124,10 @@ fn marks(tail: &[ThreadEntry], turn_prompts: &[usize], stopped_at: Option<usize>
     marks
 }
 
-fn prompt_at<'a>(tail: &'a [ThreadEntry], at: usize) -> &'a SharedString {
+fn prompt_at(tail: &[ThreadEntry], at: usize) -> Option<&SharedString> {
     match tail.get(at) {
-        Some(ThreadEntry::User { text }) => text,
-        _ => unreachable!("a turn start is a user message"),
+        Some(ThreadEntry::User { text }) => Some(text),
+        _ => None,
     }
 }
 
@@ -158,8 +158,9 @@ fn notice_marks(
     for (index, entry) in tail.iter().enumerate() {
         match entry {
             ThreadEntry::TurnEnd(stats) => {
-                if let Some(start) = turn_of(starts, index) {
-                    let prompt = prompt_at(tail, start);
+                if let Some(start) = turn_of(starts, index)
+                    && let Some(prompt) = prompt_at(tail, start)
+                {
                     let joins = joins_of(tail, starts, start, segment_end(tail, starts, start));
                     marks.push(Mark {
                         prompt: prompt.clone(),
@@ -178,8 +179,9 @@ fn notice_marks(
                 if *kind != NoticeKind::Compacting && text.as_ref() != COMPACTING_NOTICE =>
             {
                 let known_mark = text == STOPPED || text.starts_with(QUESTION_PREFIX);
-                if let Some(start) = turn_of(starts, index) {
-                    let prompt = prompt_at(tail, start);
+                if let Some(start) = turn_of(starts, index)
+                    && let Some(prompt) = prompt_at(tail, start)
+                {
                     let joins = joins_of(tail, starts, start, segment_end(tail, starts, start));
                     if text.as_ref() == STOPPED {
                         marks.push(Mark {
@@ -292,7 +294,9 @@ fn partial_marks(
     marks: &mut Vec<Mark>,
 ) {
     for start in stopped_turn_starts(tail, starts, stopped_at) {
-        let prompt = prompt_at(tail, start).clone();
+        let Some(prompt) = prompt_at(tail, start).cloned() else {
+            continue;
+        };
         let end = segment_end(tail, starts, start);
         let joins = joins_of(tail, starts, start, end);
         for (answer_at, answer) in tail
@@ -451,19 +455,17 @@ impl Transcript {
         // `User`s after the prompt are joins, the next starts a new turn.
         let entry_count = self.entries.len();
         let mut join_positions: Vec<usize> = Vec::new();
-        let remaining_joins = mark.joins.len();
         let mut seen_users = 0usize;
         for index in (start + 1)..entry_count {
             if matches!(self.entries.get(index), Some(ThreadEntry::User { .. })) {
                 seen_users += 1;
-                if seen_users <= remaining_joins {
+                if seen_users <= mark.joins.len() {
                     join_positions.push(index);
                     continue;
                 }
                 break;
             }
         }
-        let _ = remaining_joins;
         let turn_end = join_positions
             .last()
             .copied()
@@ -696,6 +698,7 @@ impl AgentThread {
     /// Shows the conversation as the agent replayed it from now on. Some agents go on in a session
     /// without replaying it, and then what was kept of it is all there is to show.
     pub(in crate::thread) fn leave_stored_tail(&mut self) {
+        self.stored_tail_as_kept = None;
         let Some(tail) = self.stored_tail.take() else {
             return;
         };
@@ -705,16 +708,24 @@ impl AgentThread {
             let prompts = self.stored_turn_prompts.clone();
             let stopped = self.stored_stopped_at;
             self.entries.keep_marks(&tail, &prompts, stopped);
+            // `keep_marks` inserted and removed entries at replay-time
+            // places, so the starts recorded while loading no longer point
+            // at their prompts.
+            self.turn_prompt_entries = rebuilt_starts(&self.entries, &tail, &prompts);
         } else {
             let replayed = self.entries.take();
             self.entries.extend(tail.iter().cloned().chain(replayed));
             self.tool_diffs_may_wait = true;
+            // The kept end is now the entries: its turn starts are this
+            // thread's, at the same places.
+            self.turn_prompt_entries = self.stored_turn_prompts.clone();
         }
         self.entries.tell_again();
     }
 
     /// Drops the kept end of the conversation for the one the agent goes on to tell.
     pub(in crate::thread) fn replace_stored_tail(&mut self) {
+        self.stored_tail_as_kept = None;
         if let Some(tail) = self.stored_tail.take() {
             // The rest of the replay may still come: a refused tool is found by
             // its id whenever it arrives, but which of two equal prompts a turn
@@ -728,12 +739,17 @@ impl AgentThread {
     }
 
     /// Puts what the kept end of an early handover says into the turns of the
-    /// finished replay.
+    /// finished replay, and rebuilds the turn starts it shifted, as
+    /// `leave_stored_tail` does.
     pub(in crate::thread) fn place_kept_marks(&mut self) {
         let tail = std::mem::take(&mut self.kept_marks);
         let prompts = std::mem::take(&mut self.kept_turn_prompts);
         let stopped = self.kept_stopped_at.take();
+        if tail.is_empty() {
+            return;
+        }
         self.entries.keep_marks(&tail, &prompts, stopped);
+        self.turn_prompt_entries = rebuilt_starts(&self.entries, &tail, &prompts);
     }
 
     fn keep_refusals_of(&mut self, tail: &[ThreadEntry]) {
@@ -804,5 +820,42 @@ impl AgentThread {
     pub(in crate::thread) fn forget_kept_tail_for_new_session(&mut self) {
         self.forget_kept_tail();
         self.stored_tail = None;
+        self.stored_tail_as_kept = None;
     }
+}
+
+/// Where each turn start the kept end knows now stands in `entries`.
+/// A prompt with [`later_alike`] alike prompts after it in the kept end is
+/// the nth-from-last alike user entry in the replayed entries, so an
+/// earlier turn with the same words is not picked for it.
+fn rebuilt_starts(entries: &[ThreadEntry], tail: &[ThreadEntry], prompts: &[usize]) -> Vec<usize> {
+    let mut rebuilt = Vec::new();
+    for at in prompts {
+        let Some(ThreadEntry::User { text }) = tail.get(*at) else {
+            continue;
+        };
+        let alike = tail
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, entry)| matches!(entry, ThreadEntry::User { text: kept } if kept == text))
+            .position(|(index, _)| index == *at);
+        let Some(alike) = alike else {
+            continue;
+        };
+        if let Some((index, _)) = entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(
+                |(_, entry)| matches!(entry, ThreadEntry::User { text: shown } if shown == text),
+            )
+            .nth(alike)
+        {
+            rebuilt.push(index);
+        }
+    }
+    rebuilt.sort_unstable();
+    rebuilt.dedup();
+    rebuilt
 }

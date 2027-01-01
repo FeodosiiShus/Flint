@@ -272,9 +272,13 @@ async fn the_window_state_comes_back(cx: &mut TestAppContext) {
 }
 
 fn tail(text: &str) -> TranscriptTail {
-    TranscriptTail::of(&[ThreadEntry::User {
-        text: text.to_string().into(),
-    }])
+    TranscriptTail::of_stopped(
+        &[ThreadEntry::User {
+            text: text.to_string().into(),
+        }],
+        None,
+        &[],
+    )
 }
 
 #[gpui::test]

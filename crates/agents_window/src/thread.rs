@@ -1578,9 +1578,14 @@ pub(in crate::thread) struct TranscriptState {
     kept_turn_prompts: Vec<usize>,
     kept_stopped_at: Option<usize>,
     stored_tail: Option<Rc<[ThreadEntry]>>,
+    /// The kept end as it was decoded, to be kept again unchanged while it
+    /// is still showing: rebuilding it would truncate a stopped turn that
+    /// was kept whole past the usual window.
+    stored_tail_as_kept: Option<transcript_tail::TranscriptTail>,
     stored_turn_prompts: Vec<usize>,
     stored_stopped_at: Option<usize>,
     turn_prompt_entries: Vec<usize>,
+    replay_turn_open: bool,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1652,6 +1657,10 @@ pub struct AgentThread {
     /// The end of the stored conversation, which shows in the place of the entries until the
     /// agent has replayed them.
     stored_tail: Option<Rc<[ThreadEntry]>>,
+    /// The kept end as it was decoded, to be kept again unchanged while it
+    /// is still showing: rebuilding it would truncate a stopped turn that
+    /// was kept whole past the usual window.
+    stored_tail_as_kept: Option<transcript_tail::TranscriptTail>,
     /// What the kept end knows, kept when a replay in several parts takes its
     /// place early: the refusals until their tools arrive, the notices and
     /// numbers until the load ends.
@@ -1744,6 +1753,9 @@ pub struct AgentThread {
     /// The entry of the message that the agent worked on or that waited for a sign-in when the
     /// agent went away.
     cut_off_at: Option<usize>,
+    /// While replaying, whether a turn that showed work is still open, so
+    /// a following user message joined it instead of starting one.
+    replay_turn_open: bool,
     joining_messages: Vec<JoiningMessage>,
     /// Every `User` entry that started a turn, in order, kept across
     /// turns: `sent_messages` forgets them at a turn's end, and the
@@ -1937,6 +1949,8 @@ impl AgentThread {
             status: ThreadStatus::Starting,
             entries: Transcript::default(),
             stored_tail: None,
+            stored_tail_as_kept: None,
+            replay_turn_open: false,
             kept_refusals: Vec::new(),
             kept_turn_prompts: Vec::new(),
             kept_stopped_at: None,
@@ -2360,18 +2374,6 @@ impl AgentThread {
         }
     }
 
-    fn push_user_entry(&mut self, text: impl Into<SharedString>) {
-        self.entries.push(ThreadEntry::User { text: text.into() });
-    }
-
-    fn push_user_message(&mut self, message: &UserMessage) {
-        self.forget_kept_tail();
-        self.push_user_entry(message.text.clone());
-        let index = self.entries.len().saturating_sub(1);
-        self.entries
-            .set_user_pictures(index, message.images.clone());
-    }
-
     pub fn awaits_answer(&self) -> bool {
         self.permissions.is_empty() && !self.elicitations.is_empty()
     }
@@ -2543,6 +2545,8 @@ impl AgentThread {
         {
             self.turn_prompt_entries.push(entry);
         }
+        // `run_turn` starts a turn at a message that shows already, so its
+        // prompt may not have gone through `push_user_entry`.
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
         let effort_request = self.raise_effort_for(&message.text);
@@ -3518,6 +3522,7 @@ impl AgentThread {
         if !tail.is_empty() {
             self.stored_turn_prompts = tail.turn_prompts().to_vec();
             self.stored_stopped_at = tail.stopped_at();
+            self.stored_tail_as_kept = Some(tail.clone());
             let entries = tail.into_entries(self.language_registry.clone(), cx);
             self.stored_tail = Some(entries.into());
         }
@@ -3757,6 +3762,19 @@ impl AgentThread {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         self.end_retry(&update);
+        // Work shown while the agent replays a session opens a turn in the
+        // replay, so a user message after it joined that turn.
+        if matches!(
+            update,
+            SessionUpdate::AgentMessageChunk(_)
+                | SessionUpdate::AgentThoughtChunk(_)
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::ToolCallUpdate(_)
+                | SessionUpdate::Plan(_)
+                | SessionUpdate::SessionMessage(_)
+        ) {
+            self.note_replay_work();
+        }
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if self.turn.as_ref().is_some_and(|turn| turn.silent) {
