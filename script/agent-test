@@ -28,6 +28,7 @@ fi
 
 # cargo-nextest gives each test a process and a time of its own, so that one that hangs is stopped alone and
 # the others still answer. These options of `cargo test` mean nothing to it.
+on_main() { git grep -qE "fn ${1##*::}\\b" "$AGENT_TASK_SINCE" -- crates; }
 config="${runs}/agent-test.toml"
 options=(--color never --tool-config-file "agent:${config}" --profile agent)
 # Many seeds in one test may take their time.
@@ -79,7 +80,7 @@ else
     echo "$status" > "${log}.status"
     awk -v code="$code" '/^ +PASS \[/ { print $NF, code }' "$log" >> "${AGENT_TASK_WORK}/suite-passed"
     awk '/^ +TIMEOUT \[/ && !seen[$NF]++ { print $NF }' "$log" | while IFS= read -r test; do
-        if ! git grep -qE "fn ${test##*::}\\b" "$AGENT_TASK_SINCE" -- crates; then echo "$test"; fi
+        if ! on_main "$test"; then echo "$test"; fi
     done >> "${runs}/hung"
     # How often each test was red since it was green the last time: "<test> <number>"
     touch "${runs}/in-a-row"
@@ -124,12 +125,19 @@ The next change has to come from a cause that you know, not from a guess. Do thi
 EOF
 fi
 # Every single test of one task took 22 seconds, also the green ones, and the session never noticed.
-awk '/^ +(PASS|FAIL|TIMEOUT) \[ *[0-9.]+s\]/ {
+slow_here="" slow_on_main=""
+while read -r test seconds; do
+    if on_main "$test"; then slow_on_main+="- ${test}: ${seconds} s"$'\n'; else slow_here+="- ${test}: ${seconds} s"$'\n'; fi
+done < <(awk '/^ +(PASS|FAIL|TIMEOUT) \[ *[0-9.]+s\]/ {
     split($0, time, /[][ s]+/)
-    if (time[3] + 0 >= 10) print "- " $NF ": " time[3] " s"
-}' "$log" | awk '
-    NR == 1 { print "These tests are slow. Almost every test here ends within 3 seconds, so a wait in them, or in what they wait for, runs to its end. Find it before you run them again: it costs this time in each run." }
-    { print }'
+    if (time[3] + 0 >= 10) print $NF, time[3]
+}' "$log")
+if [ -n "$slow_here" ]; then
+    printf 'These tests are slow. Almost every test here ends within 3 seconds, so a wait in them, or in what they wait for, runs to its end. Find it before you run them again: it costs this time in each run.\n%s' "$slow_here"
+fi
+if [ -n "$slow_on_main" ]; then
+    printf 'These slow tests are already on main. Being slow is no failure: do not change them. Only if your change made them slow, correct the change.\n%s' "$slow_on_main"
+fi
 if [ -n "$found" ]; then
     printf 'The fast linters say this. Fix it in one go together with the rest. %s\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"
 fi

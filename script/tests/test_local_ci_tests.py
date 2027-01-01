@@ -225,6 +225,16 @@ class LocalCiTestsTest(unittest.TestCase):
         for text in ("fn old_one() {1}", "fn old_one() {2}"):
             answer(text, "old_one")
         self.assertNotIn("old_one", (root / "work/runs/agent-test.toml").read_text())
+        # A session shortened a wait of such a test, and the review rejected the whole change for it.
+        environment["FAKE_RESULT"] = (
+            "        PASS [  11.300s] (1/2) markdown tests::old_one\n"
+            "        PASS [  12.300s] (2/2) markdown tests::new_one"
+        )
+        advice = answer("fn old_one() {3}", "one").partition("These tests are slow")[2]
+        mine, _, others = advice.partition("already on main")
+        self.assertIn("- tests::new_one: 12.3", mine)
+        self.assertNotIn("old_one", mine)
+        self.assertIn("- tests::old_one: 11.3", others)
 
 
 if __name__ == "__main__":
