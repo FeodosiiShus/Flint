@@ -735,22 +735,29 @@ async fn renaming_from_search_and_changed_only_shows_the_field_and_keeps_text_ou
     window.cx.run_until_parked();
     draw_window(&mut window);
     click_at(&mut window.cx, "inspector-changed-only");
-    right_click_at(&mut window.cx, "inspector-tree-src");
+    right_click_at(&mut window.cx, "inspector-tree-main.rs");
     click_at(&mut window.cx, "MENU_ITEM-Rename…");
     draw(&mut window.cx);
     assert_bounds(&mut window.cx, "inspector-name-editor");
-    window.cx.simulate_input("source");
+    assert!(
+        inspector.read_with(&window.cx, |inspector, _| inspector
+            .file_tree
+            .settings
+            .is_changed_only()),
+        "Changed Files Only stays on while a changed file is renamed from it"
+    );
+    window.cx.simulate_input("engine");
     window.cx.simulate_keystrokes("enter");
     window.cx.run_until_parked();
     draw_window(&mut window);
     assert!(
-        fs.metadata(&path("source"))
+        fs.metadata(&path("src/engine.rs"))
             .await
             .expect("the disk is readable")
             .is_some()
     );
     assert!(
-        fs.metadata(&path("src"))
+        fs.metadata(&path("src/main.rs"))
             .await
             .expect("the disk is readable")
             .is_none()
@@ -949,8 +956,13 @@ async fn renaming_an_open_folder_keeps_it_and_its_open_subfolders_open(cx: &mut 
     assert_bounds(cx, "inspector-tree-sub");
     assert_bounds(cx, "inspector-tree-deep.rs");
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.file_tree.expanded.contains(&path("Manual")));
-        assert!(inspector.file_tree.expanded.contains(&path("Manual/sub")));
+        assert!(inspector.file_tree.listings.is_expanded(&path("Manual")));
+        assert!(
+            inspector
+                .file_tree
+                .listings
+                .is_expanded(&path("Manual/sub"))
+        );
     });
 }
 
@@ -1039,7 +1051,8 @@ async fn a_trashed_file_leaves_an_open_search(cx: &mut TestAppContext) {
     assert!(!inspector.read_with(cx, |inspector, _| {
         inspector
             .file_tree
-            .filter_results
+            .filter
+            .results()
             .iter()
             .any(|result| result.path == path("b.txt"))
     }));

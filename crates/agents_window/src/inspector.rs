@@ -67,9 +67,9 @@ pub(crate) use file_actions::{
     DraggedFiles, PathMenuAction, PathMenuActions, path_menu, reveal_in_file_manager,
 };
 use file_tree::FileTree;
-pub(crate) use file_tree::{
-    Folder, Listing, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata,
-};
+#[cfg(test)]
+pub(crate) use file_tree::Listing;
+pub(crate) use file_tree::{Folder, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata};
 use messages::loading_message;
 use moved_files::FileIdentity;
 use text_diff::TextDiff;
@@ -87,6 +87,13 @@ const DISK_REFRESH_DELAY: Duration = Duration::from_millis(300);
 pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
     px((viewport_width.as_f32() * INSPECTOR_WIDTH_FRACTION)
         .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH))
+}
+
+pub(crate) struct InspectorRegistration {
+    pub(crate) directory: PathBuf,
+    pub(crate) thread: Entity<AgentThread>,
+    pub(crate) fs: Arc<dyn Fs>,
+    pub(crate) language_registry: Option<Arc<LanguageRegistry>>,
 }
 
 pub enum InspectorEvent {
@@ -218,13 +225,16 @@ impl EventEmitter<InspectorEvent> for Inspector {}
 
 impl Inspector {
     pub fn new(
-        directory: PathBuf,
-        thread: Entity<AgentThread>,
-        fs: Arc<dyn Fs>,
-        language_registry: Option<Arc<LanguageRegistry>>,
+        registration: InspectorRegistration,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let InspectorRegistration {
+            directory,
+            thread,
+            fs,
+            language_registry,
+        } = registration;
         let file_tree = FileTree::new(window, cx);
         let file_actions = FileActions::new(window, cx);
         let inspector = cx.weak_entity();
@@ -293,7 +303,7 @@ impl Inspector {
         this.changes = this.read_changes(cx);
         this.sync_changes();
         let changes = this.changes.clone();
-        let deleted_files = this.file_tree.deleted_files.clone();
+        let deleted_files = this.file_tree.deleted.snapshot();
         let changes_view = this.changes_view.clone();
         changes_view.update(cx, |view, cx| {
             view.set_changes(&changes, &deleted_files, window, cx);
@@ -407,7 +417,7 @@ impl Inspector {
             }
             self.active_file = Some(path);
         }
-        if self.file_tree.auto_reveal_entries {
+        if self.file_tree.settings.auto_reveal_entries() {
             self.reveal_in_tree(&reveal_path, cx);
         }
         cx.notify();
@@ -542,12 +552,8 @@ impl Inspector {
         self.tabs
             .iter()
             .any(|tab| matches!(tab.content, FileContent::Loading))
-            || self
-                .file_tree
-                .listings
-                .values()
-                .any(|listing| matches!(listing, Listing::Loading))
-            || self.file_tree.filter_searching
+            || self.file_tree.listings.any_loading()
+            || self.file_tree.filter.is_searching()
     }
 }
 
@@ -563,8 +569,8 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
-        if self.file_tree.sync_settings(cx) {
-            self.file_tree.tree_rows = None;
+        if self.file_tree.settings.sync_settings(cx) {
+            self.file_tree.display.invalidate_rows();
         }
         self.loading.set_loading(self.is_loading(), cx);
         let width = self.width(window);

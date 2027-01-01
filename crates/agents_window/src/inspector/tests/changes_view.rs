@@ -543,7 +543,10 @@ async fn new_emptied_and_deleted_files_show_their_lines(cx: &mut TestAppContext)
         changed_file("deleted.rs", Some("deleted line\n"), ""),
     ];
     inspector.update(cx, |inspector, _| {
-        inspector.file_tree.deleted_files.insert(path("deleted.rs"));
+        inspector.file_tree.deleted.apply_check_result(
+            [path("deleted.rs")].into_iter().collect(),
+            collections::HashSet::default(),
+        );
     });
     set_inspector_changes(&inspector, files, cx);
     draw(cx);

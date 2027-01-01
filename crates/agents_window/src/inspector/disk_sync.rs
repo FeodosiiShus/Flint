@@ -111,12 +111,9 @@ impl Inspector {
 
     /// Watches the folders that the tree shows and those of the open files, and nothing else.
     pub(super) fn sync_disk_watch(&mut self, cx: &mut Context<Self>) {
-        let mut folders = self
-            .file_tree
-            .expanded
-            .iter()
+        let mut folders = super::file_tree::expanded_folders(&self.file_tree.listings)
+            .into_iter()
             .filter(|folder| self.is_in_open_folders(folder))
-            .cloned()
             .collect::<HashSet<_>>();
         folders.extend(self.visible_chain_folders());
         folders.extend(
@@ -141,7 +138,7 @@ impl Inspector {
             .ancestors()
             .skip(1)
             .take_while(|ancestor| *ancestor != self.directory)
-            .all(|ancestor| self.file_tree.expanded.contains(ancestor))
+            .all(|ancestor| self.file_tree.listings.is_expanded(ancestor))
     }
 
     fn show_changes_on_disk(
@@ -156,36 +153,24 @@ impl Inspector {
         if changes.editor_files {
             self.sync_editor_files(cx);
         }
-        let changed_files = self
-            .tabs
-            .iter()
-            .map(|tab| &tab.path)
-            .filter(|path| {
-                changes.files.contains(*path)
-                    || path
-                        .parent()
-                        .is_some_and(|folder| changes.folders.contains(folder))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for path in changed_files {
+        for path in changed_open_files(&self.tabs, &changes) {
             self.read_file_again(&path, window, cx);
         }
         let chain_folders = self.visible_chain_folders();
-        for folder in changes.listings.union(&changes.folders) {
-            if *folder == self.directory
-                || self.file_tree.expanded.contains(folder)
-                || chain_folders.contains(folder)
-            {
-                self.load_directory(folder.clone(), cx);
-            }
+        for folder in folders_to_load(
+            &self.file_tree.listings,
+            FoldersToLoad {
+                changes: &changes,
+                root: &self.directory,
+                chain_folders: &chain_folders,
+            },
+        ) {
+            self.load_directory(folder, cx);
         }
         if !changes.listings.is_empty() || !changes.folders.is_empty() {
             self.invalidate_filter_index(cx);
             self.refresh_ignored(cx);
             self.rerun_filter(cx);
-        }
-        if !changes.listings.is_empty() || !changes.folders.is_empty() {
             self.check_deleted_files(window, cx);
         }
     }
@@ -203,13 +188,8 @@ impl Inspector {
         for path in open_files {
             self.read_file_again(&path, window, cx);
         }
-        let directories = self
-            .file_tree
-            .expanded
-            .iter()
-            .chain([&self.directory])
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut directories = super::file_tree::expanded_folders(&self.file_tree.listings);
+        directories.push(self.directory.clone());
         for directory in directories {
             self.load_directory(directory, cx);
         }
@@ -347,4 +327,42 @@ impl Inspector {
                 .log_err();
         }));
     }
+}
+
+fn changed_open_files(tabs: &[FileTab], changes: &Changes) -> Vec<PathBuf> {
+    tabs.iter()
+        .map(|tab| &tab.path)
+        .filter(|path| {
+            changes.files.contains(*path)
+                || path
+                    .parent()
+                    .is_some_and(|folder| changes.folders.contains(folder))
+        })
+        .cloned()
+        .collect()
+}
+
+struct FoldersToLoad<'a> {
+    changes: &'a Changes,
+    root: &'a Path,
+    chain_folders: &'a HashSet<PathBuf>,
+}
+
+fn folders_to_load(
+    listings: &super::file_tree::FolderListings,
+    request: FoldersToLoad<'_>,
+) -> Vec<PathBuf> {
+    let FoldersToLoad {
+        changes,
+        root,
+        chain_folders,
+    } = request;
+    changes
+        .listings
+        .union(&changes.folders)
+        .filter(|folder| {
+            *folder == root || listings.is_expanded(folder) || chain_folders.contains(*folder)
+        })
+        .cloned()
+        .collect()
 }

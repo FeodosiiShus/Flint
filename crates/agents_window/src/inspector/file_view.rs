@@ -1,4 +1,4 @@
-use super::changes_view::extend_inspector_path_menu;
+use super::changes_view::{InspectorPathMenu, extend_inspector_path_menu};
 use super::messages::message;
 use super::*;
 use editor::{
@@ -461,7 +461,16 @@ pub(super) fn configure_file_editor(
                     .context(focus.clone())
                     .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
                     .separator();
-                extend_inspector_path_menu(menu, &path, &inspector, true, Some(line), cx)
+                extend_inspector_path_menu(
+                    menu,
+                    InspectorPathMenu {
+                        path: path.clone(),
+                        inspector: inspector.clone(),
+                        include_copy_path: true,
+                        row: Some(line),
+                    },
+                    cx,
+                )
             }))
         });
     });
