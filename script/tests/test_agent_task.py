@@ -282,6 +282,8 @@ class AgentTaskTest(unittest.TestCase):
             (repository / "crates" / crate / "Cargo.toml").write_text("")
             (repository / "crates" / crate / "AGENTS.md").write_text(f"about {crate}\n")
             (repository / "crates" / crate / f"{crate}.rs").write_text("fn open() {}\n")
+        fields = ", ".join(f"field_{number}: u32" for number in range(11))
+        (repository / "crates/agents_window/agents_window.rs").write_text(f"fn open() {{}}\npub struct Panel {{ {fields} }}\n")
         (repository / "crates/AGENTS.md").write_text("about Rust\n")
         (repository / "script").mkdir()
         (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
@@ -752,6 +754,13 @@ fn no_test() {}"""
         self.assertNotIn("/repository", folder)
         self.assertNotIn("/work", folder)
         self.assertEqual(self.added, {folder}, "Claude Code is given the folder")
+
+    def test_the_writer_hears_of_the_limits_for_fields_before_ci_does(self):
+        copy = "cp crates/agents_window/agents_window.rs crates/editor/editor.rs"
+        result, _, _ = self.run_task(task="Agents window: fix it", FAKE_WRITES=copy)
+        self.assertIn("crates/agents_window/agents_window.rs:2: Panel\n", self.rules["write"], result.stderr)
+        self.assertIn("crates/editor/editor.rs:2: too_many_fields: ", self.prompts["fix"])
+        self.assertNotIn("agents_window.rs:2: too_many_fields: ", self.prompts["fix"], "the change leaves that one alone")
 
     def test_a_message_reaches_the_session_that_writes(self):
         message = "Прочти 🙂 this\nfirst"

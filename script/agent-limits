@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Which types and functions have more fields or parameters than our lints allow. For script/agent-task:
+# the lints run only in CI, and a session that heard of them there had planned its change without them.
+#
+# Usage: script/agent-limits <commit to compare with>   what the change touches, as the check in CI counts it
+#        script/agent-limits --types <folder>...        every type that is over a limit already
+set -euo pipefail
+
+rules="$(cd "$(dirname "$0")" && pwd)/agent-limits.yml"
+if ! command -v ast-grep > /dev/null; then exit; fi
+
+scan() { ast-grep scan --rule "$rules" --json=stream "$@"; }
+
+if [ "$1" = "--types" ]; then
+    shift
+    scan "$@" | jq --raw-output 'select(.ruleId != "too_many_parameters")
+        | "\(.file):\(.range.start.line + 1): \(.text | capture("(^|\\n)\\s*(pub(\\([^)]*\\))?\\s+)?(struct\\s+)?(?<name>[A-Z]\\w*)").name)"' |
+        sort --unique --version-sort
+    exit
+fi
+
+# Also files that Git doesn't know yet. An index of its own, because the other one belongs to the task.
+GIT_INDEX_FILE="$(mktemp)"
+export GIT_INDEX_FILE
+trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+git read-tree HEAD
+git add --all
+# One line for each changed place: "file<tab>first line<tab>last line". Where lines only went away, the one above.
+changed="$(git diff --cached --find-renames --unified=0 --no-color --no-ext-diff "$1" -- '*.rs' ':!tooling/lints/ui' ':!tooling/lints/test_fixture' | awk '
+    /^\+\+\+ / { file = substr($0, 7); next }
+    /^@@ / {
+        split(substr($3, 2), at, ",")
+        count = at[2] == "" ? 1 : at[2]
+        print file "\t" at[1] "\t" at[1] + (count ? count - 1 : 0)
+    }')"
+if [ -z "$changed" ]; then exit; fi
+mapfile -t files < <(cut -f 1 <<< "$changed" | sort -u)
+scan "${files[@]}" | jq --raw-output '[.file, .range.start.line + 1, .range.end.line + 1, .ruleId, .message] | @tsv' |
+    awk -F '\t' '
+        FNR == NR { places[++number] = $0; next }
+        {
+            for (i = 1; i <= number; i++) {
+                split(places[i], place, "\t")
+                if (place[1] == $1 && place[2] <= $3 && place[3] >= $2) { print $1 ":" $2 ": " $4 ": " $5; next }
+            }
+        }' <(echo "$changed") - | sort --version-sort

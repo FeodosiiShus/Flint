@@ -1,0 +1,46 @@
+# The limits of our lints for fields and parameters, as far as the text shows them. The lints in
+# tooling/lints know the types and decide in CI. These answer within a second while the code is written.
+id: too_many_fields
+language: Rust
+severity: warning
+message: a type has at most 10 fields, and who touches one that has more splits it. Group what belongs together into types of their own.
+rule:
+  any: [{ kind: struct_item }, { kind: enum_variant }]
+  has:
+    field: body
+    has: { kind: field_declaration, nthChild: { position: 11, ofRule: { kind: field_declaration } } }
+---
+id: too_many_optional_fields
+language: Rust
+severity: warning
+message: a type has at most 3 Option fields, and who touches one that has more splits it. Write an enum whose variants hold what exists in that state.
+utils:
+  optional: { kind: field_declaration, has: { field: type, regex: '^((std|core)::option::)?Option\s*<' } }
+rule:
+  any: [{ kind: struct_item }, { kind: enum_variant }]
+  has:
+    field: body
+    has: { matches: optional, nthChild: { position: 4, ofRule: { matches: optional } } }
+---
+id: too_many_parameters
+language: Rust
+severity: warning
+message: a function has at most 3 parameters besides self, window and cx, also an old one that is touched. Make a type of the values that belong together, or a method on the type that owns them.
+utils:
+  counted:
+    kind: parameter
+    not:
+      has:
+        field: type
+        regex: '^(&\s*(''\w+\s+)?(mut\s+)?)?(gpui::)?(Window|App|TestApp|(Async|Test|VisualTest|VisualTestApp|BenchApp|BenchWindow|HeadlessApp)Context|AsyncApp|AsyncWindowContext|TestAppContext|Context\s*<[\s\S]*>)$'
+rule:
+  any: [{ kind: function_item }, { kind: function_signature_item }]
+  has:
+    field: parameters
+    has: { matches: counted, nthChild: { position: 4, ofRule: { matches: counted } } }
+  not:
+    any:
+      # The trait dictates it, and what is declared as extern comes from outside.
+      - inside: { kind: declaration_list, inside: { kind: impl_item, has: { field: trait, regex: . } } }
+      - inside: { kind: declaration_list, inside: { kind: foreign_mod_item } }
+      - has: { kind: function_modifiers, regex: extern }

@@ -16,6 +16,7 @@ trap 'rm -f "$formatted"' EXIT
             cat "$formatted" > "$file"
         fi
     done 2>&1
+"$(dirname "$0")/agent-limits" "$1" 2>&1 || echo "The limits for fields and parameters could not be checked."
 if ! command -v loq > /dev/null || ! command -v bun > /dev/null; then exit; fi
 # Without a commit, which would say that this is CI and that Clippy finds every index later. Here nothing
 # else finds one, and "items[i]" would come back from CI.
