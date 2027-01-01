@@ -46,7 +46,9 @@ correct() {
     # Code that doesn't compile may mean something else when it does.
     if broken; then return 1; fi
     if [ ! -x "${tools}/bin/cargo-fixit" ]; then
-        CARGO_TARGET_DIR="${tools}/build" cargo install --quiet --locked cargo-fixit@0.1.17 --root "$tools" || return 1
+        # What this prints is no answer of Clippy.
+        CARGO_TARGET_DIR="${tools}/build" cargo install --quiet --locked cargo-fixit@0.1.17 --root "$tools" \
+            > "$2/clippy-fix.log" 2>&1 || return 1
     fi
     # It can't hand arguments on to Clippy, and without these the check would have to build everything again.
     printf '%s\n' '#!/usr/bin/env bash' \
