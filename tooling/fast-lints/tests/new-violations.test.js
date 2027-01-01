@@ -307,6 +307,26 @@ test("a lost_error finding fails on a new line outside tests and is skipped in t
   });
 });
 
+test("an update_inside_own_update finding fails on a new line, also in test code", () => {
+  const own = (file, line) =>
+    finding(file, line, {
+      code: "update_inside_own_update",
+      message: "`update` on the same entity inside its own `update` closure panics: use the `this` and inner `cx` the closure is given instead",
+    });
+  inRepo({ "crates/a/src/a.rs": OLD }, (repo, newViolations) => {
+    expect(newViolations([own("crates/a/src/a.rs", 2)]).status).toBe(0);
+    repo.write("crates/a/src/a.rs", OLD + NEW);
+    const fresh = newViolations([own("crates/a/src/a.rs", 6)]);
+    expect(fresh.status).toBe(1);
+    expect(fresh.stderr).toContain("error: crates/a/src/a.rs:6: update_inside_own_update:");
+    expect(fresh.stderr).toContain("inner `cx`");
+    const source =
+      "#[cfg(test)]\nmod tests {\n    fn t() {\n        entity.update(cx, |_, cx| entity.update(cx, |_, _| {}));\n    }\n}\n";
+    repo.write("crates/a/src/a.rs", source);
+    expect(newViolations([own("crates/a/src/a.rs", 4)]).status).toBe(1);
+  });
+});
+
 function methodName(index) {
   return `m${String(index + 1).padStart(2, "0")}`;
 }

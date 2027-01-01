@@ -329,6 +329,12 @@ case "$1" in
             runner=(nextest run)
             shift
         fi
+        # `lints` is not a workspace package: tooling/lints has its own workspace
+        # and pinned toolchain, so `-p lints` can only run there.
+        if [[ "$1" == "-p" && "${2:-}" == "lints" ]]; then
+            shift 2
+            exec cargo "+${nightly}" "${runner[@]}" --locked --manifest-path tooling/lints/Cargo.toml "$@"
+        fi
         passthrough_features="$(features_for_args "$@")"
         exec cargo "+${nightly}" "${runner[@]}" --locked ${incremental[@]+"${incremental[@]}"} \
             ${passthrough_features:+--features "$passthrough_features"} "$@"

@@ -58,8 +58,90 @@ impl<T> AppContext for Context<'_, T> {
     }
 }
 
+impl<T> VisualContext for Context<'_, T> {
+    type Result<R> = Result<R, anyhow::Error>;
+
+    fn window_handle(&self) -> AnyWindowHandle {
+        unimplemented!()
+    }
+
+    fn update_window_entity<T2: 'static, R>(
+        &mut self,
+        _entity: &Entity<T2>,
+        _update: impl FnOnce(&mut T2, &mut Window, &mut Context<T2>) -> R,
+    ) -> Self::Result<R> {
+        unimplemented!()
+    }
+
+    fn new_window_entity<T2: 'static>(
+        &mut self,
+        _build_entity: impl FnOnce(&mut Window, &mut Context<T2>) -> T2,
+    ) -> Self::Result<Entity<T2>> {
+        unimplemented!()
+    }
+
+    fn replace_root_view<V: 'static + Render>(
+        &mut self,
+        _build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> Self::Result<Entity<V>> {
+        unimplemented!()
+    }
+
+    fn focus<V>(&mut self, _entity: &Entity<V>) -> Self::Result<()>
+    where
+        V: Focusable,
+    {
+        unimplemented!()
+    }
+}
+
 impl<T> Context<'_, T> {
     pub fn notify(&mut self) {}
+
+    pub fn spawn<R>(&self, _f: impl FnOnce(WeakEntity<T>, &mut AsyncApp) -> R + 'static) -> Task<R>
+    where
+        R: std::future::Future<Output = ()> + 'static,
+    {
+        unimplemented!()
+    }
+
+    pub fn defer(&mut self, _f: impl FnOnce(&mut App) + 'static) {}
+
+    pub fn spawn_in<R>(
+        &self,
+        _window: &Window,
+        _f: impl FnOnce(WeakEntity<T>, &mut AsyncApp) -> R + 'static,
+    ) -> Task<R>
+    where
+        R: std::future::Future<Output = ()> + 'static,
+    {
+        unimplemented!()
+    }
+
+    pub fn defer_in(&mut self, _window: &Window, _f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static) {}
+
+    pub fn subscribe(&mut self, _f: impl FnMut(&mut T) + 'static) -> Subscription {
+        Subscription
+    }
+
+    pub fn on_next_frame(&self, _window: &mut Window, _f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static) {}
+
+    pub fn listener<E: ?Sized>(
+        &self,
+        _listener: impl Fn(&mut T, &E, &mut Window, &mut Context<T>) + 'static,
+    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+        |_, _, _| {}
+    }
+}
+
+pub struct Task<R> {
+    _marker: PhantomData<fn() -> R>,
+}
+
+pub struct Subscription;
+
+impl Window {
+    pub fn defer(&self, _f: impl FnOnce(&mut Window, &mut App) + 'static) {}
 }
 
 // --- Window ---
@@ -267,11 +349,25 @@ impl<T> Entity<T> {
         unimplemented!()
     }
 
-    pub fn read_with<R>(&self, _cx: &App, _f: impl FnOnce(&T, &App) -> R) -> R {
+    pub fn read_with<R, C: AppContext>(&self, _cx: &C, _f: impl FnOnce(&T, &App) -> R) -> R {
+        unimplemented!()
+    }
+
+    pub fn update_in<R, C: VisualContext>(
+        &self,
+        _cx: &mut C,
+        _f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+    ) -> C::Result<R> {
         unimplemented!()
     }
 
     pub fn downgrade(&self) -> WeakEntity<T> {
+        unimplemented!()
+    }
+}
+
+impl<T> Clone for Entity<T> {
+    fn clone(&self) -> Self {
         unimplemented!()
     }
 }

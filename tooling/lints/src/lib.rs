@@ -41,6 +41,7 @@ mod too_many_fields;
 mod too_many_methods;
 mod too_many_optional_fields;
 mod too_many_parameters;
+mod update_inside_own_update;
 
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
 use disguised_indexing::DISGUISED_INDEXING;
@@ -55,6 +56,7 @@ use too_many_fields::TOO_MANY_FIELDS;
 use too_many_methods::TOO_MANY_METHODS;
 use too_many_optional_fields::TOO_MANY_OPTIONAL_FIELDS;
 use too_many_parameters::TOO_MANY_PARAMETERS;
+use update_inside_own_update::UPDATE_INSIDE_OWN_UPDATE;
 
 // ---------------------------------------------------------------------------
 // Boilerplate: export the dylint ABI version symbol.
@@ -88,6 +90,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         TOO_MANY_METHODS,
         TOO_MANY_OPTIONAL_FIELDS,
         TOO_MANY_PARAMETERS,
+        UPDATE_INSIDE_OWN_UPDATE,
     ]);
     lint_store.register_late_pass(|_| Box::new(SharedStringFromStrLiteral));
     lint_store.register_late_pass(|_| Box::new(AsyncBlockWithoutAwait));
@@ -104,6 +107,8 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(too_many_methods::TooManyMethods));
     lint_store.register_late_pass(|_| Box::new(too_many_optional_fields::TooManyOptionalFields));
     lint_store.register_late_pass(|_| Box::new(too_many_parameters::TooManyParameters));
+    lint_store
+        .register_late_pass(|_| Box::new(update_inside_own_update::UpdateInsideOwnUpdate::new()));
 }
 
 // ===========================================================================
