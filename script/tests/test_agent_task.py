@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -300,7 +301,7 @@ class AgentTaskTest(unittest.TestCase):
         (root / "task.md").write_text(f"\n{task}\n")
         for crate in ("agents_window", "editor", "git_ui"):
             (repository / "crates" / crate).mkdir(parents=True)
-            (repository / "crates" / crate / "Cargo.toml").write_text("")
+            (repository / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n\n[lib]\npath = "{crate}.rs"\n')
             (repository / "crates" / crate / "AGENTS.md").write_text(f"about {crate}\n")
             (repository / "crates" / crate / f"{crate}.rs").write_text("fn open() {}\n")
         fields = ", ".join(f"field_{number}: u32" for number in range(11))
@@ -732,10 +733,17 @@ class AgentTaskTest(unittest.TestCase):
                  f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
         carried = {name: self.left[name] for name in ("proof.jsonl", "bug", "cause.md", "history.md")}
         carried["review.md"] = "FAIL\nthe finding of before\n"
-        cases = [("with the records", carried, "PASS\n"), ("without them", {**carried, "proof.jsonl": ""}, "UNPROVEN\n")]
+        # As script/agent-proof wrote them before they said which code ran.
+        known = ("test", "case", "result", "said", "changed")
+        legacy = "".join(json.dumps({key: entry[key] for key in known if key in entry}) + "\n"
+                         for entry in map(json.loads, self.left["proof.jsonl"].splitlines()))
+        cases = [("with the records", carried, "PASS\n"), ("without them", {**carried, "proof.jsonl": ""}, "UNPROVEN\n"),
+                 ("with records of an older version", {**carried, "proof.jsonl": legacy}, "UNPROVEN\n")]
         for name, left, verdict in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(GO_ON="true", left=left, branch=fixed, FAKE_PROOF=SHOWN)
+                # This round fixes something else, so the test has to pass once more. It passes with any code.
+                result, stages, _ = self.run_task(
+                    GO_ON="true", left=left, branch=fixed, FAKE_PROOF=SHOWN, FAKE_SAYS=GREEN.replace("\\n", "\n"))
                 self.assertEqual(stages, ["fix", "review"], result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 

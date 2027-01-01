@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How many issues the workflow "Agent task" brought to a merge, for one window of time.
 
-Usage: script/agent-outcomes --from <time> --to <time> --until <time>
+Usage: script/agent-outcomes --from <time> --to <time> --until <time> [--timing]
 
 --from and --to select the runs by the time they were created, both included. --until is the end of
 the observation: what was merged or ran after it doesn't count. Times are UTC, such as
@@ -11,14 +11,18 @@ A pull request belongs to an attempt if it closes the issue and either its text 
 (script/agent-merge writes that) or its branch is the one that the run began. An issue counts as
 merged if such a pull request of one of its attempts was merged by --until, whoever merged it. An attempt
 that ended with a pull request which only a person may merge says so, also after somebody did.
+
+--timing adds where the time of the attempts went, from the times that GitHub has for jobs and steps.
 """
 
 import argparse
+import functools
 import json
+import math
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # GitHub's search gives out no more than this.
 MOST = 1000
@@ -38,6 +42,11 @@ def whole_list(*arguments):
     if len(found) >= MOST:
         sys.exit(f"gh {' '.join(arguments)} has {MOST} results or more: choose a shorter window.")
     return found
+
+
+@functools.cache
+def notes_of(job):
+    return gh("api", f"repos/{{owner}}/{{repo}}/check-runs/{job}/annotations")
 
 
 def time(text):
@@ -113,8 +122,7 @@ def failures_of(attempt):
     for job in attempt["jobs"]:
         if job["conclusion"] != "failure":
             continue
-        notes = gh("api", f"repos/{{owner}}/{{repo}}/check-runs/{job['id']}/annotations")
-        messages = [note["message"].split("\n")[0] for note in notes if note["annotation_level"] == "failure"]
+        messages = [note["message"].split("\n")[0] for note in notes_of(job["id"]) if note["annotation_level"] == "failure"]
         messages = [text for text in messages if not text.startswith("Process completed with exit code")]
         messages = messages or [step["name"] for step in job["steps"] if step["conclusion"] == "failure"]
         yield job["name"].split(" / ", 1)[-1], messages
@@ -223,12 +231,198 @@ def report(window, issues, apart, until):
     return "\n".join(lines)
 
 
+MEASURES = {
+    "Elapsed": "from the start of the first job to the end of the last one, with the waiting between them",
+    "Sum of jobs": "the time of all jobs added up, so what runs side by side counts twice",
+    "Round 1": "from the start of the first job of the round to the end of its last one, a repeat of the round included",
+    "Round 2": "the same for the second round",
+    "Setup": "the job \"Write the code\" until its session starts, all rounds together",
+    "Work": "the step \"Write, review and fix\": model, builds and tests together, not only the model",
+    "Overlap": "while the job that writes and the one that pushes and waits for CI both run",
+    "Tail": "from the end of the last writing job to the end of the attempt",
+    "First checks": "from the start to the first run of Checks on the branch of the run. It stands for the first "
+                    "candidate, whose own time GitHub doesn't know",
+}
+EXPLANATION = (
+    "In minutes, for the attempts of the table above, without the jobs \"Pick up\" and \"Plan\". \"First\" is the first "
+    "attempt at an issue that started in this window; there can be earlier ones. – is unknown, not zero. ≥ still ran at "
+    "the end of the observation, was cut there and isn't in the percentiles. p50 and p90 are nearest ranks."
+)
+WRITER = "Write the code"
+PUBLISHER = "Push it and run the checks"
+
+
+class Span:
+    """A piece of time. What goes on after the observation is cut there and marked."""
+
+    def __init__(self, start, end, until):
+        self.open = end is None or time(end) > until
+        self.start = min(time(start), until)
+        self.end = until if self.open else time(end)
+
+    def length(self):
+        return self.end - self.start
+
+
+class Amount:
+    """A sum of times. None of them known is None, never zero; one that was cut makes it a lower bound."""
+
+    def __init__(self, length, is_open=False):
+        self.minutes = length / timedelta(minutes=1)
+        self.open = is_open
+
+    def __str__(self):
+        return f"{'≥' if self.open else ''}{rounded(self.minutes)}"
+
+
+def rounded(minutes):
+    return f"{minutes:.1f}".removesuffix(".0")
+
+
+def added(spans):
+    return Amount(sum((span.length() for span in spans), timedelta()), any(span.open for span in spans)) if spans else None
+
+
+def around(spans):
+    """From the first start to the last end."""
+    if not spans:
+        return None
+    return Amount(max(span.end for span in spans) - min(span.start for span in spans), any(span.open for span in spans))
+
+
+def part_of(job):
+    """The round of a job, such as 1 or 1b, and what the job does there. Older revisions had one round without a name."""
+    named = re.search(r"(?:^| / )Round (\d)(b?)(?: / (.*))?$", job["name"])
+    if named:
+        return named[1], named[2], named[3] or ""
+    title = job["name"].split(" / ")[-1]
+    return ("1" if title in (WRITER, PUBLISHER) else None), "", title
+
+
+def session_of(job):
+    """The step in which the model works, if it ran."""
+    return next((step for step in job["steps"] if step["name"] == "Write, review and fix"
+                 and step["conclusion"] != "skipped" and step.get("started_at")), None)
+
+
+def overlaps(jobs, until):
+    """The time that each writing job shares with the publisher of the same round."""
+    of_round = {}
+    for job in jobs:
+        number, again, title = part_of(job)
+        if title in (WRITER, PUBLISHER):
+            of_round.setdefault((number, again), {})[title] = Span(job["started_at"], job["completed_at"], until)
+    shared = []
+    for pair in of_round.values():
+        if len(pair) == 2:
+            start = max(span.start for span in pair.values())
+            end = min(span.end for span in pair.values())
+            shared.append(Amount(max(end - start, timedelta()), all(span.open for span in pair.values())))
+    return Amount(timedelta(minutes=sum(one.minutes for one in shared)), any(one.open for one in shared)) if shared else None
+
+
+def tail(writers, spans):
+    if not writers or any(span.open for span in writers):
+        return None
+    last = max(span.end for span in writers)
+    return Amount(max(span.end for span in spans) - last, any(span.open for span in spans))
+
+
+def first_checks(attempt, spans):
+    """Only the branch that the run began is its own. If it went on with another one, this stays unknown."""
+    branch = f"agent/issue-{attempt['issue']}-{attempt['run']['databaseId']}"
+    runs = gh("run", "list", "--workflow", "checks.yml", "--branch", branch, "--limit", "100", "--json", "createdAt")
+    start, end = min(span.start for span in spans), max(span.end for span in spans)
+    created = [created for run in runs if start <= (created := time(run["createdAt"])) <= end]
+    return Amount(min(created) - start) if created else None
+
+
+def measure(attempt, until):
+    jobs = attempt["jobs"]
+    spans = [Span(job["started_at"], job["completed_at"], until) for job in jobs]
+    of_round = {number: [span for job, span in zip(jobs, spans, strict=True) if part_of(job)[0] == number] for number in ("1", "2")}
+    writing = [(job, span) for job, span in zip(jobs, spans, strict=True) if part_of(job)[2] == WRITER]
+    sessions = [(job, session) for job, _ in writing if (session := session_of(job)) and time(session["started_at"]) <= until]
+    return {
+        "Elapsed": around(spans),
+        "Sum of jobs": added(spans),
+        "Round 1": around(of_round["1"]),
+        "Round 2": around(of_round["2"]),
+        "Setup": added([Span(job["started_at"], session["started_at"], until) for job, session in sessions]),
+        "Work": added([Span(session["started_at"], session["completed_at"], until) for _, session in sessions]),
+        "Overlap": overlaps(jobs, until),
+        "Tail": tail([span for _, span in writing], spans),
+        "First checks": first_checks(attempt, spans),
+    }
+
+
+def result_of(attempt, until):
+    """What came of this attempt: a merge that GitHub confirms, or a change that was handed to a person."""
+    handed_over = any(FOR_A_PERSON.match(text) for _, messages in failures_of(attempt) for text in messages)
+    if any(is_merged(pull, until) for pull, _ in attempt["pulls"]):
+        return "merged, after a person took it over" if handed_over else "merged"
+    if running(attempt, until):
+        return "still running"
+    return "waits for a person" if handed_over else "not merged"
+
+
+def timed_attempts(issues, until):
+    """Every attempt once, in the order of time. One session for several issues is one attempt."""
+    once = {}
+    for attempt in (attempt for issue in sorted(issues, key=int) for attempt in issues[issue]):
+        jobs = frozenset(job["id"] for job in attempt["jobs"])
+        once.setdefault(jobs, attempt | {"issues": []})["issues"].append(attempt["issue"])
+    seen = set()
+    for attempt in sorted(once.values(), key=lambda attempt: min(time(job["started_at"]) for job in attempt["jobs"])):
+        attempt["repeat"] = bool(seen.intersection(attempt["issues"]))
+        seen.update(attempt["issues"])
+        yield attempt | {"times": measure(attempt, until), "result": result_of(attempt, until)}
+
+
+def percentiles(attempts, name, repeat):
+    """How many attempts say it, and the nearest ranks. What was cut is no whole time, so it stays out."""
+    found = sorted(amount.minutes for attempt in attempts if attempt["repeat"] == repeat
+                   and (amount := attempt["times"][name]) and not amount.open)
+    if not found:
+        return "n=0"
+    middle, high = (found[math.ceil(len(found) * share / 100) - 1] for share in (50, 90))
+    return f"n={len(found)}, p50 {rounded(middle)}, p90 {rounded(high)}"
+
+
+def markdown_table(head, rows):
+    return [f"| {' | '.join(cells)} |" for cells in (head, ["---"] * len(head), *rows)]
+
+
+def timing_report(issues, until):
+    attempts = list(timed_attempts(issues, until))
+    revisions = dict.fromkeys(attempt["run"]["headSha"][:10] for attempt in attempts)
+    by_revision = []
+    for revision in revisions:
+        own = [attempt for attempt in attempts if attempt["run"]["headSha"].startswith(revision)]
+        by_revision.append([revision, *(percentiles(own, name, repeat) for name in ("Elapsed", "Work") for repeat in (False, True))])
+    each = []
+    for attempt in attempts:
+        number = f" attempt {attempt['number']}" if attempt["number"] > 1 else ""
+        each.append([" ".join(f"#{issue}" for issue in attempt["issues"]), f"{attempt['run']['databaseId']}{number}",
+                     attempt["run"]["headSha"][:10], "repeat" if attempt["repeat"] else "first",
+                     *(str(attempt["times"][name] or "–") for name in MEASURES), attempt["result"]])
+    return "\n".join([
+        "", "## Timing", "",
+        EXPLANATION, "",
+        *(f"- {name}: {meaning}." for name, meaning in MEASURES.items()), "",
+        *markdown_table(["Minutes", "First attempts", "Repeats"],
+                        [[name, percentiles(attempts, name, False), percentiles(attempts, name, True)] for name in MEASURES]), "",
+        *markdown_table(["Revision", "Elapsed, first", "Elapsed, repeats", "Work, first", "Work, repeats"], by_revision), "",
+        *markdown_table(["Issue", "Run", "Revision", "Attempt", *MEASURES, "Result"], each)])
+
+
 def main():
     parser = argparse.ArgumentParser(prog="script/agent-outcomes", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--from", dest="start", required=True)
     parser.add_argument("--to", required=True)
     parser.add_argument("--until", required=True)
+    parser.add_argument("--timing", action="store_true")
     window = parser.parse_args()
     until = time(window.until)
     runs = whole_list("run", "list", "--workflow", "agent-task.yml", "--created", f"{window.start}..{window.to}",
@@ -239,6 +433,8 @@ def main():
                        "--json", "number,state,mergedAt,headRefName,body,closingIssuesReferences")
     issues, apart = collect(runs, pulls, until)
     print(report(window, issues, apart, until))
+    if window.timing:
+        print(timing_report(issues, until))
 
 
 if __name__ == "__main__":

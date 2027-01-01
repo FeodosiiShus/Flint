@@ -100,7 +100,7 @@ Nothing was merged. The summary of the run lists what each review said and what 
 
 ## Make the workflow better
 
-`script/agent-outcomes --from <UTC> --to <UTC> --until <UTC>` counts how many issues the runs of a time span brought to a merge until then, and why the others weren't. Compare it before and after a change of the workflow. Issue #793 has the first numbers.
+`script/agent-outcomes --from <UTC> --to <UTC> --until <UTC>` counts how many issues the runs of a time span brought to a merge until then, and why the others weren't. Compare it before and after a change of the workflow. With `--timing` it also says where the minutes of each attempt went. Issue #793 has the first numbers.
 
 Look at a merged change now and then as somebody who uses it. If something wrong was merged, or several runs make the same mistake, don't repair it by hand only: find out which step should have caught it. Best is a lint or a line in `script/agent-task` that finds it every time, next a question in `reviewer.md`, last a sentence in `writer.md`. Both texts are next to this file. The sessions get them, the rules for code from `AGENTS.md` and the skill `gpui-test`, but not the rest of `AGENTS.md`. Try a change of the texts on a real task before you merge it: `ref` in the first line of the call is the branch that the workflow and the texts come from.
 
