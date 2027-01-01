@@ -45,6 +45,7 @@ part="$(sed -n 's/^You do only the part "\\(.*\\)"\\..*/\\1/p' <<< "$prompt" | h
 echo "$prompt" > "$FAKE_STAGES.prompt-$stage$part"
 cat "$rules" > "$FAKE_STAGES.rules-$stage"
 echo "$model" >> "$FAKE_MODELS"
+echo "$stage=$model=${CLAUDE_CODE_SUBAGENT_MODEL:-}=${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" >> "$FAKE_MODELS.of"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
 echo "$stage=$session" >> "$FAKE_SESSION"
 # Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
@@ -353,7 +354,7 @@ class AgentTaskTest(unittest.TestCase):
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
         # A session of the pipeline runs this test with the settings of its own job.
-        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "MAIN", "MOST_FIXES", "REVIEW_EFFORT")
+        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
         inherited = {k: v for k, v in os.environ.items() if k not in its_own}
         environment = dict(
             inherited,
@@ -392,7 +393,9 @@ class AgentTaskTest(unittest.TestCase):
         received = root / "stages.message"
         self.received = received.read_text() if received.exists() else ""
         models = (root / "models").read_text().split()
-        self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
+        self.models = (root / "models.of").read_text().split()
+        if "REVIEW_MODEL" not in settings:
+            self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
         sessions = root / "session"
@@ -407,6 +410,34 @@ class AgentTaskTest(unittest.TestCase):
         self.candidates = [path.read_text() for path in sorted(work.glob("candidate/*/agent-task.patch"))]
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
+
+    def test_the_reviews_can_run_on_another_model(self):
+        """A model that reviews its own change lets through what it wrote wrong."""
+        result, stages, _ = self.run_task(review="FAIL", REVIEW_MODEL="test/reviewer")
+        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+        # What a session starts by itself, such as a subagent, uses the model of that session too.
+        self.assertEqual(sorted(set(self.models)), [
+            "fix=test/model=test/model=test/model", "review=test/reviewer=test/reviewer=test/reviewer",
+            "write=test/model=test/model=test/model"])
+        self.assertIn("=== review (effort high, test/reviewer)", result.stdout)
+        self.assertIn("=== write (effort medium)", result.stdout)
+
+    def test_a_reviewer_hears_that_its_time_ends(self):
+        """Two reviewers of a slow model read for eight minutes, were stopped without an answer, and began again."""
+        cases = (
+            ("it has much time left", {}, ""),
+            ("its time is nearly over", {"REVIEW_LIMIT": "100", "REVIEW_LAST_CALL": "100"}, "This stage ends in 100 seconds"),
+        )
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(FAKE_LISTENING_STAGE="review", **settings)
+                self.assertEqual(self.left["verdict"], "PASS\n", result.stderr)
+                self.assertEqual(" ".join(stages), f"write {WHOLE}")
+                if expected:
+                    self.assertIn(expected, self.received)
+                    self.assertRegex(self.received, r"Write \S+/review-(task|use)\.md now", "it names the file that counts")
+                else:
+                    self.assertEqual(self.received, "")
 
     def test_the_change_goes_back_until_nothing_is_wrong(self):
         cases = [
