@@ -312,6 +312,7 @@ impl<'a> Subject<'a> {
             | EntryKey::Thought { .. }
             | EntryKey::User { .. }
             | EntryKey::Notice { .. }
+            | EntryKey::TurnFile { .. }
             | EntryKey::Steps(_) => None,
         }
     }
@@ -508,6 +509,7 @@ impl Timeline {
                 | EntryKey::Thought { .. }
                 | EntryKey::User { .. }
                 | EntryKey::Notice { .. }
+                | EntryKey::TurnFile { .. }
                 | EntryKey::Steps(_) => None,
             };
             (subject.state(thread).is_running(), file)
@@ -946,6 +948,7 @@ impl Timeline {
                 | EntryKey::Thought { .. }
                 | EntryKey::User { .. }
                 | EntryKey::Notice { .. }
+                | EntryKey::TurnFile { .. }
                 | EntryKey::Steps(_) => ToolLook::Plain,
             };
             let mut copy_label = "Copy Message";
@@ -1071,6 +1074,7 @@ impl Timeline {
             | EntryKey::Thought { .. }
             | EntryKey::User { .. }
             | EntryKey::Notice { .. }
+            | EntryKey::TurnFile { .. }
             | EntryKey::Steps(_) => return None,
         };
         let entries = subject.entries(&opened.transcript);
