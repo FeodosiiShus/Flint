@@ -590,7 +590,8 @@ test("one clippy run reports a new unwrap under allow and expect", () => {
   } finally {
     repo.remove();
   }
-});
+  // Clippy itself runs here three times, on a machine that has just started.
+}, 60_000);
 
 test("--all counts an untouched old item, the normal run does not", () => {
   inRepo({ "crates/a/src/a.rs": OLD + NEW }, (repo, newViolations) => {
