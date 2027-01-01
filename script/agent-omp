@@ -101,7 +101,9 @@ def command_of(arguments, home, told):
         # No /proc with the environment of other processes, and nothing but a trial runs there.
         return omp
     hide = os.environ["AGENT_OMP_HIDE"]
-    return ["bwrap", "--bind", "/", "/", "--proc", "/proc", "--tmpfs", hide, "--unshare-pid", "--die-with-parent", "--", *omp]
+    # --dev-bind and not --bind, which takes the devices away: every command opens /dev/null, and all of them
+    # ended with "Permission denied" in the first run on a runner.
+    return ["bwrap", "--dev-bind", "/", "/", "--proc", "/proc", "--tmpfs", hide, "--unshare-pid", "--die-with-parent", "--", *omp]
 
 
 def show(kind, role, *content):

@@ -74,8 +74,8 @@ case "${HARNESS:-claude}" in
         ;;
     omp)
         isolate
-        # What omp is run with: a /proc of its own, too.
-        bwrap --unshare-pid --bind / / --proc /proc true
+        # What omp is run with, see script/agent-omp: a /proc of its own, and the devices that a command needs.
+        bwrap --unshare-pid --dev-bind / / --proc /proc sh -c 'echo written > /dev/null'
         install_nginx
         install_omp
         if (($#)); then
