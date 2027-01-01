@@ -14,6 +14,11 @@ test -f target/build || { echo "error: everything has to be built"; exit 1; }
 echo "warning: only a warning"
 echo
 if ! grep -rn wrong src; then exit; fi
+# Thousands of different errors, far more than a pipe holds.
+if grep -rq loud src; then
+    for number in {1..4000}; do printf 'error: слово 🔥 %s\\n --> src/new.rs:%s\\n\\n' "$number" "$number"; done
+    exit 101
+fi
 for _ in 1 2; do printf 'error: do not write that\\n --> %s\\n\\n' "$(grep -rln wrong src)"; done
 echo "error: could not compile"
 exit 101
@@ -21,7 +26,8 @@ exit 101
 
 
 class AgentClippyTest(unittest.TestCase):
-    def test_it_says_each_error_of_the_current_code_once(self):
+    def repository(self):
+        """A repository with a file that Clippy accepts, and a run of the script on what is in it now."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -59,10 +65,16 @@ class AgentClippyTest(unittest.TestCase):
                 env=environment,
                 capture_output=True,
                 text=True,
+                # A cut by bytes can end in the middle of a letter.
+                errors="replace",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
 
+        return repository, clippy
+
+    def test_it_says_each_error_of_the_current_code_once(self):
+        repository, clippy = self.repository()
         self.assertEqual(clippy(), "")
         (repository / "src/new.rs").write_text("wrong 🙂 неверно\n")
         said = clippy()
@@ -74,6 +86,14 @@ class AgentClippyTest(unittest.TestCase):
         self.assertIn("src/moved.rs", clippy())
         (repository / "src/moved.rs").unlink()
         self.assertEqual(clippy(), "", "the file is gone")
+
+    def test_very_many_errors_are_cut(self):
+        repository, clippy = self.repository()
+        (repository / "src/new.rs").write_text("wrong loud\n")
+        said = clippy()
+        self.assertTrue(said.startswith("Clippy says:\nerror: слово 🔥 1\n"), said[:200])
+        # The replaced half of a letter can take two bytes more.
+        self.assertAlmostEqual(len(said.removeprefix("Clippy says:\n").encode()), 16000, delta=2)
 
 
 if __name__ == "__main__":

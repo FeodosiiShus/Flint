@@ -32,6 +32,8 @@ mod resolve;
 mod text;
 #[path = "merge_diff/unicode_tables.rs"]
 mod unicode_tables;
+#[path = "merge_diff/word_correctors.rs"]
+mod word_correctors;
 
 #[cfg(test)]
 #[path = "merge_diff/tests.rs"]
@@ -39,7 +41,10 @@ mod tests;
 
 use std::fmt;
 
-pub use inner::{MergeInnerDifferences, compare_threeside_inner, get_inner_chunks};
+pub use inner::{
+    MergeInnerDifferences, ThreeSideInnerInput, compare_threeside_inner, get_inner_chunks,
+};
+pub use manager::Comparison;
 pub use manager::{
     InnerFragmentsPolicy, LineFragment, compare_chars, compare_lines, compare_lines_inner,
     compare_lines_three_way, compare_lines_with_inner_policy, compare_words, merge_lines,

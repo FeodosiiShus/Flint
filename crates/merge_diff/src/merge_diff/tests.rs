@@ -1,12 +1,30 @@
 use crate::lcs::{Bits, Patience};
 use crate::{
-    ComparisonError, ComparisonPolicy, ConflictKind, DiffFragment, InnerFragmentsPolicy,
-    LineFragment, LineTexts, MergeConflictType, MergeInnerDifferences, MergeRange, NeverCanceled,
-    Utf16Offsets, compare_lines, compare_lines_inner, compare_lines_three_way,
-    compare_lines_with_inner_policy, compare_threeside_inner, get_inner_chunks, line_merge_type,
-    line_three_way_diff_type, merge_lines, try_greedy_resolve, try_resolve, try_resolve_conflict,
-    word_merge,
+    Comparison, ComparisonError, ComparisonPolicy, ConflictKind, DiffFragment,
+    InnerFragmentsPolicy, LineFragment, LineTexts, MergeConflictType, MergeInnerDifferences,
+    MergeRange, NeverCanceled, ThreeSideInnerInput, Utf16Offsets, compare_lines,
+    compare_lines_inner, compare_lines_three_way, compare_lines_with_inner_policy,
+    compare_threeside_inner, get_inner_chunks, line_merge_type, line_three_way_diff_type,
+    merge_lines, try_greedy_resolve, try_resolve, try_resolve_conflict, word_merge,
 };
+
+fn comparison(policy: ComparisonPolicy) -> Comparison<'static> {
+    Comparison {
+        policy,
+        cancel: &NeverCanceled,
+    }
+}
+
+fn three_side_input<'a>(
+    chunks: [Option<&'a str>; 3],
+    policy: ComparisonPolicy,
+) -> ThreeSideInnerInput<'a> {
+    ThreeSideInnerInput {
+        chunks,
+        policy,
+        cancel: &NeverCanceled,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChangedSides {
@@ -38,16 +56,22 @@ fn merge_type_of(
     merge_type
 }
 
+#[derive(Clone, Copy)]
+struct ThreeTexts<'a> {
+    left: &'a str,
+    base: &'a str,
+    right: &'a str,
+}
+
 fn merge_summary(
-    left: &str,
-    base: &str,
-    right: &str,
+    input: ThreeTexts<'_>,
     policy: ComparisonPolicy,
 ) -> Result<Vec<(ConflictKind, ChangedSides, usize, usize)>, ComparisonError> {
+    let ThreeTexts { left, base, right } = input;
     let left = with_newlines(left);
     let base = with_newlines(base);
     let right = with_newlines(right);
-    let ranges = merge_lines(&left, &base, &right, policy, &NeverCanceled)?;
+    let ranges = merge_lines([&left, &base, &right], comparison(policy))?;
     let left_texts = LineTexts::new(&left);
     let base_texts = LineTexts::new(&base);
     let right_texts = LineTexts::new(&right);
@@ -80,26 +104,22 @@ fn line_ranges(fragments: &[LineFragment]) -> Vec<(usize, usize, usize, usize)> 
 }
 
 fn two_way_line_ranges(
-    left: &str,
-    right: &str,
+    texts: [&str; 2],
     policy: ComparisonPolicy,
 ) -> Result<Vec<(usize, usize, usize, usize)>, ComparisonError> {
-    let fragments = compare_lines(
-        &with_newlines(left),
-        &with_newlines(right),
-        policy,
-        &NeverCanceled,
-    )?;
+    let [left, right] = texts;
+    let left_text = with_newlines(left);
+    let right_text = with_newlines(right);
+    let texts = [left_text.as_str(), right_text.as_str()];
+    let fragments = compare_lines(texts, policy, &NeverCanceled)?;
     Ok(line_ranges(&fragments))
 }
 
 fn three_way_ranges(
-    left: &str,
-    base: &str,
-    right: &str,
+    input: ThreeTexts<'_>,
     policy: ComparisonPolicy,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
-    merge_lines(left, base, right, policy, &NeverCanceled)
+    merge_lines([input.left, input.base, input.right], comparison(policy))
 }
 
 fn utf16_offset(offsets: &Utf16Offsets, byte_offset: usize) -> usize {
@@ -327,7 +347,8 @@ const MERGE_VECTORS: [MergeVector; 29] = [
 #[test]
 fn merge_lines_reproduces_intellij_merge_test_vectors() -> Result<(), ComparisonError> {
     for (left, base, right, expected) in MERGE_VECTORS {
-        let actual = merge_summary(left, base, right, ComparisonPolicy::Default)?;
+        let input = ThreeTexts { left, base, right };
+        let actual = merge_summary(input, ComparisonPolicy::Default)?;
         assert_eq!(
             actual.as_slice(),
             expected,
@@ -539,7 +560,7 @@ fn line_fragments_count_utf16_units_for_unimportant_line_threshold() -> Result<(
     )];
     for (left, right, expected_lines, expected_offsets) in cases {
         for policy in ALL_POLICIES {
-            let fragments = compare_lines(left, right, policy, &NeverCanceled)?;
+            let fragments = compare_lines([left, right], policy, &NeverCanceled)?;
             assert_eq!(line_ranges(&fragments), expected_lines, "{policy:?}");
             assert_eq!(
                 utf16_fragment_offsets(&fragments, left, right),
@@ -559,7 +580,7 @@ fn line_fragments_report_utf16_offsets_for_astral_lines() -> Result<(), Comparis
     ];
     for (left, right, expected_offsets) in cases {
         for policy in ALL_POLICIES {
-            let fragments = compare_lines(left, right, policy, &NeverCanceled)?;
+            let fragments = compare_lines([left, right], policy, &NeverCanceled)?;
             assert_eq!(line_ranges(&fragments), [(1, 2, 1, 2)], "{policy:?}");
             assert_eq!(
                 utf16_fragment_offsets(&fragments, left, right),
@@ -572,19 +593,17 @@ fn line_fragments_report_utf16_offsets_for_astral_lines() -> Result<(), Comparis
 }
 
 fn inner_differences_of(
-    left: &str,
-    base: &str,
-    right: &str,
+    input: ThreeTexts<'_>,
     range: &MergeRange,
     policy: ComparisonPolicy,
 ) -> Result<(MergeConflictType, Option<MergeInnerDifferences>), ComparisonError> {
-    let left_texts = LineTexts::new(left);
-    let base_texts = LineTexts::new(base);
-    let right_texts = LineTexts::new(right);
+    let left_texts = LineTexts::new(input.left);
+    let base_texts = LineTexts::new(input.base);
+    let right_texts = LineTexts::new(input.right);
     let texts = [&left_texts, &base_texts, &right_texts];
     let merge_type = merge_type_of(range, texts, policy);
     let chunks = get_inner_chunks(range, texts, &merge_type);
-    let inner = compare_threeside_inner(chunks, policy, &NeverCanceled)?;
+    let inner = compare_threeside_inner(three_side_input(chunks, policy))?;
     Ok((merge_type, inner))
 }
 
@@ -595,7 +614,8 @@ fn merge_inner_differences_use_utf16_aligned_byte_ranges_for_astral_text()
     let base = "a\n\u{1F600}\nb";
     let right = "a\n\u{1F600}\nb\nq";
     let policy = ComparisonPolicy::Default;
-    let ranges = three_way_ranges(left, base, right, policy)?;
+    let input = ThreeTexts { left, base, right };
+    let ranges = three_way_ranges(input, policy)?;
     assert_eq!(
         ranges,
         [
@@ -603,7 +623,7 @@ fn merge_inner_differences_use_utf16_aligned_byte_ranges_for_astral_text()
             MergeRange::new(3..3, 3..3, 3..4)
         ]
     );
-    let (first_type, first_inner) = inner_differences_of(left, base, right, &ranges[0], policy)?;
+    let (first_type, first_inner) = inner_differences_of(input, &ranges[0], policy)?;
     assert_eq!(first_type.kind, ConflictKind::Modified);
     assert_eq!(changed_sides(&first_type), ChangedSides::Left);
     assert_eq!(
@@ -614,7 +634,7 @@ fn merge_inner_differences_use_utf16_aligned_byte_ranges_for_astral_text()
             right: None,
         })
     );
-    let (second_type, second_inner) = inner_differences_of(left, base, right, &ranges[1], policy)?;
+    let (second_type, second_inner) = inner_differences_of(input, &ranges[1], policy)?;
     assert_eq!(second_type.kind, ConflictKind::Inserted);
     assert_eq!(changed_sides(&second_type), ChangedSides::Right);
     assert_eq!(second_inner, None);
@@ -627,7 +647,8 @@ fn merge_inner_differences_cover_trailing_space_after_astral_char() -> Result<()
     let base = "x\n\u{1F600} \ny";
     let right = "x\n\u{1F600} \ny\nq";
     let policy = ComparisonPolicy::Default;
-    let ranges = three_way_ranges(left, base, right, policy)?;
+    let input = ThreeTexts { left, base, right };
+    let ranges = three_way_ranges(input, policy)?;
     assert_eq!(
         ranges,
         [
@@ -635,7 +656,7 @@ fn merge_inner_differences_cover_trailing_space_after_astral_char() -> Result<()
             MergeRange::new(3..3, 3..3, 3..4)
         ]
     );
-    let (merge_type, inner) = inner_differences_of(left, base, right, &ranges[0], policy)?;
+    let (merge_type, inner) = inner_differences_of(input, &ranges[0], policy)?;
     assert_eq!(merge_type.kind, ConflictKind::Modified);
     assert_eq!(
         inner,
@@ -655,7 +676,7 @@ fn compare_lines_three_way_reports_conflict_with_inner_differences_for_surrogate
     let base = "\n\u{1F9D2} ";
     let right = "\n\u{1F9D2} \nq";
     let policy = ComparisonPolicy::Default;
-    let compared = compare_lines_three_way(left, base, right, policy, &NeverCanceled)?;
+    let compared = compare_lines_three_way([left, base, right], comparison(policy))?;
     assert_eq!(
         compared,
         [
@@ -678,9 +699,10 @@ fn compare_lines_three_way_reports_conflict_with_inner_differences_for_surrogate
     let second_type = merge_type_of(&compared[1], texts, policy);
     assert_eq!(second_type.kind, ConflictKind::Conflict);
     assert!(!second_type.can_be_resolved());
-    let merged = merge_lines(left, base, right, policy, &NeverCanceled)?;
+    let merged = merge_lines([left, base, right], comparison(policy))?;
     assert_eq!(merged, compared);
-    let (_, inner) = inner_differences_of(left, base, right, &merged[1], policy)?;
+    let input = ThreeTexts { left, base, right };
+    let (_, inner) = inner_differences_of(input, &merged[1], policy)?;
     assert_eq!(
         inner,
         Some(MergeInnerDifferences {
@@ -746,7 +768,7 @@ const TWO_WAY_GOLDEN_VECTORS: [(
 fn compare_lines_reproduces_golden_two_way_vectors() -> Result<(), ComparisonError> {
     for (left, right, policy, expected) in TWO_WAY_GOLDEN_VECTORS {
         assert_eq!(
-            two_way_line_ranges(left, right, policy)?.as_slice(),
+            two_way_line_ranges([left, right], policy)?.as_slice(),
             expected,
             "left={left:?} right={right:?} {policy:?}"
         );
@@ -866,7 +888,12 @@ fn merge_lines_reproduces_golden_three_way_vectors() -> Result<(), ComparisonErr
         let left = with_newlines(left);
         let base = with_newlines(base);
         let right = with_newlines(right);
-        let ranges = three_way_ranges(&left, &base, &right, policy)?;
+        let input = ThreeTexts {
+            left: &left,
+            base: &base,
+            right: &right,
+        };
+        let ranges = three_way_ranges(input, policy)?;
         let left_texts = LineTexts::new(&left);
         let base_texts = LineTexts::new(&base);
         let right_texts = LineTexts::new(&right);
@@ -900,11 +927,8 @@ fn merge_lines_reproduces_golden_three_way_vectors() -> Result<(), ComparisonErr
 fn word_merge_reports_the_conflicting_word_in_all_three_texts() -> Result<(), ComparisonError> {
     assert_eq!(
         word_merge(
-            "a b c",
-            "a x c",
-            "a y c",
-            ComparisonPolicy::Default,
-            &NeverCanceled
+            ["a b c", "a x c", "a y c"],
+            comparison(ComparisonPolicy::Default),
         )?,
         [MergeRange::new(2..3, 2..3, 2..3)]
     );
@@ -914,10 +938,8 @@ fn word_merge_reports_the_conflicting_word_in_all_three_texts() -> Result<(), Co
 #[test]
 fn compare_lines_inner_reports_relative_word_fragments() -> Result<(), ComparisonError> {
     let fragments = compare_lines_inner(
-        "a b\nc d\n",
-        "a x\nc d\ne\n",
-        ComparisonPolicy::Default,
-        &NeverCanceled,
+        ["a b\nc d\n", "a x\nc d\ne\n"],
+        comparison(ComparisonPolicy::Default),
     )?;
     assert_eq!(fragments.len(), 2);
     assert_eq!(
@@ -955,11 +977,9 @@ fn compare_lines_inner_reports_relative_word_fragments() -> Result<(), Compariso
 fn compare_lines_with_chars_policy_reports_relative_char_fragments() -> Result<(), ComparisonError>
 {
     let fragments = compare_lines_with_inner_policy(
-        "a b\nc d\n",
-        "a x\nc d\ne\n",
-        ComparisonPolicy::Default,
+        ["a b\nc d\n", "a x\nc d\ne\n"],
         InnerFragmentsPolicy::Chars,
-        &NeverCanceled,
+        comparison(ComparisonPolicy::Default),
     )?;
     assert_eq!(
         fragments[0].inner_fragments,
@@ -976,11 +996,10 @@ fn compare_lines_with_chars_policy_reports_relative_char_fragments() -> Result<(
 #[test]
 fn compare_threeside_inner_is_empty_when_ignoring_whitespace_and_all_chunks_match()
 -> Result<(), ComparisonError> {
-    let inner = compare_threeside_inner(
+    let inner = compare_threeside_inner(three_side_input(
         [Some("a  b"), Some("a b"), Some("ab")],
         ComparisonPolicy::IgnoreWhitespaces,
-        &NeverCanceled,
-    )?;
+    ))?;
     assert_eq!(
         inner,
         Some(MergeInnerDifferences {
@@ -990,19 +1009,17 @@ fn compare_threeside_inner_is_empty_when_ignoring_whitespace_and_all_chunks_matc
         })
     );
     assert_eq!(
-        compare_threeside_inner(
+        compare_threeside_inner(three_side_input(
             [None, None, None],
             ComparisonPolicy::Default,
-            &NeverCanceled
-        )?,
+        ))?,
         None
     );
     assert_eq!(
-        compare_threeside_inner(
+        compare_threeside_inner(three_side_input(
             [Some("a"), None, None],
             ComparisonPolicy::Default,
-            &NeverCanceled
-        )?,
+        ))?,
         None
     );
     Ok(())

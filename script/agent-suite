@@ -37,6 +37,13 @@ running=""
 trap 'if [ -n "$running" ]; then kill "$running" || true; fi; echo "The tests were stopped." >&2; exit' TERM
 : > "$log"
 
+# The start of the input, read to its end. A bare "head" ends before a long text is written, the writer then
+# fails with 141, and with pipefail the whole script ends there (run 53153309227).
+start_of() {
+    head "$@"
+    cat > /dev/null
+}
+
 # run <seconds> <options of cargo-nextest>...
 run() {
     local limit="$1"
@@ -77,7 +84,7 @@ if [ -s "$failed" ]; then
     awk '
         /^ +TRY 2 / { if (!seen[$NF]++) print; next }
         /panicked at/ { lines = 6 }
-        lines > 0 { print; lines -= 1 }' "$log" | head -c 12000
+        lines > 0 { print; lines -= 1 }' "$log" | start_of -c 12000
 fi
 awk -v code="$code" '/^ +(TRY 2 )?PASS / { print $NF, code }' "$log" >> "$passed"
 AGENT_TASK_WORK="$folder" "$(dirname "$0")/agent-proof" record "$log" "$code" || echo "The run wasn't recorded as proof." >&2
