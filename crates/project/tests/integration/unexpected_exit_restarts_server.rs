@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use fs::FakeFs;
 use gpui::{Entity, TestAppContext, UpdateGlobal as _};
-use language::{BinaryStatus, Buffer, FakeLspAdapter, rust_lang};
+use language::{BinaryStatus, Buffer, FakeLspAdapter, plain_json_lang, rust_lang};
 use lsp::{LanguageServer, LanguageServerName};
 use project::{Project, lsp_store::OpenLspBufferHandle};
 use serde_json::json;
@@ -12,6 +12,7 @@ use util::path;
 use crate::init_test;
 
 const SERVER_NAME: &str = "the-language-server";
+const OTHER_SERVER_NAME: &str = "the-other-language-server";
 
 /// A stand-in language server: answers one `initialize` request like a real
 /// server and exits with code 42 as soon as it sees `textDocument/didOpen` —
@@ -45,7 +46,9 @@ done
 struct ExitTest {
     project: Entity<Project>,
     buffer: Entity<Buffer>,
+    other_buffer: Entity<Buffer>,
     _handle: OpenLspBufferHandle,
+    _extra_handles: Vec<OpenLspBufferHandle>,
     _script_dir: tempfile::TempDir,
     server_name: LanguageServerName,
     statuses: futures::channel::mpsc::UnboundedReceiver<(
@@ -58,6 +61,12 @@ struct ExitTest {
 
 impl ExitTest {
     async fn new(cx: &mut TestAppContext) -> Self {
+        Self::new_with_buffers(cx, &["/dir/a.rs"]).await
+    }
+
+    /// Like [`Self::new`], but with one buffer per given absolute path — each
+    /// path's worktree is added to the project.
+    async fn new_with_buffers(cx: &mut TestAppContext, buffer_paths: &[&str]) -> Self {
         init_test(cx);
         // The real child process runs on its own threads, so the scheduler
         // must let the executor park and wake on real work.
@@ -74,30 +83,52 @@ impl ExitTest {
         cx.update(|cx| {
             SettingsStore::update_global(cx, |settings, cx| {
                 settings.update_user_settings(cx, |settings| {
-                    settings.project.lsp.0.insert(
-                        SERVER_NAME.into(),
-                        LspSettings {
-                            binary: Some(BinarySettings {
-                                path: Some(script.to_string_lossy().into_owned()),
+                    for server_name in [SERVER_NAME, OTHER_SERVER_NAME] {
+                        settings.project.lsp.0.insert(
+                            server_name.into(),
+                            LspSettings {
+                                binary: Some(BinarySettings {
+                                    path: Some(script.to_string_lossy().into_owned()),
+                                    ..Default::default()
+                                }),
                                 ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                    );
+                            },
+                        );
+                    }
                 });
             });
         });
         let fs = FakeFs::new(cx.executor());
-        fs.insert_tree(path!("/dir"), json!({ "a.rs": "" })).await;
-        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let mut tree = serde_json::Map::new();
+        let mut worktree_paths: Vec<String> = Vec::new();
+        for buffer_path in buffer_paths {
+            let short = buffer_path.strip_prefix('/').expect("an absolute path");
+            let (dir, file) = short.split_once('/').expect("a file in a worktree");
+            tree.entry(dir).or_insert_with(|| json!({}))[file] = json!("");
+            worktree_paths.push(format!("/{dir}"));
+        }
+        let worktrees: Vec<&std::path::Path> = worktree_paths
+            .iter()
+            .map(|path| std::path::Path::new(path))
+            .collect();
+        fs.insert_tree(path!("/"), json!(tree)).await;
+        let project = Project::test(fs, worktrees, cx).await;
         let language_registry = project.read_with(cx, |project, _| project.languages().clone());
         language_registry.add(rust_lang());
         // Only the adapter: with a configured binary the store runs the real
         // process above, and every start is observed on the status channel.
+        language_registry.add(plain_json_lang());
         language_registry.register_fake_lsp_adapter(
             "Rust",
             FakeLspAdapter {
                 name: SERVER_NAME,
+                ..FakeLspAdapter::default()
+            },
+        );
+        language_registry.register_fake_lsp_adapter(
+            "JSON",
+            FakeLspAdapter {
+                name: OTHER_SERVER_NAME,
                 ..FakeLspAdapter::default()
             },
         );
@@ -106,14 +137,32 @@ impl ExitTest {
         let (statuses, _subscription) = language_registry.language_server_binary_statuses();
         let (buffer, handle) = project
             .update(cx, |project, cx| {
-                project.open_local_buffer_with_lsp(path!("/dir/a.rs"), cx)
+                project.open_local_buffer_with_lsp(std::path::Path::new(buffer_paths[0]), cx)
             })
             .await
-            .expect("a.rs opens");
+            .expect("the first buffer opens");
+        let mut extra_handles = Vec::new();
+        let mut extra_buffers = Vec::new();
+        for buffer_path in &buffer_paths[1..] {
+            let (extra_buffer, extra_handle) = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer_with_lsp(std::path::Path::new(buffer_path), cx)
+                })
+                .await
+                .expect("an extra buffer opens");
+            extra_buffers.push(extra_buffer);
+            extra_handles.push(extra_handle);
+        }
+        let other_buffer = extra_buffers
+            .first()
+            .cloned()
+            .unwrap_or_else(|| buffer.clone());
         Self {
             project,
             buffer,
+            other_buffer,
             _handle: handle,
+            _extra_handles: extra_handles,
             _script_dir: script_dir,
             server_name: LanguageServerName::from(SERVER_NAME),
             statuses,
@@ -133,6 +182,48 @@ impl ExitTest {
                 })
             })
         })
+    }
+
+    /// Open another buffer, in its own worktree, and wait until this
+    /// project's server is running for it.
+    async fn open_buffer(
+        &mut self,
+        abs_path: &str,
+        cx: &mut TestAppContext,
+    ) -> gpui::Entity<Buffer> {
+        let (buffer, handle) = self
+            .project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(std::path::Path::new(abs_path), cx)
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{abs_path} opens"));
+        self._extra_handles.push(handle);
+        buffer
+    }
+
+    fn running_server_for(
+        &self,
+        buffer: &gpui::Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> Option<Arc<LanguageServer>> {
+        let buffer = buffer.clone();
+        self.project.update(cx, |project, cx| {
+            project.lsp_store().update(cx, |lsp_store, cx| {
+                buffer.update(cx, |buffer, cx| {
+                    lsp_store
+                        .running_language_servers_for_local_buffer(buffer, cx)
+                        .next()
+                        .map(|(_, server)| server.clone())
+                })
+            })
+        })
+    }
+
+    fn stop_server_for_buffers(&self, buffers: Vec<gpui::Entity<Buffer>>, cx: &mut TestAppContext) {
+        self.project.update(cx, |project, cx| {
+            project.stop_language_servers_for_buffers(buffers, Default::default(), cx);
+        });
     }
 }
 
@@ -267,5 +358,124 @@ async fn a_server_that_keeps_exiting_stays_stopped_with_its_error(cx: &mut TestA
     assert!(
         test.running_server(cx).is_none(),
         "no dead server stays registered for requests"
+    );
+}
+
+/// Wait until `done` holds for the running server of `buffer`.
+fn wait_for_running(
+    cx: &mut TestAppContext,
+    test: &ExitTest,
+    buffer: &gpui::Entity<Buffer>,
+    done: impl Fn(&lsp::LanguageServer) -> bool,
+) -> Option<Arc<LanguageServer>> {
+    for _ in 0..120 {
+        if let Some(server) = test.running_server_for(buffer, cx)
+            && done(&server)
+        {
+            return Some(server);
+        }
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    test.running_server_for(buffer, cx)
+}
+
+#[gpui::test]
+async fn stopping_one_buffer_during_backoff_keeps_another_languages_restart(
+    cx: &mut TestAppContext,
+) {
+    let mut test = ExitTest::new_with_buffers(cx, &["/dir/a.rs", "/other/b.json"]).await;
+    let other_name = LanguageServerName::from(OTHER_SERVER_NAME);
+    cx.run_until_parked();
+
+    // The two buffers run two different servers: Rust and JSON (one shared
+    // instance per language over both worktrees, never shared between
+    // languages). Remember the JSON server's id, then let it exit by itself
+    // and catch it inside the restart backoff.
+    let first = wait_for_running(cx, &test, &test.buffer, |_| true).expect("the Rust server runs");
+    let other_first =
+        wait_for_running(cx, &test, &test.other_buffer, |_| true).expect("the JSON server runs");
+    let other_first_id = other_first.server_id();
+    assert_ne!(
+        other_first_id,
+        first.server_id(),
+        "the two languages run separate server instances in this test"
+    );
+    let mut seen: Vec<BinaryStatus> = Vec::new();
+    seen.extend(drain(&mut test.statuses, &other_name));
+    let seen = wait_for_status(cx, &mut test.statuses, &other_name, seen, |seen| {
+        seen.iter().any(|s| matches!(s, BinaryStatus::Starting))
+    });
+    assert!(
+        seen.iter().any(|s| matches!(s, BinaryStatus::Starting)),
+        "the JSON restart is announced before the backoff ends, statuses: {seen:?}"
+    );
+
+    // Stop the Rust server for its buffer while the JSON server is still
+    // waiting out its restart backoff. That stop must not cancel the JSON
+    // restart or suppress the JSON server by name.
+    let other = test.open_buffer("/other/b.json", cx).await;
+    test.stop_server_for_buffers(vec![test.buffer.clone()], cx);
+    cx.run_until_parked();
+
+    // The JSON buffer must still get its server back: a new running server,
+    // not the dead one.
+    let restarted = wait_for_running(cx, &test, &other, |server| {
+        server.server_id() != other_first_id
+    })
+    .expect("the JSON buffer has a restarted server");
+    assert_ne!(
+        restarted.server_id(),
+        other_first_id,
+        "the JSON restart survived a stop for the Rust buffer"
+    );
+    assert!(
+        test.running_server(cx).is_none(),
+        "the stopped Rust server stays stopped for its buffer"
+    );
+}
+
+#[gpui::test]
+async fn stopping_a_buffer_during_backoff_cancels_its_restart(cx: &mut TestAppContext) {
+    let mut test = ExitTest::new(cx).await;
+    let name = test.server_name.clone();
+    cx.run_until_parked();
+
+    let _first =
+        wait_for_running(cx, &test, &test.buffer, |_| true).expect("the first server runs");
+    let mut seen: Vec<BinaryStatus> = Vec::new();
+    seen.extend(drain(&mut test.statuses, &name));
+    let seen = wait_for_status(cx, &mut test.statuses, &name, seen, |seen| {
+        seen.iter().any(|s| matches!(s, BinaryStatus::Starting))
+    });
+    assert!(
+        seen.iter().any(|s| matches!(s, BinaryStatus::Starting)),
+        "the restart is announced before the backoff ends, statuses: {seen:?}"
+    );
+
+    // Stopping the server for the very buffer it served cancels the restart.
+    test.stop_server_for_buffers(vec![test.buffer.clone()], cx);
+    cx.run_until_parked();
+
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    let later = drain(&mut test.statuses, &name);
+    assert!(
+        !later.iter().any(|s| matches!(s, BinaryStatus::Starting)),
+        "a stopped server's pending restart does not run, statuses: {later:?}"
+    );
+    assert!(
+        later.iter().any(|s| matches!(s, BinaryStatus::Stopped)),
+        "the cancelled restart settles to Stopped instead of a rowless Starting, statuses: {later:?}"
+    );
+    assert!(
+        test.running_server(cx).is_none(),
+        "the stopped server stays stopped for its buffer"
     );
 }

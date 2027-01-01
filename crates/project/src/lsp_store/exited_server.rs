@@ -88,6 +88,16 @@ impl LspStore {
             .iter()
             .find(|(_, state)| state.id == server_id)
             .map(|(seed, _)| seed.name.clone());
+        // The buffers this server was serving, recorded now: the stop below
+        // forgets the server but leaves these ids, and a stop for one of
+        // them during the backoff must cancel only this restart.
+        let served_buffer_ids: HashSet<text::BufferId> = local
+            .buffers_opened_in_servers
+            .iter()
+            .filter_map(|(buffer_id, server_ids)| {
+                server_ids.contains(&server_id).then_some(*buffer_id)
+            })
+            .collect();
         // Keyed by name: a restart gets a new server id, so an id would never
         // accumulate the exits that spend the restart tries.
         let decision = match &name {
@@ -117,13 +127,22 @@ impl LspStore {
                 );
                 let name = name.clone();
                 if let Some(local) = self.as_local_mut() {
-                    local.pending_restart_names.insert(server_id, name.clone());
+                    local
+                        .pending_restarts
+                        .insert(server_id, (name.clone(), served_buffer_ids));
                 }
                 cx.spawn(async move |lsp_store, cx| {
                     stop_task.await;
+                    // Announce the wait only if this restart is still the
+                    // pending one and no server for the name was started in
+                    // the meantime (a manual restart): a late `Starting`
+                    // would otherwise cover the running server's own status.
                     lsp_store
                         .update(cx, |lsp_store, _cx| {
-                            if let Some(local) = lsp_store.as_local_mut() {
+                            if let Some(local) = lsp_store.as_local_mut()
+                                && local.pending_restarts.contains_key(&server_id)
+                                && !local.has_server_named(&name)
+                            {
                                 local.update_binary_status(name.clone(), BinaryStatus::Starting);
                             }
                         })
@@ -137,11 +156,22 @@ impl LspStore {
                         .update(cx, |lsp_store, cx| {
                             // Taking the pending record is also the cleanup:
                             // a user stop during the wait already removed it.
-                            let still_pending = lsp_store.as_local_mut().is_some_and(|local| {
-                                local.pending_restart_names.remove(&server_id).is_some()
+                            let took_pending = lsp_store.as_local_mut().is_some_and(|local| {
+                                local.pending_restarts.remove(&server_id).is_some()
                             });
-                            if still_pending
+                            // The wait is over without a restart taking over
+                            // for this name: whatever stopped or skipped it
+                            // (a user stop, all servers stopped, paused, or
+                            // no buffers left) must not leave the announced
+                            // `Starting` standing with no row behind it.
+                            if let Some(local) = lsp_store.as_local_mut()
+                                && !local.has_server_named(&name)
+                            {
+                                local.update_binary_status(name.clone(), BinaryStatus::Stopped);
+                            }
+                            if took_pending
                                 && let Some(local) = lsp_store.as_local_mut()
+                                && !local.has_server_named(&name)
                                 && !local.all_language_servers_stopped
                                 && !local.language_servers_paused
                                 && !local.stopped_language_servers.contains(&name)
@@ -173,7 +203,15 @@ impl LspStore {
                     stop_task.await;
                     lsp_store
                         .update(cx, |lsp_store, cx| {
-                            if let Some(local) = lsp_store.as_local_mut() {
+                            // A manual restart in the meantime cleared this
+                            // exit's record and started a new server; writing
+                            // `Failed` and re-suppressing the name now would
+                            // strand that running server. Apply only while
+                            // this exit is still the recorded one.
+                            if let Some(local) = lsp_store.as_local_mut()
+                                && local.unexpected_exits.contains_key(&name)
+                                && !local.has_server_named(&name)
+                            {
                                 local.stopped_language_servers.insert(name.clone());
                                 local.update_binary_status(
                                     name.clone(),

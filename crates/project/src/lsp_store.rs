@@ -401,7 +401,10 @@ pub struct LocalLspStore {
     /// Servers waiting out their restart backoff after an unexpected exit,
     /// keyed by the dead server's id, so a user stop during the wait can
     /// still be recorded by name once the seeds and statuses are gone.
-    pending_restart_names: HashMap<LanguageServerId, LanguageServerName>,
+    /// The buffer ids are the buffers the dead server was serving, recorded
+    /// before it was forgotten: a buffer stop cancels only a pending restart
+    /// whose buffers were given to it, and the seeds are gone by then.
+    pending_restarts: HashMap<LanguageServerId, (LanguageServerName, HashSet<BufferId>)>,
 
     buffers_to_refresh_hash_set: HashSet<BufferId>,
     buffers_to_refresh_queue: VecDeque<BufferId>,
@@ -595,6 +598,13 @@ impl LocalLspStore {
                 }
             }
         }
+    }
+
+    /// Whether a server with this name is starting or running right now.
+    fn has_server_named(&self, name: &LanguageServerName) -> bool {
+        self.language_server_ids.iter().any(|(seed, state)| {
+            &seed.name == name && self.language_servers.contains_key(&state.id)
+        })
     }
 
     fn update_binary_status(&self, server_name: LanguageServerName, status: BinaryStatus) {
@@ -5324,7 +5334,7 @@ impl LspStore {
                 paused_server_ids: HashMap::default(),
                 stopped_language_servers: HashSet::default(),
                 unexpected_exits: HashMap::default(),
-                pending_restart_names: HashMap::default(),
+                pending_restarts: HashMap::default(),
                 watched_manifest_filenames: ManifestProvidersStore::global(cx)
                     .manifest_file_names(),
             },
@@ -13916,28 +13926,52 @@ impl LspStore {
         // A stop during an auto-restart backoff names no live seed or status:
         // the exit handler already removed both. The pending record kept for
         // the dead id is the name — and removing it is what cancels the
-        // restart. For a buffer stop no id arrives at all, so a pending
-        // restart in one of its worktrees counts as its server too.
-        let buffers_given = !buffers.is_empty();
+        // restart. A buffer stop reaches a pending restart only when the
+        // buffer was given to this stop, so stopping one buffer never
+        // cancels (or suppresses) another worktree's or language's restart.
+        let given_buffer_ids: HashSet<BufferId> = buffers
+            .iter()
+            .map(|buffer| buffer.read(cx).remote_id())
+            .collect();
         let mut unresolved_ids: Vec<LanguageServerId> = Vec::new();
-        {
-            let local = local;
-            for id in &language_servers_to_stop {
-                if let Some(name) = local.pending_restart_names.remove(id) {
+        for id in &language_servers_to_stop {
+            if let Some((name, _)) = local.pending_restarts.remove(id) {
+                stopped_names.insert(name);
+            } else if let Some((seed, _)) = local
+                .language_server_ids
+                .iter()
+                .find(|(_, state)| state.id == *id)
+            {
+                stopped_names.insert(seed.name.clone());
+            } else {
+                unresolved_ids.push(*id);
+            }
+        }
+        if !given_buffer_ids.is_empty() {
+            let cancelled_ids: Vec<LanguageServerId> = local
+                .pending_restarts
+                .iter()
+                .filter_map(|(id, (name, served_buffer_ids))| {
+                    let explicitly_named = language_server_names_to_stop.contains(name);
+                    (explicitly_named || !served_buffer_ids.is_disjoint(&given_buffer_ids))
+                        .then_some(*id)
+                })
+                .collect();
+            for id in cancelled_ids {
+                if let Some((name, _)) = local.pending_restarts.remove(&id) {
                     stopped_names.insert(name);
-                } else if let Some((seed, _)) = local
-                    .language_server_ids
-                    .iter()
-                    .find(|(_, state)| state.id == *id)
-                {
-                    stopped_names.insert(seed.name.clone());
-                } else {
-                    unresolved_ids.push(*id);
                 }
             }
-            if buffers_given {
-                stopped_names.extend(local.pending_restart_names.values().cloned());
-                local.pending_restart_names.clear();
+        }
+        // The backoff path announced `Starting` for every pending restart it
+        // holds. One cancelled here has no live server left to replace that
+        // status, and a name-keyed `Starting` with no known worktree gets no
+        // row in the panel, so settle it to `Stopped` now — the backoff task
+        // writes `Stopped` too when it wakes and finds its record gone, and
+        // the live-server check keeps a restarted server's status alone.
+        for name in &stopped_names {
+            if !local.has_server_named(name) {
+                local.update_binary_status(name.clone(), BinaryStatus::Stopped);
             }
         }
         for id in unresolved_ids {
