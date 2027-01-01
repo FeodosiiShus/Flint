@@ -123,7 +123,7 @@ impl StashActions {
                 this.update(cx, |this, cx| {
                     stash_task
                         .map_err(|e| {
-                            this.show_error_toast(kind.error_action(), e, cx);
+                            panel_show_error_toast(this, kind.error_action(), e, cx);
                         })
                         .ok();
                     cx.notify();

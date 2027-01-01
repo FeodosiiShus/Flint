@@ -2,7 +2,7 @@ use super::{
     BRANCH_ROW_HEIGHT, COMMIT_MESSAGE_BANNER_LINES, COMMIT_MESSAGE_LINES, COMMIT_MESSAGE_MIN_LINES,
     CommitModal, FOOTER_HEIGHT, HEADER_HEIGHT, SECTION_GAP, commit_contents,
 };
-use crate::git_panel::commit_title_exceeds_limit;
+use crate::git_panel::{AmendAndToggles, commit_title_exceeds_limit};
 use crate::git_panel_settings::GitPanelSettings;
 use gpui::*;
 use settings::Settings;
@@ -38,7 +38,7 @@ impl Render for CommitModal {
                 field.set_lines(desired_lines..=desired_lines, cx);
             });
         }
-        let title = if self.git_panel.read(cx).amend_pending() {
+        let title = if AmendAndToggles::amend_pending(self.git_panel.read(cx)) {
             "Amend"
         } else {
             "Commit"

@@ -4,7 +4,7 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 use super::{BranchNotice, failure_text};
-use crate::git_panel::GitPanel;
+use crate::git_panel::PanelCommands;
 use crate::remote_output::extract_pull_request_link;
 
 const EVERYTHING_UP_TO_DATE: &str = "Everything is up to date";
@@ -148,7 +148,7 @@ pub fn upstream_ahead_count(branch: &Branch, target: &PushTarget) -> Option<usiz
 fn show_git_console(workspace: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     workspace
         .update(cx, |workspace, cx| {
-            GitPanel::show_console(workspace, window, cx)
+            PanelCommands::show_console(workspace, window, cx)
         })
         .log_err();
 }

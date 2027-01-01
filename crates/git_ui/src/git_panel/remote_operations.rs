@@ -27,7 +27,7 @@ fn pulled_remote(
         Ok(None) => None,
         Err(e) => {
             log::error!("Failed to get current remote: {}", e);
-            this.update(cx, |this, cx| this.show_error_toast("pull", e, cx))
+            this.update(cx, |this, cx| panel_show_error_toast(this, "pull", e, cx))
                 .ok();
             None
         }
@@ -160,7 +160,7 @@ impl RemoteOperations {
         cx: &mut Context<GitPanel>,
     ) {
         merge_tool::resolve_conflicts_after_pull(
-            panel.conflict_context(repository, window),
+            PanelCommands::conflict_context(panel, repository, window),
             rebase,
             cx,
         );
@@ -241,7 +241,7 @@ impl RemoteOperations {
                         }
                         Err(e) => {
                             log::error!("Error while fetching {:?}", e);
-                            this.show_error_toast(action.name(), e, cx)
+                            panel_show_error_toast(this, action.name(), e, cx)
                         }
                     }
 
@@ -314,7 +314,7 @@ impl RemoteOperations {
                     }
                     Err(e) => {
                         log::error!("Error while pulling {:?}", e);
-                        this.show_error_toast(action.name(), e, cx)
+                        panel_show_error_toast(this, action.name(), e, cx)
                     }
                 }
                 RemoteOperations.resolve_conflicts_after_pull(this, repo, rebase, window, cx);
@@ -569,7 +569,7 @@ impl RemoteOperations {
                 log::error!("Error while creating pull request {error:?}");
                 panel
                     .update(cx, |panel, cx| {
-                        panel.show_error_toast("create pull request", error, cx)
+                        panel_show_error_toast(panel, "create pull request", error, cx)
                     })
                     .log_err();
             }
@@ -679,7 +679,7 @@ impl RemoteOperations {
 
             this.update_in(cx, |this, _, cx| match result {
                 Ok(()) => {}
-                Err(e) => this.show_error_toast("init", e, cx),
+                Err(e) => panel_show_error_toast(this, "init", e, cx),
             })
             .ok();
         })

@@ -73,7 +73,7 @@ pub(crate) fn schedule_update(
             // commit editor still holds the previous repository's buffer here
             // (`reopen_commit_buffer` swaps it asynchronously below), so this
             // restores the pre-amend draft into that repository's buffer.
-            panel.set_amend_pending(false, cx);
+            AmendAndToggles::set_amend_pending(panel, false, cx);
         }
     }
     panel.active_repository = new_active_repository;
@@ -81,7 +81,9 @@ pub(crate) fn schedule_update(
     let update_task = cx.spawn(async move |git_panel, cx| {
         cx.background_executor().timer(UPDATE_DEBOUNCE).await;
         git_panel
-            .update(cx, |git_panel, cx| git_panel.update_status_entries(cx))
+            .update(cx, |git_panel, cx| {
+                PanelCommands::update_status_entries(git_panel, cx)
+            })
             .ok();
     });
     panel.changes.set_update_task(update_task);
@@ -184,7 +186,8 @@ pub(crate) fn attach_loaded_buffer(
     // What was typed while the buffer loaded, and the text it started with.
     let typed_while_loading = panel
         .commit_message
-        .take_loading_buffer(active_repo.entity_id())
+        .loading_buffers()
+        .take(active_repo.entity_id())
         .filter(|loading| loading.read(cx).has_edits_since(&Default::default()))
         .map(|loading| {
             let loading = loading.read(cx);
@@ -311,7 +314,8 @@ pub(crate) fn open_commit_modal_for_repository(
 
     repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
     if panel.project.read(cx).active_repository(cx).as_ref() != Some(&repository) {
-        panel.show_error_toast(
+        panel_show_error_toast(
+            panel,
             "commit",
             anyhow::anyhow!("This repository is no longer open in the project"),
             cx,

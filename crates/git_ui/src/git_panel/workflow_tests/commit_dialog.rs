@@ -799,7 +799,9 @@ async fn closing_a_running_amend_that_fails_keeps_the_edited_message(cx: &mut Te
     assert!(
         harness
             .panel
-            .read_with(&harness.cx, |panel, _| panel.amend_pending()),
+            .read_with(&harness.cx, |panel, _| AmendAndToggles::amend_pending(
+                panel
+            )),
         "the failed amend keeps amend mode"
     );
     assert_eq!(harness.message(), "Amended message");

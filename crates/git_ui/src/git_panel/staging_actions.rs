@@ -58,7 +58,7 @@ impl StagingActions {
 
                 this.update(cx, |this, cx| {
                     if let Err(err) = result {
-                        this.show_error_toast(if stage { "add" } else { "reset" }, err, cx);
+                        panel_show_error_toast(this, if stage { "add" } else { "reset" }, err, cx);
                     }
                     if let Some(repository) = this.active_repository.clone() {
                         this.changes.update_counts(repository.read(cx));
@@ -129,7 +129,7 @@ impl StagingActions {
 
                 this.update(cx, |this, cx| {
                     if let Err(err) = result {
-                        this.show_error_toast(if stage { "add" } else { "reset" }, err, cx);
+                        panel_show_error_toast(this, if stage { "add" } else { "reset" }, err, cx);
                         if let Some(repository) = this.active_repository.clone() {
                             this.changes.update_counts(repository.read(cx));
                         }

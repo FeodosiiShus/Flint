@@ -8,20 +8,23 @@ pub(crate) struct CommitMessage {
     buffer: Entity<Buffer>,
     template: Option<GitCommitTemplate>,
     git_commit_message_language: Option<Arc<Language>>,
-    loading_buffers: HashMap<EntityId, Entity<Buffer>>,
+    loading_buffers: LoadingBuffers,
     pending_restores: BTreeMap<String, SerializedCommitMessage>,
     buffer_subscription: Option<Subscription>,
     reopen_task: Task<()>,
 }
 
 pub(crate) struct CollectOtherRequest<'a> {
-    pub panel: &'a GitPanel,
     pub repository: &'a Entity<Repository>,
     pub active_work_directory_abs_path: Option<&'a str>,
     pub commit_messages: &'a mut BTreeMap<String, SerializedCommitMessage>,
 }
 
 impl CommitMessage {
+    pub(crate) fn loading_buffers(&mut self) -> &mut LoadingBuffers {
+        &mut self.loading_buffers
+    }
+
     pub(super) fn new(
         editor: Entity<Editor>,
         buffer: Entity<Buffer>,
@@ -32,7 +35,7 @@ impl CommitMessage {
             buffer,
             template: None,
             git_commit_message_language: None,
-            loading_buffers: HashMap::default(),
+            loading_buffers: LoadingBuffers::default(),
             pending_restores,
             buffer_subscription: None,
             reopen_task: Task::ready(()),
@@ -75,53 +78,13 @@ impl CommitMessage {
         self.git_commit_message_language.clone()
     }
 
-    pub(crate) fn is_loading(&self) -> bool {
-        self.buffer_subscription.is_none()
+    /// Whether the editor doesn't show the active repository's commit message yet.
+    pub(crate) fn is_loading(&self, has_active_repository: bool) -> bool {
+        has_active_repository && self.buffer_subscription.is_none()
     }
 
     pub(crate) fn set_buffer_subscription(&mut self, subscription: Option<Subscription>) {
         self.buffer_subscription = subscription;
-    }
-
-    pub(crate) fn loading_buffers(&self) -> &HashMap<EntityId, Entity<Buffer>> {
-        &self.loading_buffers
-    }
-
-    pub(crate) fn loading_buffer_for(&self, repository_id: EntityId) -> Option<&Entity<Buffer>> {
-        self.loading_buffers.get(&repository_id)
-    }
-
-    pub(crate) fn take_loading_buffer(
-        &mut self,
-        repository_id: EntityId,
-    ) -> Option<Entity<Buffer>> {
-        self.loading_buffers.remove(&repository_id)
-    }
-
-    /// The buffer shown for a repository whose own is still loading. The buffer
-    /// the panel starts with belongs to the first repository it sees, so it is
-    /// claimed for that one instead of a fresh stand-in being made.
-    pub(crate) fn stand_in_buffer(
-        &mut self,
-        repository_id: EntityId,
-        current: &Entity<Buffer>,
-        cx: &mut Context<GitPanel>,
-    ) -> Entity<Buffer> {
-        let unclaimed = self.buffer_subscription.is_none()
-            && !self
-                .loading_buffers
-                .values()
-                .any(|buffer| buffer == current);
-        self.loading_buffers
-            .entry(repository_id)
-            .or_insert_with(|| {
-                if unclaimed {
-                    current.clone()
-                } else {
-                    cx.new(|cx| Buffer::local("", cx))
-                }
-            })
-            .clone()
     }
 
     pub(super) fn pending_restores(&self) -> BTreeMap<String, SerializedCommitMessage> {
@@ -148,7 +111,7 @@ impl CommitMessage {
         let active_work_directory_abs_path = panel
             .active_repository
             .as_ref()
-            .filter(|_| !self.is_loading())
+            .filter(|_| !self.is_loading(panel.active_repository.is_some()))
             .map(|repository| {
                 repository
                     .read(cx)
@@ -161,7 +124,6 @@ impl CommitMessage {
         for repository in git_store.read(cx).repositories().values() {
             self.collect_other_repository_message(
                 CollectOtherRequest {
-                    panel,
                     repository,
                     active_work_directory_abs_path: active_work_directory_abs_path.as_deref(),
                     commit_messages: &mut commit_messages,
@@ -197,7 +159,6 @@ impl CommitMessage {
 
     fn collect_other_repository_message(&self, request: CollectOtherRequest<'_>, cx: &App) {
         let CollectOtherRequest {
-            panel,
             repository,
             active_work_directory_abs_path,
             commit_messages,
@@ -213,7 +174,8 @@ impl CommitMessage {
         }
         let stand_in = || {
             // Only once its draft has moved into the stand-in does that speak for it.
-            self.loading_buffers()
+            self.loading_buffers
+                .buffers()
                 .iter()
                 .find(|(id, buffer)| {
                     **id == repository_id
@@ -241,9 +203,6 @@ impl CommitMessage {
 
     /// Until a repository's commit buffer loads, the editor shows a buffer of that repository's
     /// own, and nothing can be committed.
-
-    /// Until a repository's commit buffer loads, the editor shows a buffer of that repository's
-    /// own, and nothing can be committed.
     pub(crate) fn show_loading_commit_buffer(
         &mut self,
         project: &Entity<Project>,
@@ -257,10 +216,15 @@ impl CommitMessage {
             return;
         }
         let repository_id = repository.entity_id();
-        if self.loading_buffer_for(repository_id) == Some(&current) {
+        if self.loading_buffers.for_id(repository_id) == Some(&current) {
             return;
         }
-        let buffer = self.stand_in_buffer(repository_id, &current, cx);
+        let buffer = self.loading_buffers.stand_in(
+            repository_id,
+            &current,
+            cx,
+            self.buffer_subscription.is_none(),
+        );
         if buffer != current {
             let project = project.clone();
             self.replace_editor(
@@ -281,7 +245,7 @@ impl CommitMessage {
         work_directory_abs_path: &str,
         cx: &mut Context<GitPanel>,
     ) {
-        let Some(buffer) = self.loading_buffer_for(repository.entity_id()).cloned() else {
+        let Some(buffer) = self.loading_buffers.for_id(repository.entity_id()).cloned() else {
             return;
         };
         if buffer != self.buffer().clone() {
@@ -298,7 +262,6 @@ impl CommitMessage {
             }
         }
         self.set_buffer_subscription(Some(panel_lifecycle::serialize_on_edit(&buffer, cx)));
-        cx.notify();
         cx.notify();
     }
 
@@ -325,5 +288,49 @@ impl CommitMessage {
                     .lines()
                     .any(|line| line.trim_end() == comment.trim_end())
             })
+    }
+}
+
+/// The stand-in buffers shown while a repository's own commit buffer loads,
+/// keyed by that repository.
+#[derive(Default)]
+pub(crate) struct LoadingBuffers {
+    buffers: HashMap<EntityId, Entity<Buffer>>,
+}
+
+impl LoadingBuffers {
+    pub(crate) fn buffers(&self) -> &HashMap<EntityId, Entity<Buffer>> {
+        &self.buffers
+    }
+
+    pub(crate) fn for_id(&self, repository_id: EntityId) -> Option<&Entity<Buffer>> {
+        self.buffers.get(&repository_id)
+    }
+
+    pub(crate) fn take(&mut self, repository_id: EntityId) -> Option<Entity<Buffer>> {
+        self.buffers.remove(&repository_id)
+    }
+
+    /// The buffer shown for a repository whose own is still loading. The buffer
+    /// the panel starts with belongs to the first repository it sees, so it is
+    /// claimed for that one instead of a fresh stand-in being made.
+    pub(crate) fn stand_in(
+        &mut self,
+        repository_id: EntityId,
+        current: &Entity<Buffer>,
+        cx: &mut Context<GitPanel>,
+        unsubscribed: bool,
+    ) -> Entity<Buffer> {
+        let unclaimed = unsubscribed && !self.buffers.values().any(|buffer| buffer == current);
+        self.buffers
+            .entry(repository_id)
+            .or_insert_with(|| {
+                if unclaimed {
+                    current.clone()
+                } else {
+                    cx.new(|cx| Buffer::local("", cx))
+                }
+            })
+            .clone()
     }
 }

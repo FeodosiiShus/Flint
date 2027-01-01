@@ -30,13 +30,13 @@ impl Uncommit {
                     Ok(None) => {}
                     Ok(Some(prior_commit)) => {
                         // Leaving amend mode restores the draft, so it has to come first.
-                        this.set_amend_pending(false, cx);
+                        AmendAndToggles::set_amend_pending(this, false, cx);
                         this.commit_message.editor().update(cx, |editor, cx| {
                             editor.set_text(prior_commit.message, window, cx)
                         });
                         CommitTextSuggester.refresh_commit_message_language(this, cx);
                     }
-                    Err(e) => this.show_error_toast("reset", e, cx),
+                    Err(e) => panel_show_error_toast(this, "reset", e, cx),
                 }
             })
             .ok();

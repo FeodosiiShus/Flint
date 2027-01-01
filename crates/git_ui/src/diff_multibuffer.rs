@@ -888,8 +888,40 @@ impl Focusable for DiffMultibuffer {
     }
 }
 
-impl Render for DiffMultibuffer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+#[derive(Clone)]
+struct DiffRenderState {
+    is_empty: bool,
+    is_loading: bool,
+    tree_diff_error: bool,
+    empty_label: SharedString,
+}
+
+impl DiffMultibuffer {
+    fn render_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let state = self.diff_render_state(cx);
+        self.with_diff_actions(state.is_empty, cx)
+            .bg(cx.theme().colors().editor_background)
+            .child(ui::background_image_layer(
+                ui::BackgroundImageTarget::EditorAndTools,
+                ui::BackgroundImageArea::Window,
+                cx.theme().colors().editor_background,
+                true,
+                gpui::Corners::default(),
+            ))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .when(state.is_empty && state.is_loading, |el| {
+                el.child(self.loading_state())
+            })
+            .when(state.is_empty && !state.is_loading, |el| {
+                el.child(self.empty_state(state.clone(), cx))
+            })
+            .when(!state.is_empty, |el| el.child(self.editor.clone()))
+    }
+
+    fn diff_render_state(&self, cx: &App) -> DiffRenderState {
         let is_empty = self.multibuffer.read(cx).is_empty();
         let is_loading = self.branch_diff.read(cx).is_tree_base_loading()
             || (!self.loaded && !self._task.is_ready());
@@ -899,6 +931,45 @@ impl Render for DiffMultibuffer {
         } else {
             self.empty_label.clone()
         };
+        DiffRenderState {
+            is_empty,
+            is_loading,
+            tree_diff_error,
+            empty_label,
+        }
+    }
+
+    fn loading_state(&self) -> impl IntoElement {
+        h_flex()
+            .gap(px(8.))
+            .child(Spinner::new("diff-multibuffer-loading"))
+            .child(Label::new("Loading…").color(Color::Muted))
+    }
+
+    fn empty_state(&self, state: DiffRenderState, cx: &mut Context<Self>) -> AnyElement {
+        let remote_button = if let Some(panel) = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx))
+        {
+            crate::git_panel::RemoteOperations.render_remote_button(&panel.read(cx), cx)
+        } else {
+            None
+        };
+        let keybinding_focus_handle = self.focus_handle(cx);
+        empty_state::empty_state(
+            state.empty_label,
+            &self.not_shown,
+            state.tree_diff_error,
+            self.diff_base(cx),
+            remote_button,
+            keybinding_focus_handle,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn with_diff_actions(&mut self, is_empty: bool, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .track_focus(&self.focus_handle)
             // Keep the GitDiff context even when empty, so cmd-z still
@@ -966,47 +1037,11 @@ impl Render for DiffMultibuffer {
                     cx.stop_propagation();
                 }
             }))
-            .bg(cx.theme().colors().editor_background)
-            .child(ui::background_image_layer(
-                ui::BackgroundImageTarget::EditorAndTools,
-                ui::BackgroundImageArea::Window,
-                cx.theme().colors().editor_background,
-                true,
-                gpui::Corners::default(),
-            ))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size_full()
-            .when(is_empty && is_loading, |el| {
-                el.child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(Spinner::new("diff-multibuffer-loading"))
-                        .child(Label::new("Loading…").color(Color::Muted)),
-                )
-            })
-            .when(is_empty && !is_loading, |el| {
-                let remote_button = if let Some(panel) = self
-                    .workspace
-                    .upgrade()
-                    .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx))
-                {
-                    crate::git_panel::RemoteOperations.render_remote_button(&panel.read(cx), cx)
-                } else {
-                    None
-                };
-                let keybinding_focus_handle = self.focus_handle(cx);
-                el.child(empty_state::empty_state(
-                    empty_label,
-                    &self.not_shown,
-                    tree_diff_error,
-                    self.diff_base(cx),
-                    remote_button,
-                    keybinding_focus_handle,
-                    cx,
-                ))
-            })
-            .when(!is_empty, |el| el.child(self.editor.clone()))
+    }
+}
+
+impl Render for DiffMultibuffer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_view(cx)
     }
 }

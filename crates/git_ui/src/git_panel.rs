@@ -3,7 +3,7 @@
     expect(file_too_long, reason = "at most 5278 lines")
 )]
 use git_ui_core::askpass_modal::AskPassModal;
-pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
+pub(crate) use git_ui_core::notifications::open_output;
 
 use crate::branch_operations::integrate::protected_branch_patterns;
 use crate::branch_operations::push_dialog::{PushRequest, push_and_report, push_target_branch};
@@ -15,6 +15,7 @@ use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
+pub(crate) mod amend_and_toggles;
 mod changes;
 #[cfg(test)]
 mod changes_tests;
@@ -26,6 +27,7 @@ pub(crate) mod commit_launcher;
 pub(crate) mod commit_message;
 pub(crate) mod commit_text;
 mod commit_toggles;
+pub(crate) mod panel_commands;
 pub(crate) mod panel_lifecycle;
 mod pending_work;
 pub(crate) mod remote_operations;
@@ -35,6 +37,7 @@ pub(crate) mod uncommit;
 
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::{picker_prompt, render_remote_button};
+pub(crate) use amend_and_toggles::AmendAndToggles;
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
 use changes::ChangesList;
@@ -71,6 +74,8 @@ use language::{Buffer, BufferEvent, File, Language};
 use menu;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
+pub(crate) use panel_commands::PanelCommands;
+pub(crate) use panel_commands::show_error_toast as panel_show_error_toast;
 pub(crate) use pending_work::PendingWork;
 use project::{
     Fs, Project, ProjectItem as _,
@@ -78,14 +83,13 @@ use project::{
 };
 pub(crate) use remote_operations::RemoteOperations;
 use serde::{Deserialize, Serialize};
-use settings::{Settings, update_settings_file};
+use settings::Settings;
 pub(crate) use staging_actions::StagingActions;
 pub(crate) use stash_actions::StashActions;
 use std::future::Future;
 use std::path::Path;
 use std::{sync::Arc, time::Duration};
 use strum::{IntoEnumIterator, VariantNames};
-use theme_settings::ThemeSettings;
 use ui::{
     Checkbox, ContextMenu, DIALOG_METRICS, DialogWidth, Modal, ModalFooter, ModalHeader,
     PopoverMenuHandle, prelude::*,
@@ -99,9 +103,7 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
     notifications::NotificationId,
 };
-use zed_actions::{
-    DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize, git_panel::ToggleFocus,
-};
+use zed_actions::git_panel::ToggleFocus;
 
 const GIT_PANEL_KEY: &str = "GitPanel";
 const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
@@ -321,7 +323,7 @@ struct SerializedGitPanel {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct SerializedCommitMessage {
+pub(crate) struct SerializedCommitMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -516,126 +518,8 @@ impl GitPanel {
         }
     }
 
-    fn conflict_context(&self, repository: Entity<Repository>, window: &Window) -> ConflictContext {
-        ConflictContext {
-            workspace: self.workspace.clone(),
-            window: window.window_handle(),
-            repository,
-        }
-    }
-
-    /// Commits staged changes with the current commit message.
-    /// When `amend_pending` is true, performs an amend commit instead.
-    ///
-    /// Returns `true` if the commit was executed, `false` otherwise.
-    pub(crate) fn show_console(
-        workspace: &mut Workspace,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) {
-        let Some(panel) = workspace.focus_panel::<Self>(window, cx) else {
-            return;
-        };
-        let tool_window = panel.read(cx).tool_window.clone();
-        tool_window.update(cx, |tool_window, cx| {
-            tool_window.show_console_tab(window, cx)
-        });
-    }
-
-    fn update_status_entries(&mut self, cx: &mut Context<Self>) {
-        self.active_repository = self.project.read(cx).active_repository(cx);
-        self.abandon_stale_amend(cx);
-        self.changes.clear();
-        if let Some(repo) = self.active_repository.clone() {
-            self.changes.rebuild(repo.read(cx));
-        }
-        cx.notify();
-    }
-
-    fn show_error_toast(&self, action: impl Into<SharedString>, e: anyhow::Error, cx: &mut App) {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        show_error_toast(workspace, action, e, cx)
-    }
-
-    pub fn amend_pending(&self) -> bool {
-        self.commit_toggles.amend_pending()
-    }
-
-    /// Sets the pending amend state, ensuring that the original commit message
-    /// is either saved, when `value` is `true` and there's no pending amend, or
-    /// restored, when `value` is `false` and there's a pending amend.
-    pub fn set_amend_pending(&mut self, value: bool, cx: &mut Context<Self>) {
-        if value && !self.commit_toggles.amend_pending() {
-            let current_message = self.commit_message.buffer().read(cx).text();
-            let head = self.commit_toggles.head_sha(self, cx);
-            self.commit_toggles.begin_amend(&current_message, head);
-        } else if !value && self.commit_toggles.amend_pending() {
-            let message = self.commit_toggles.end_amend();
-            self.commit_message
-                .buffer()
-                .clone()
-                .update(cx, |buffer, cx| {
-                    let start = buffer.anchor_before(0);
-                    let end = buffer.anchor_after(buffer.len());
-                    buffer.edit([(start..end, message)], None, cx);
-                });
-        }
-
-        CommitTextSuggester.refresh_commit_message_language(self, cx);
-        panel_lifecycle::serialize(self, cx);
-        cx.notify();
-    }
-
-    fn abandon_stale_amend(&mut self, cx: &mut Context<Self>) {
-        if !self.commit_toggles.amend_pending() || self.pending.commit_running() {
-            return;
-        }
-        let Some(head) = self.commit_toggles.head_sha(self, cx) else {
-            return;
-        };
-        if self.commit_toggles.note_head(&head) {
-            self.set_amend_pending(false, cx);
-        }
-    }
-
-    pub fn signoff_enabled(&self) -> bool {
-        self.commit_toggles.signoff_enabled()
-    }
-
-    pub fn skip_hooks_enabled(&self) -> bool {
-        self.commit_toggles.skip_hooks_enabled()
-    }
-
-    fn set_skip_hooks_enabled(&mut self, value: bool, cx: &mut Context<Self>) {
-        if self.commit_toggles.set_skip_hooks_enabled(value) {
-            cx.notify();
-        }
-    }
-
-    pub fn toggle_skip_hooks(
-        &mut self,
-        _: &SkipHooks,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_skip_hooks_enabled(!self.commit_toggles.skip_hooks_enabled(), cx);
-    }
-
-    pub fn set_signoff_enabled(&mut self, value: bool, cx: &mut Context<Self>) {
-        self.commit_toggles.set_signoff_enabled(value);
-        panel_lifecycle::serialize(self, cx);
-        cx.notify();
-    }
-
-    pub fn toggle_signoff_enabled(
-        &mut self,
-        _: &Signoff,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_signoff_enabled(!self.commit_toggles.signoff_enabled(), cx);
+    pub(crate) fn tool_window_handle(&self) -> Entity<GitToolWindow> {
+        self.tool_window.clone()
     }
 
     pub async fn load(
@@ -666,13 +550,6 @@ impl GitPanel {
         workspace.update_in(&mut cx, |workspace, window, cx| {
             GitPanel::new_with_serialized_panel(workspace, serialized_panel, window, cx)
         })
-    }
-
-    pub(crate) fn toggle_amend_pending(&mut self, cx: &mut Context<Self>) {
-        self.set_amend_pending(!self.commit_toggles.amend_pending(), cx);
-        if self.commit_toggles.amend_pending() {
-            CommitTextSuggester.load_last_commit_message(self, cx);
-        }
     }
 }
 
@@ -944,7 +821,7 @@ fn report_reopen_failure(
             );
             CommitTextSuggester.refresh_commit_message_language(git_panel, cx);
             if git_panel.pending.take_pending_commit_modal().is_some() {
-                git_panel.show_error_toast("commit", error, cx);
+                panel_show_error_toast(git_panel, "commit", error, cx);
             }
         })
         .log_err();
@@ -1187,13 +1064,13 @@ mod tests {
         .await;
 
         panel.update_in(&mut cx, |panel, window, cx| {
-            assert!(!panel.skip_hooks_enabled());
-            panel.toggle_skip_hooks(&SkipHooks, window, cx);
-            assert!(panel.skip_hooks_enabled());
+            assert!(!AmendAndToggles::skip_hooks_enabled(panel));
+            AmendAndToggles::toggle_skip_hooks(panel, &SkipHooks, window, cx);
+            assert!(AmendAndToggles::skip_hooks_enabled(panel));
             assert!(panel.commit_toggles.commit_options().no_verify);
 
-            panel.toggle_skip_hooks(&SkipHooks, window, cx);
-            assert!(!panel.skip_hooks_enabled());
+            AmendAndToggles::toggle_skip_hooks(panel, &SkipHooks, window, cx);
+            assert!(!AmendAndToggles::skip_hooks_enabled(panel));
             assert!(!panel.commit_toggles.commit_options().no_verify);
         });
     }
@@ -1233,7 +1110,9 @@ mod tests {
             .expect("reverting the file succeeds");
         cx.run_until_parked();
 
-        panel.update(&mut cx, |panel, cx| panel.update_status_entries(cx));
+        panel.update(&mut cx, |panel, cx| {
+            PanelCommands::update_status_entries(panel, cx)
+        });
         panel.read_with(&cx, |panel, _| {
             assert_eq!(panel.changes.entries().len(), 1);
             assert_eq!(panel.changes.changes_count(), panel.changes.entries().len());
@@ -1453,7 +1332,7 @@ mod tests {
                 .buffer()
                 .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Test commit", cx));
-            panel.toggle_skip_hooks(&SkipHooks, window, cx);
+            AmendAndToggles::toggle_skip_hooks(panel, &SkipHooks, window, cx);
             assert!(panel.commit_toggles.commit_options().no_verify);
 
             let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
@@ -1463,7 +1342,7 @@ mod tests {
         cx.run_until_parked();
 
         panel.read_with(&cx, |panel, _| {
-            assert!(!panel.skip_hooks_enabled());
+            assert!(!AmendAndToggles::skip_hooks_enabled(panel));
         });
         let commit_count = fs
             .with_git_state(path!("/project/.git").as_ref(), false, |state| {
@@ -1829,7 +1708,7 @@ mod tests {
 
         panel.update_in(&mut cx, |panel, window, cx| {
             assert_eq!(
-                CommitButton.configure_commit_button(panel, cx),
+                CommitButton.configure_commit_button_for_index(panel, false, cx),
                 (true, "Commit Tracked")
             );
             let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
@@ -2062,7 +1941,7 @@ mod tests {
                 .buffer()
                 .clone()
                 .update(cx, |buffer, cx| buffer.set_text("Test commit", cx));
-            panel.toggle_skip_hooks(&SkipHooks, window, cx);
+            AmendAndToggles::toggle_skip_hooks(panel, &SkipHooks, window, cx);
             assert!(panel.commit_toggles.commit_options().no_verify);
 
             let focus_handle = panel.commit_message.editor().clone().focus_handle(cx);
@@ -2072,7 +1951,7 @@ mod tests {
         cx.run_until_parked();
 
         panel.read_with(&cx, |panel, _| {
-            assert!(panel.skip_hooks_enabled());
+            assert!(AmendAndToggles::skip_hooks_enabled(panel));
         });
         let commit_count = fs
             .with_git_state(path!("/project/.git").as_ref(), false, |state| {
@@ -2233,10 +2112,10 @@ mod tests {
                     buffer.edit([(start..end, "Initial commit message")], None, cx);
                 });
 
-            panel.set_amend_pending(true, cx);
+            AmendAndToggles::set_amend_pending(panel, true, cx);
             assert!(panel.commit_toggles.original_message().is_some());
 
-            panel.set_amend_pending(false, cx);
+            AmendAndToggles::set_amend_pending(panel, false, cx);
             let current_message = panel.commit_message.buffer().clone().read(cx).text();
             assert_eq!(current_message, "Initial commit message");
             assert!(panel.commit_toggles.original_message().is_none());
@@ -2254,7 +2133,7 @@ mod tests {
                     buffer.edit([(start..end, "")], None, cx);
                 });
 
-            panel.set_amend_pending(true, cx);
+            AmendAndToggles::set_amend_pending(panel, true, cx);
             assert!(panel.commit_toggles.original_message().is_none());
 
             panel
@@ -2267,7 +2146,7 @@ mod tests {
                     buffer.edit([(start..end, "Previous commit message")], None, cx);
                 });
 
-            panel.set_amend_pending(false, cx);
+            AmendAndToggles::set_amend_pending(panel, false, cx);
             let current_message = panel.commit_message.buffer().clone().read(cx).text();
             assert_eq!(current_message, "");
         });
@@ -2322,7 +2201,9 @@ mod tests {
         let (fs, panel, mut cx) = amend_test_panel(cx).await;
         let cx = &mut cx;
         set_draft(&panel, "my draft", cx);
-        panel.update(cx, |panel, cx| panel.toggle_amend_pending(cx));
+        panel.update(cx, |panel, cx| {
+            AmendAndToggles::toggle_amend_pending(panel, cx)
+        });
         cx.run_until_parked();
 
         fs.set_head_for_repo(
@@ -2334,7 +2215,7 @@ mod tests {
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         cx.run_until_parked();
 
-        assert!(!panel.read_with(cx, |panel, _| panel.amend_pending()));
+        assert!(!panel.read_with(cx, |panel, _| AmendAndToggles::amend_pending(panel)));
         assert_eq!(draft(&panel, cx), "my draft");
     }
 
@@ -2345,8 +2226,8 @@ mod tests {
         set_draft(&panel, "my draft", cx);
 
         panel.update(cx, |panel, cx| {
-            panel.toggle_amend_pending(cx);
-            panel.toggle_amend_pending(cx);
+            AmendAndToggles::toggle_amend_pending(panel, cx);
+            AmendAndToggles::toggle_amend_pending(panel, cx);
         });
         cx.run_until_parked();
 
@@ -2822,7 +2703,7 @@ mod tests {
                     let end = buffer.anchor_after(buffer.len());
                     buffer.edit([(start..end, "Draft for A")], None, cx);
                 });
-            panel.set_amend_pending(true, cx);
+            AmendAndToggles::set_amend_pending(panel, true, cx);
             panel
                 .commit_message
                 .buffer()
@@ -2832,9 +2713,9 @@ mod tests {
                     let end = buffer.anchor_after(buffer.len());
                     buffer.edit([(start..end, "Amended message")], None, cx);
                 });
-            assert!(panel.amend_pending());
-            panel.set_skip_hooks_enabled(true, cx);
-            assert!(panel.skip_hooks_enabled());
+            assert!(AmendAndToggles::amend_pending(panel));
+            AmendAndToggles::set_skip_hooks_enabled(panel, true, cx);
+            assert!(AmendAndToggles::skip_hooks_enabled(panel));
         });
 
         // Switching the active repository away exits the amend state instead of
@@ -2843,8 +2724,8 @@ mod tests {
         cx.run_until_parked();
 
         panel.update(cx, |panel, cx| {
-            assert!(!panel.amend_pending());
-            assert!(!panel.skip_hooks_enabled());
+            assert!(!AmendAndToggles::amend_pending(panel));
+            assert!(!AmendAndToggles::skip_hooks_enabled(panel));
             // Only the active repository may serialize a pending amend, and we
             // just left repository A's amend, so nothing is left pending.
             let serialized = panel.commit_message.serialized_commit_messages(panel, cx);
@@ -2984,7 +2865,7 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
         let panel = workspace.update_in(cx, GitPanel::new);
 
-        panel.update(cx, |panel, cx| {
+        panel.update(cx, |panel, _cx| {
             // The first remote operation starts and records its kind, which the
             // button uses to render an "in progress" tooltip.
             assert!(
@@ -3016,6 +2897,46 @@ mod tests {
         });
     }
 
+    async fn await_scan_complete(project: &Entity<Project>, cx: &mut VisualTestContext) {
+        let project = project.clone();
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .as_local()
+                .unwrap()
+                .scan_complete()
+        })
+        .await;
+        cx.run_until_parked();
+    }
+
+    async fn await_panel_update(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) {
+        let handle = cx.update_window_entity(panel, |panel, _, _| panel.changes.take_update_task());
+        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+        handle.await;
+    }
+
+    fn toggle_entry(panel: &Entity<GitPanel>, entry: &GitStatusEntry, cx: &mut VisualTestContext) {
+        panel.update(cx, |panel, cx| {
+            StagingActions.toggle_staged_for_entry(
+                panel,
+                panel.active_repository.clone().unwrap(),
+                entry,
+                cx,
+            );
+        });
+    }
+
+    fn suggested_message(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> Option<String> {
+        panel.update(cx, |panel, cx| {
+            CommitTextSuggester.suggest_commit_message(panel, cx)
+        })
+    }
+
     #[gpui::test]
     async fn test_suggest_commit_message(cx: &mut TestAppContext) {
         init_test(cx);
@@ -3045,10 +2966,7 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
         let panel = workspace.update_in(cx, GitPanel::new);
 
-        let handle =
-            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
-        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-        handle.await;
+        await_panel_update(&panel, cx).await;
 
         let entries = panel.read_with(cx, |panel, _| panel.changes.entries().to_vec());
 
@@ -3060,40 +2978,15 @@ mod tests {
         //
         // The commit message should now read:
         // "Update tracked"
-        let message = panel.update(cx, |panel, cx| {
-            CommitTextSuggester.suggest_commit_message(panel, cx)
-        });
+        let message = suggested_message(&panel, cx);
         assert_eq!(message, Some("Update tracked".to_string()));
 
         let first_status_entry = entries[0].clone();
-        panel.update(cx, |panel, cx| {
-            StagingActions.toggle_staged_for_entry(
-                panel,
-                panel.active_repository.clone().unwrap(),
-                &first_status_entry,
-                cx,
-            );
-        });
+        toggle_entry(&panel, &first_status_entry, cx);
 
-        cx.read(|cx| {
-            project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .unwrap()
-                .read(cx)
-                .as_local()
-                .unwrap()
-                .scan_complete()
-        })
-        .await;
+        await_scan_complete(&project, cx).await;
 
-        cx.executor().run_until_parked();
-
-        let handle =
-            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
-        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-        handle.await;
+        await_panel_update(&panel, cx).await;
 
         // GitPanel
         // - Tracked:
@@ -3103,40 +2996,15 @@ mod tests {
         //
         // The commit message should still read:
         // "Update tracked"
-        let message = panel.update(cx, |panel, cx| {
-            CommitTextSuggester.suggest_commit_message(panel, cx)
-        });
+        let message = suggested_message(&panel, cx);
         assert_eq!(message, Some("Update tracked".to_string()));
 
         let second_status_entry = entries[1].clone();
-        panel.update(cx, |panel, cx| {
-            StagingActions.toggle_staged_for_entry(
-                panel,
-                panel.active_repository.clone().unwrap(),
-                &second_status_entry,
-                cx,
-            );
-        });
+        toggle_entry(&panel, &second_status_entry, cx);
 
-        cx.read(|cx| {
-            project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .unwrap()
-                .read(cx)
-                .as_local()
-                .unwrap()
-                .scan_complete()
-        })
-        .await;
+        await_scan_complete(&project, cx).await;
 
-        cx.executor().run_until_parked();
-
-        let handle =
-            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
-        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-        handle.await;
+        await_panel_update(&panel, cx).await;
 
         // GitPanel
         // - Tracked:
@@ -3147,39 +3015,14 @@ mod tests {
         // The commit message should now read:
         // "Enter commit message"
         // (which means we should see None returned).
-        let message = panel.update(cx, |panel, cx| {
-            CommitTextSuggester.suggest_commit_message(panel, cx)
-        });
+        let message = suggested_message(&panel, cx);
         assert!(message.is_none());
 
-        panel.update(cx, |panel, cx| {
-            StagingActions.toggle_staged_for_entry(
-                panel,
-                panel.active_repository.clone().unwrap(),
-                &first_status_entry,
-                cx,
-            );
-        });
+        toggle_entry(&panel, &first_status_entry, cx);
 
-        cx.read(|cx| {
-            project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .unwrap()
-                .read(cx)
-                .as_local()
-                .unwrap()
-                .scan_complete()
-        })
-        .await;
+        await_scan_complete(&project, cx).await;
 
-        cx.executor().run_until_parked();
-
-        let handle =
-            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
-        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-        handle.await;
+        await_panel_update(&panel, cx).await;
 
         // GitPanel
         // - Tracked:
@@ -3189,39 +3032,14 @@ mod tests {
         //
         // The commit message should now read:
         // "Update untracked"
-        let message = panel.update(cx, |panel, cx| {
-            CommitTextSuggester.suggest_commit_message(panel, cx)
-        });
+        let message = suggested_message(&panel, cx);
         assert_eq!(message, Some("Create untracked".to_string()));
 
-        panel.update(cx, |panel, cx| {
-            StagingActions.toggle_staged_for_entry(
-                panel,
-                panel.active_repository.clone().unwrap(),
-                &second_status_entry,
-                cx,
-            );
-        });
+        toggle_entry(&panel, &second_status_entry, cx);
 
-        cx.read(|cx| {
-            project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .unwrap()
-                .read(cx)
-                .as_local()
-                .unwrap()
-                .scan_complete()
-        })
-        .await;
+        await_scan_complete(&project, cx).await;
 
-        cx.executor().run_until_parked();
-
-        let handle =
-            cx.update_window_entity(&panel, |panel, _, _| panel.changes.take_update_task());
-        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-        handle.await;
+        await_panel_update(&panel, cx).await;
 
         // GitPanel
         // - Tracked:
@@ -3231,9 +3049,7 @@ mod tests {
         //
         // The commit message should now read:
         // "Update tracked"
-        let message = panel.update(cx, |panel, cx| {
-            CommitTextSuggester.suggest_commit_message(panel, cx)
-        });
+        let message = suggested_message(&panel, cx);
         assert_eq!(message, Some("Update tracked".to_string()));
     }
 

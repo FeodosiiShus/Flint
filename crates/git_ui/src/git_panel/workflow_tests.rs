@@ -1011,7 +1011,7 @@ async fn sign_off_adds_the_trailer_to_the_commit(cx: &mut TestAppContext) {
     harness
         .panel
         .update_in(&mut harness.cx, |panel, window, cx| {
-            panel.toggle_signoff_enabled(&Signoff, window, cx)
+            AmendAndToggles::toggle_signoff_enabled(panel, &Signoff, window, cx)
         });
 
     harness.commit().await;
@@ -1193,9 +1193,9 @@ async fn uncommitting_during_an_amend_keeps_the_uncommitted_message(cx: &mut Tes
     harness.wait_for_idle().await;
     harness
         .wait_for("amend mode to end", |harness| {
-            !harness
-                .panel
-                .read_with(&harness.cx, |panel, _| panel.amend_pending())
+            !harness.panel.read_with(&harness.cx, |panel, _| {
+                AmendAndToggles::amend_pending(panel)
+            })
         })
         .await;
 

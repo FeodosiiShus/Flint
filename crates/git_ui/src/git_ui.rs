@@ -108,7 +108,6 @@ pub mod stash_picker;
 pub mod text_diff_view;
 pub mod unstaged_diff;
 
-#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);

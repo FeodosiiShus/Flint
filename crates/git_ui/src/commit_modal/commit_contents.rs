@@ -6,8 +6,6 @@ use crate::git_panel::{
     GitPanel,
     commit_contents::{CommitContents, CommitContentsList},
 };
-use git::repository::RepoPath;
-use git::status::{FileStatus, StatusCode, TrackedStatus};
 
 pub(super) fn render(
     git_panel: &Entity<GitPanel>,

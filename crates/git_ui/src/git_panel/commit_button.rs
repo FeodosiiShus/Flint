@@ -4,14 +4,6 @@ use super::*;
 pub(crate) struct CommitButton;
 
 impl CommitButton {
-    pub(crate) fn configure_commit_button(
-        &self,
-        panel: &GitPanel,
-        cx: &mut Context<GitPanel>,
-    ) -> (bool, &'static str) {
-        self.configure_commit_button_for_index(panel, false, cx)
-    }
-
     pub(crate) fn configure_commit_button_for_index(
         &self,
         panel: &GitPanel,
@@ -36,7 +28,10 @@ impl CommitButton {
     ) -> Option<&'static str> {
         if panel.pending.commit_running() {
             Some("Commit in progress")
-        } else if panel.active_repository.is_some() && panel.commit_message.is_loading() {
+        } else if panel
+            .commit_message
+            .is_loading(panel.active_repository.is_some())
+        {
             Some("Loading the commit message")
         } else if !CommitTextSuggester.has_commit_message(panel, cx) {
             Some("No commit message")

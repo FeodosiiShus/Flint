@@ -24,7 +24,7 @@ use crate::branch_operations::ongoing::forget_stash_of_previous_operation;
 use crate::branch_operations::{BranchContext, BranchNotice};
 use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_log::ref_labels::{RefLabel, RefLabelKind};
-use crate::git_panel::GitPanel;
+use crate::git_panel::{AmendAndToggles, GitPanel};
 use crate::merge_tool::conflict_resolution::customizer::CustomizerKind;
 use crate::merge_tool::conflict_resolution::driver::UnresolvedNotice;
 use crate::merge_tool::conflict_resolution::labels::short_hash;
@@ -745,7 +745,9 @@ fn show_commit_dialog(
                 "active repository changed during batch operation"
             );
             // Leaving amend mode restores the draft, so it has to come first.
-            git_panel.update(cx, |git_panel, cx| git_panel.set_amend_pending(false, cx));
+            git_panel.update(cx, |git_panel, cx| {
+                AmendAndToggles::set_amend_pending(git_panel, false, cx)
+            });
             let buffer = git_panel.read(cx).commit_message.buffer().clone();
             let text = buffer.read(cx).text();
             buffer.update(cx, |buffer, cx| buffer.set_text(message, cx));
@@ -1206,7 +1208,9 @@ mod tests {
             workspace
                 .panel::<GitPanel>(cx)
                 .expect("git panel")
-                .update(cx, |panel, cx| panel.set_amend_pending(true, cx));
+                .update(cx, |panel, cx| {
+                    AmendAndToggles::set_amend_pending(panel, true, cx)
+                });
         });
         cx.run_until_parked();
 

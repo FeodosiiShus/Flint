@@ -14,7 +14,9 @@ impl CommitLauncher {
         cx: &mut Context<GitPanel>,
     ) -> bool {
         if commit_editor_focus_handle.contains_focused(window, cx) {
-            if panel.active_repository.is_some() && panel.commit_message.is_loading()
+            if panel
+                .commit_message
+                .is_loading(panel.active_repository.is_some())
                 || !CommitTextSuggester.has_commit_message(panel, cx)
             {
                 return false;
@@ -87,11 +89,12 @@ impl CommitLauncher {
         if commit_editor_focus_handle.contains_focused(window, cx) {
             // The last commit's message would land in the stand-in and be merged with the draft.
             if CommitTextSuggester.head_commit(panel, cx).is_some()
-                && !panel.active_repository.is_some()
-                && panel.commit_message.is_loading()
+                && !panel
+                    .commit_message
+                    .is_loading(panel.active_repository.is_some())
             {
                 if !panel.commit_toggles.amend_pending() {
-                    panel.toggle_amend_pending(cx);
+                    AmendAndToggles::toggle_amend_pending(panel, cx);
                 } else {
                     return self.commit(panel, commit_editor_focus_handle, window, cx);
                 }
@@ -122,7 +125,9 @@ impl CommitLauncher {
         cx: &mut Context<GitPanel>,
     ) -> Option<futures::channel::oneshot::Receiver<anyhow::Result<()>>> {
         if panel.pending.commit_running()
-            || panel.active_repository.is_some() && panel.commit_message.is_loading()
+            || panel
+                .commit_message
+                .is_loading(panel.active_repository.is_some())
         {
             return None;
         }
@@ -339,7 +344,7 @@ impl CommitLauncher {
             cx.notify();
         }
         if amend {
-            panel.set_amend_pending(false, cx);
+            AmendAndToggles::set_amend_pending(panel, false, cx);
         } else {
             panel
                 .commit_message

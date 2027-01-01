@@ -1,6 +1,6 @@
 use super::GitPanel;
 use editor::Editor;
-use gpui::{App, Context, Entity, Focusable, Pixels, Window, px};
+use gpui::{Context, Entity, Focusable, Pixels, Window, px};
 use project::Project;
 use settings::{Settings, update_settings_file};
 use theme_settings::ThemeSettings;
