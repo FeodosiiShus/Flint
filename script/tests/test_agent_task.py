@@ -504,6 +504,12 @@ class AgentTaskTest(unittest.TestCase):
         self.assertIn("+formatted", self.candidates[0], "CI gets what is in the change in the end")
         self.assertEqual(len(self.candidates), 2)
 
+    def test_a_fix_that_changes_nothing_keeps_what_ci_said_about_the_same_code(self):
+        result, stages, _ = self.run_task(written="fixed", FAKE_CI="failure success success success")
+        self.assertEqual(stages, f"write {WHOLE} fix review fix review fix review".split(), result.stderr)
+        self.assertEqual(self.left["verdict"], "FAIL\n")
+        self.assertEqual(len(self.candidates), 1, "the same code isn't a new candidate")
+
     def test_a_slow_ci_is_left_to_the_workflow_and_not_waited_for_when_a_reviewer_found_something(self):
         result, stages, _ = self.run_task(FAKE_CI="late", CI_LIMIT="1")
         self.assertEqual(" ".join(stages), f"write {WHOLE}", result.stderr)
