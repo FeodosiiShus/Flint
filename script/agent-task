@@ -441,6 +441,12 @@ look_at() {
 What the runs of the new and changed tests prove:
 $("$AGENT_TASK_PROOF" facts)"
     fi
+    # It sees the fix of a fix, and took the missing proof of a feature for that of a bug.
+    if [ "$1" = "fixes" ] && [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ]; then
+        proof+="
+
+Nobody has taken this task for a bug fix so far. Decide that first, from the text of the task alone. If it asks for something that Flint can't do yet, answer \`Proof: no bug\`, whatever the runs show. If it reports something that Flint does wrong today, it is a bug fix."
+    fi
     ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
 
 $2${proof}" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"

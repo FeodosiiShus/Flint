@@ -537,6 +537,13 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
+    def test_the_reviewer_of_a_fix_is_asked_whether_the_task_is_a_bug_when_nobody_took_it_for_one(self):
+        feature = f"code 'close();' '{ASSERTION}'\n"
+        for name, writes, asked in [("nobody did", 'rm "$AGENT_TASK_WORK/cause.md"\n', True), ("the writer did", "", False)]:
+            with self.subTest(name):
+                self.run_task(review="FAIL", FAKE_WRITES=STEPS + feature + writes)
+                self.assertEqual("Nobody has taken this task for a bug fix" in self.prompts["reviewfixes"], asked)
+
     def test_a_change_that_a_person_merges_needs_no_proof_by_a_rust_test(self):
         tool = "echo 'меню 🙂' > script/menu-check\n"
         cases = [
