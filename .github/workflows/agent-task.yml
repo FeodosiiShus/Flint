@@ -30,6 +30,9 @@ on:
         description: OpenCode Go model
         default: muse-ember-1.1
         type: string
+      review_model:
+        description: OpenCode Go model for the reviews. Empty means the one that writes
+        type: string
       effort:
         description: How long the model thinks while it writes
         default: medium
@@ -228,6 +231,7 @@ jobs:
       ref: ${{ inputs.ref || 'main' }}
       merge: ${{ github.event_name == 'issues' || inputs.merge }}
       model: ${{ inputs.model || 'muse-ember-1.1' }}
+      review_model: ${{ inputs.review_model || '' }}
       effort: ${{ inputs.effort || 'medium' }}
       review_effort: ${{ inputs.review_effort || 'high' }}
     secrets:

@@ -266,7 +266,7 @@ class AgentPickupTest(unittest.TestCase):
 
     def dispatch(self, **who):
         inputs = {"issue": "", "task": "", "label": "", "ref": "main", "merge": True, "model": "a-model",
-                  "effort": "low", "review_effort": "high", "pickup": False}
+                  "review_model": "", "effort": "low", "review_effort": "high", "pickup": False}
         given = {name: who.pop(name) for name in list(who) if name in inputs}
         return self.play("workflow_dispatch", inputs | given, **who)
 
@@ -307,8 +307,8 @@ class AgentPickupTest(unittest.TestCase):
         self.assertEqual(automatic["title"], "Agent task: 13")
         task = automatic["tasks"]["13"]
         self.assertEqual(
-            [task[name] for name in ("merge", "ref", "task", "model", "effort", "review_effort")],
-            [True, "main", "", "muse-ember-1.1", "medium", "high"])
+            [task[name] for name in ("merge", "ref", "task", "model", "review_model", "effort", "review_effort")],
+            [True, "main", "", "muse-ember-1.1", "", "medium", "high"])
         pick = self.workflow["jobs"]["pick"]
         self.assertEqual(pick["concurrency"], {"group": "agent-pickup", "queue": "max"})
         self.assertEqual(self.workflow["jobs"]["task"]["concurrency"]["queue"], "max")

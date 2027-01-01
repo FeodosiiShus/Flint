@@ -25,6 +25,8 @@ on:
         type: boolean
       model:
         type: string
+      review_model:
+        type: string
       effort:
         type: string
       review_effort:
@@ -87,6 +89,7 @@ jobs:
       merge: ${{ inputs.merge }}
       may_retry: true
       model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
     secrets:
@@ -109,6 +112,7 @@ jobs:
       go_on: ${{ needs.first.outputs.go_on == 'true' }}
       publish_only: ${{ needs.first.outputs.publish_only == 'true' }}
       model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
     secrets:
@@ -130,6 +134,7 @@ jobs:
       before: ${{ needs.first_again.outputs.round || needs.first.outputs.round }}
       may_retry: ${{ needs.first_again.result == 'skipped' }}
       model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
     secrets:
@@ -153,6 +158,7 @@ jobs:
       publish_only: ${{ needs.second.outputs.publish_only == 'true' }}
       before: ${{ needs.first_again.outputs.round || needs.first.outputs.round }}
       model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
     secrets:
