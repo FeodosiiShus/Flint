@@ -318,8 +318,9 @@ class AgentTaskTest(unittest.TestCase):
         if "FAKE_CI" in settings:
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
-        # A worker of the pipeline runs this test with its own effort set.
-        inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT", "MAIN", "GO_ON")}
+        # A session of the pipeline runs this test with the settings of its own job.
+        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "MAIN", "MOST_FIXES", "REVIEW_EFFORT")
+        inherited = {k: v for k, v in os.environ.items() if k not in its_own}
         environment = dict(
             inherited,
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
