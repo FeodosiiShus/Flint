@@ -122,6 +122,17 @@ fn dot_git_rel_path() -> &'static RelPath {
     RelPath::from_unix_str(DOT_GIT).expect("DOT_GIT is a valid relative path")
 }
 
+/// The error for a path the refresh cannot find, as the I/O not-found its
+/// callers expect when they read the file: `load_file` can only read once
+/// the refresh has named the file on disk, so a miss has no read error yet.
+fn entry_not_found(path: &RelPath) -> anyhow::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("Could not find entry in worktree for {path:?} after refresh"),
+    )
+    .into()
+}
+
 fn local_mut(worktree: &mut Worktree) -> Result<&mut LocalWorktree> {
     worktree
         .as_local_mut()
@@ -1861,41 +1872,31 @@ impl LocalWorktree {
         path: &RelPath,
         cx: &Context<Worktree>,
     ) -> Task<Result<LoadedBinaryFile>> {
-        let requested_path: Arc<RelPath> = Arc::from(path);
-        let root_abs_path = self.snapshot.abs_path().clone();
-        let request_snapshot = self.snapshot.clone();
+        let path: Arc<RelPath> = Arc::from(path);
         let fs = self.fs.clone();
-        let entry = self.refresh_entry(requested_path.clone(), None, cx);
+        let entry = self.refresh_entry(path.clone(), None, cx);
         let settings = self.settings.clone();
         let share_private_files = self.share_private_files;
+        let snapshot = self.snapshot.clone();
 
         let worktree = cx.weak_entity();
         cx.background_spawn(async move {
-            // Read the file under the name it has on disk, resolving the
-            // spelling from the snapshot or the file system. The read comes
-            // first, as before: a missing file fails here with the I/O
-            // not-found error its callers expect, not with the worktree's
-            // missing-entry error.
-            let path = match request_snapshot.entry_for_normalized_path(&requested_path) {
+            // The refresh names the file on disk, under its on-disk
+            // spelling, so the read and the returned File come from that
+            // one entry and cannot disagree. An excluded file has no
+            // entry; it is read under the spelling it has on disk, which
+            // is also the name its File carries. A missing entry fails in
+            // the refresh with the I/O not-found error its callers expect.
+            let entry = entry.await?;
+            let read_path = match &entry {
                 Some(entry) => entry.path.clone(),
-                None => {
-                    on_disk_path(
-                        fs.as_ref(),
-                        &root_abs_path,
-                        &request_snapshot,
-                        &requested_path,
-                    )
-                    .await
-                }
+                None => on_disk_path(fs.as_ref(), snapshot.abs_path(), &snapshot, &path).await,
             };
-            let abs_path = root_abs_path.join(path.as_std_path());
-            // Privacy is decided by the name the file has on disk, not by
-            // the spelling a link used to reach it.
-            let is_private = !share_private_files && settings.is_path_private(&path);
+            let abs_path = snapshot.absolutize(&read_path);
             let content = fs.load_bytes(&abs_path).await?;
 
             let worktree = worktree.upgrade().context("worktree was dropped")?;
-            let file = match entry.await? {
+            let file = match entry {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -1910,13 +1911,15 @@ impl LocalWorktree {
                     Arc::new(File {
                         entry_id: None,
                         worktree,
-                        path,
+                        path: read_path.clone(),
                         disk_state: DiskState::Present {
                             mtime: metadata.mtime,
                             size: metadata.len,
                         },
                         is_local: true,
-                        is_private,
+                        // Privacy is decided by the name the file has on
+                        // disk, not by the spelling a link used to reach it.
+                        is_private: !share_private_files && settings.is_path_private(&read_path),
                     })
                 }
             };
@@ -1927,37 +1930,27 @@ impl LocalWorktree {
 
     #[ztracing::instrument(skip_all)]
     fn load_file(&self, path: &RelPath, cx: &Context<Worktree>) -> Task<Result<LoadedFile>> {
-        let requested_path: Arc<RelPath> = Arc::from(path);
-        let root_abs_path = self.snapshot.abs_path().clone();
-        let request_snapshot = self.snapshot.clone();
+        let path: Arc<RelPath> = Arc::from(path);
         let fs = self.fs.clone();
-        let entry = self.refresh_entry(requested_path.clone(), None, cx);
+        let entry = self.refresh_entry(path.clone(), None, cx);
         let settings = self.settings.clone();
         let share_private_files = self.share_private_files;
+        let snapshot = self.snapshot.clone();
 
         let this = cx.weak_entity();
         cx.background_spawn(async move {
-            // Read the file under the name it has on disk, resolving the
-            // spelling from the snapshot or the file system. The read comes
-            // first, as before: a missing file fails here with the I/O
-            // not-found error its callers expect, not with the worktree's
-            // missing-entry error.
-            let path = match request_snapshot.entry_for_normalized_path(&requested_path) {
+            // The refresh names the file on disk, under its on-disk
+            // spelling, so the read and the returned File come from that
+            // one entry and cannot disagree. An excluded file has no
+            // entry; it is read under the spelling it has on disk, which
+            // is also the name its File carries. A missing entry fails in
+            // the refresh with the I/O not-found error its callers expect.
+            let entry = entry.await?;
+            let read_path = match &entry {
                 Some(entry) => entry.path.clone(),
-                None => {
-                    on_disk_path(
-                        fs.as_ref(),
-                        &root_abs_path,
-                        &request_snapshot,
-                        &requested_path,
-                    )
-                    .await
-                }
+                None => on_disk_path(fs.as_ref(), snapshot.abs_path(), &snapshot, &path).await,
             };
-            let abs_path = root_abs_path.join(path.as_std_path());
-            // Privacy is decided by the name the file has on disk, not by
-            // the spelling a link used to reach it.
-            let is_private = !share_private_files && settings.is_path_private(&path);
+            let abs_path = snapshot.absolutize(&read_path);
             // WARN: Temporary workaround for #27283.
             //       We are not efficient with our memory usage per file, and use in excess of 64GB for a 10GB file
             //       Therefore, as a temporary workaround to prevent system freezes, we just bail before opening a file
@@ -1976,7 +1969,7 @@ impl LocalWorktree {
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
             let worktree = this.upgrade().context("worktree was dropped")?;
-            let file = match entry.await? {
+            let file = match entry {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -1991,13 +1984,15 @@ impl LocalWorktree {
                     Arc::new(File {
                         entry_id: None,
                         worktree,
-                        path,
+                        path: read_path.clone(),
                         disk_state: DiskState::Present {
                             mtime: metadata.mtime,
                             size: metadata.len,
                         },
                         is_local: true,
-                        is_private,
+                        // Privacy is decided by the name the file has on
+                        // disk, not by the spelling a link used to reach it.
+                        is_private: !share_private_files && settings.is_path_private(&read_path),
                     })
                 }
             };
@@ -2532,9 +2527,7 @@ impl LocalWorktree {
             let on_disk =
                 on_disk_path(fs.as_ref(), &root_abs_path, &snapshot, &requested_path).await;
             if on_disk == requested_path {
-                anyhow::bail!(
-                    "Could not find entry in worktree for {requested_path:?} after refresh"
-                );
+                return Err(entry_not_found(&requested_path));
             }
             if this.read_with(cx, |this, _| {
                 anyhow::Ok(
@@ -2557,10 +2550,9 @@ impl LocalWorktree {
                 .context("worktree is not local")?;
             refresh.recv().await;
             let entry = this.read_with(cx, |this, _| this.entry_for_path(&on_disk).cloned())?;
-            anyhow::ensure!(
-                entry.is_some(),
-                "Could not find entry in worktree for {requested_path:?} after refresh"
-            );
+            if entry.is_none() {
+                return Err(entry_not_found(&requested_path));
+            }
             Ok(entry)
         })
     }
