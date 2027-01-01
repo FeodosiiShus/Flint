@@ -593,7 +593,11 @@ def main():
             if proven:
                 print(test)
     elif command == "facts":
-        lines = [f"- {test}: {'qualifies' if proven else 'does not qualify'}: {what}" for test, proven, what in proofs()[:8]]
+        # The list is cut, so what proves the bug comes first. Sorted by name, the reviewers of #849 never saw it.
+        found = sorted(proofs(), key=lambda proof: not proof[1])
+        lines = [f"- {test}: {'qualifies' if proven else 'does not qualify'}: {what}" for test, proven, what in found[:8]]
+        if found[8:]:
+            lines.append(f"- {len(found) - 8} more tests are left out here")
         print("\n".join(lines) or "No test is new or extended.")
     else:
         sys.exit(f"Unknown command: {command}")

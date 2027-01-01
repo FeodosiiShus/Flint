@@ -168,10 +168,13 @@ impl Inspector {
                 )
                 .separator()
                 .item(
-                    ContextMenuEntry::new("Collapse All").handler(move |window, cx| {
+                    ContextMenuEntry::new("Collapse All").handler(move |_window, cx| {
                         collapse_inspector
                             .update(cx, |this, cx| {
-                                this.collapse_all_folders(window, cx);
+                                this.file_tree.listings.collapse_all();
+                                this.file_tree.display.invalidate_rows();
+                                this.sync_disk_watch(cx);
+                                cx.notify();
                             })
                             .ok();
                     }),
@@ -277,7 +280,7 @@ impl Inspector {
     }
 
     fn paths_for_target(&self, target: &Path) -> Vec<PathBuf> {
-        let selected = self.selected_paths();
+        let selected = self.file_tree.selected_paths(self.fs.as_ref());
         if selected.iter().any(|path| path == target) {
             selected
         } else {

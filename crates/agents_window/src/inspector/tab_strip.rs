@@ -179,9 +179,10 @@ impl Inspector {
                         IconButton::new("inspector-find-file", IconName::Plus)
                             .icon_size(IconSize::Small)
                             .tooltip(Tooltip::text("Find a File"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.find_file(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.file_tree.display.request(cx);
+                                this.file_tree.filter.focus_editor(window, cx);
+                            })),
                         cx,
                     )),
             )

@@ -7,7 +7,7 @@ use super::ignore::ignored_paths;
 use super::rows::TreeEntry;
 use super::*;
 
-pub(in crate::inspector) struct FolderListings {
+pub(crate) struct FolderListings {
     folders: HashMap<PathBuf, Listing>,
     tasks: HashMap<PathBuf, Task<()>>,
     outdated: HashSet<PathBuf>,
