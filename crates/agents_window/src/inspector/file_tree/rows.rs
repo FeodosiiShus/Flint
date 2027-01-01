@@ -6,7 +6,7 @@ use gpui::SharedString;
 use ui::Color;
 
 use super::*;
-use crate::inspector::file_actions::NameEdit;
+use crate::inspector::file_actions::name_field::NameEdit;
 
 pub(crate) const MAX_WALK_ENTRIES: usize = 20_000;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target"];

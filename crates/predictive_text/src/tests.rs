@@ -559,8 +559,8 @@ fn corrupt_tables_do_not_panic() {
     predictor.learn("please check the function works 🚀");
     let model = &mut predictor.model;
     // Pair indexes past the totals, as a corrupt snapshot could carry.
-    model.pair_total.clear();
-    model.pair_types.clear();
+    model.trigrams.pair_total.clear();
+    model.trigrams.pair_types.clear();
     model.prune_trigrams();
     model.forget("привіт");
     // Overflow words fold into the sorted base on compaction.
@@ -643,6 +643,97 @@ fn out_of_range_vocabulary_ids_do_not_panic() {
         .expect("a common word is interned");
     assert!(!vocab.word(known).is_empty());
     assert_eq!(vocab.find("🚀привіт"), None);
+}
+
+#[test]
+fn word_boundary_helpers_tolerate_bad_byte_indexes() {
+    // A byte index inside a multi-byte letter, or past the end of the line,
+    // used to panic in `line[..start]` / `line[end..]`. `при` is two bytes per
+    // letter and `🚀` is four, so 1, 3 and 2 below fall inside a character.
+    for (line, start, expected) in [
+        ("привіт", 0, true),
+        ("привіт", 1, true),
+        ("🚀привіт", 2, true),
+        ("привіт", 100, true),
+        ("a/b", 2, false),
+        ("a привіт", 4, false),
+        ("🚀 word", 5, true),
+        ("", 0, true),
+        ("", 3, true),
+    ] {
+        assert_eq!(
+            crate::prose::may_precede_word(line, start),
+            expected,
+            "{line:?} at {start}"
+        );
+    }
+    for (line, start, end, expected) in [
+        ("a привіт b", 2, 14, "привіт"),
+        ("a привіт b", 3, 14, "a привіт"),
+        ("a привіт b", 2, 13, "привіт b"),
+        ("a привіт b", 100, 200, "a привіт b"),
+        ("🚀 привіт", 5, 17, "привіт"),
+        ("a 🚀b c", 6, 7, "🚀b"),
+        ("", 0, 0, ""),
+        ("привіт", 0, 12, "привіт"),
+    ] {
+        assert_eq!(
+            crate::prose::token_around(line, start, end),
+            expected,
+            "{line:?} {start}..{end}"
+        );
+    }
+}
+
+#[test]
+fn prose_masking_and_redaction_survive_multibyte_text() {
+    // Masking replaces each byte of a span with a space, emoji included.
+    assert_eq!(
+        crate::prose::mask_non_prose("`🚀привіт` світе"),
+        format!("{} світе", " ".repeat(18))
+    );
+    assert_eq!(crate::prose::mask_non_prose(""), "");
+    assert_eq!(crate::prose::mask_non_prose("привіт 🚀"), "привіт 🚀");
+    let spans: Vec<(usize, usize)> = crate::prose::prose_words("привіт 🚀 світе")
+        .iter()
+        .map(|word| (word.start, word.end))
+        .collect();
+    assert_eq!(spans, [(0, 12), (18, 28)]);
+    assert!(crate::prose::prose_words("").is_empty());
+    // Everything after a secret keyword on the line is hidden, byte for byte:
+    // a space, the four-byte emoji, a space and ten ASCII letters.
+    assert_eq!(
+        crate::secrets::redact("мій пароль 🚀 zorblequux"),
+        format!("мій пароль{}", "#".repeat(16))
+    );
+    assert_eq!(crate::secrets::redact(""), "");
+    assert_eq!(crate::secrets::redact("привіт 🚀 світе"), "привіт 🚀 світе");
+}
+
+#[test]
+fn suggestions_and_first_word_survive_empty_and_emoji_text() {
+    let mut predictor = predictor();
+    for before in ["", "🚀", "   ", "привіт 🚀"] {
+        assert_eq!(predictor.suggest(before, ""), [], "{before:?}");
+    }
+    let mut predictor = learned(&["будь ласка 🚀 перевірте модуль"]);
+    assert_eq!(
+        first(&mut predictor, "будь ласка 🚀 переві").as_deref(),
+        Some("рте")
+    );
+    for (insert, expected) in [
+        ("🚀привіт світе", "🚀привіт"),
+        ("  світе", "  світе"),
+        ("🚀🚀", "🚀🚀"),
+        ("", ""),
+    ] {
+        let suggestion = Suggestion {
+            replace: 0,
+            insert: insert.to_owned(),
+            kind: SuggestionKind::Completion,
+        };
+        assert_eq!(suggestion.first_word(), expected, "{insert:?}");
+    }
 }
 
 /// Goes through the real `NSSpellChecker`, whose first answer can take longer

@@ -2,7 +2,8 @@ use crate::by_word::trim_spaces_corrector;
 use crate::diff::{ChangeBuilder, FairDiff, diff};
 use crate::range::DiffRange;
 use crate::text::{
-    ComparisonPolicy, expand_whitespaces_forward, is_punctuation, is_white_space_code_point,
+    ComparisonPolicy, TwoTexts, expand_whitespaces_forward, is_punctuation,
+    is_white_space_code_point,
 };
 use crate::{CancellationChecker, ComparisonError};
 
@@ -238,15 +239,12 @@ fn expand_forward_whitespaces(
         usize_at(&texts.right_points.ends, change.start2 - 1)?
     };
     let start = if left { offset1 } else { offset2 };
-    Ok(start
-        + expand_whitespaces_forward(
-            texts.left.as_bytes(),
-            texts.right.as_bytes(),
-            offset1,
-            offset2,
-            texts.left.len(),
-            texts.right.len(),
-        ))
+    let texts = TwoTexts {
+        first: texts.left.as_bytes(),
+        second: texts.right.as_bytes(),
+    };
+    let range = DiffRange::new(offset1, texts.first.len(), offset2, texts.second.len());
+    Ok(start + expand_whitespaces_forward(texts, &range))
 }
 
 fn ignore_whitespace_offsets(

@@ -7,13 +7,29 @@
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use merge_diff::{
-    CancellationChecker, ComparisonError, ComparisonPolicy, ConflictKind, DiffFragment,
+    CancellationChecker, Comparison, ComparisonError, ComparisonPolicy, ConflictKind, DiffFragment,
     LineOffsets, LineTexts, MergeConflictType, MergeInnerDifferences, MergeRange, NeverCanceled,
-    ResolutionStrategy, Utf16Offsets, compare_chars, compare_lines, compare_lines_inner,
-    compare_lines_three_way, compare_threeside_inner, compare_words, get_inner_chunks,
-    line_merge_type, line_three_way_diff_type, merge_lines, try_greedy_resolve, try_resolve,
-    word_merge,
+    ResolutionStrategy, ThreeSideInnerInput, Utf16Offsets, compare_chars, compare_lines,
+    compare_lines_inner, compare_lines_three_way, compare_threeside_inner, compare_words,
+    get_inner_chunks, line_merge_type, line_three_way_diff_type, merge_lines, try_greedy_resolve,
+    try_resolve, word_merge,
 };
+
+fn comparison(policy: ComparisonPolicy, cancel: &dyn CancellationChecker) -> Comparison<'_> {
+    Comparison { policy, cancel }
+}
+
+fn three_side_input<'a>(
+    chunks: [Option<&'a str>; 3],
+    policy: ComparisonPolicy,
+    cancel: &'a dyn CancellationChecker,
+) -> ThreeSideInnerInput<'a> {
+    ThreeSideInnerInput {
+        chunks,
+        policy,
+        cancel,
+    }
+}
 
 struct AlwaysCanceled;
 
@@ -69,22 +85,31 @@ fn merge_range(left: (usize, usize), base: (usize, usize), right: (usize, usize)
     MergeRange::new(left.0..left.1, base.0..base.1, right.0..right.1)
 }
 
+#[derive(Clone, Copy)]
+struct ThreeTexts<'a> {
+    left: &'a str,
+    base: &'a str,
+    right: &'a str,
+}
+
 fn merged_ranges(
-    left: &str,
-    base: &str,
-    right: &str,
+    input: ThreeTexts<'_>,
     policy: ComparisonPolicy,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
-    merge_lines(left, base, right, policy, &NeverCanceled)
+    merge_lines(
+        [input.left, input.base, input.right],
+        comparison(policy, &NeverCanceled),
+    )
 }
 
 fn compared_ranges(
-    left: &str,
-    base: &str,
-    right: &str,
+    input: ThreeTexts<'_>,
     policy: ComparisonPolicy,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
-    compare_lines_three_way(left, base, right, policy, &NeverCanceled)
+    compare_lines_three_way(
+        [input.left, input.base, input.right],
+        comparison(policy, &NeverCanceled),
+    )
 }
 
 fn merge_type(
@@ -105,7 +130,7 @@ fn inner_differences(
 ) -> Result<Option<MergeInnerDifferences>, ComparisonError> {
     let conflict_type = merge_type(range, texts, policy);
     let chunks = get_inner_chunks(range, texts, &conflict_type);
-    compare_threeside_inner(chunks, policy, &NeverCanceled)
+    compare_threeside_inner(three_side_input(chunks, policy, &NeverCanceled))
 }
 
 #[test]
@@ -117,7 +142,8 @@ fn one_set_of_line_texts_classifies_every_range_of_a_document() -> Result<(), Co
     let base_texts = LineTexts::new(base);
     let right_texts = LineTexts::new(right);
     let texts = [&left_texts, &base_texts, &right_texts];
-    let ranges = merged_ranges(left, base, right, ComparisonPolicy::Default)?;
+    let input = ThreeTexts { left, base, right };
+    let ranges = merged_ranges(input, ComparisonPolicy::Default)?;
     assert_eq!(
         ranges,
         vec![
@@ -153,7 +179,8 @@ fn word_level_conflict_is_resolvable_by_text_strategy() -> Result<(), Comparison
     let base_texts = LineTexts::new(base);
     let right_texts = LineTexts::new(right);
     let texts = [&left_texts, &base_texts, &right_texts];
-    let ranges = merged_ranges(left, base, right, ComparisonPolicy::Default)?;
+    let input = ThreeTexts { left, base, right };
+    let ranges = merged_ranges(input, ComparisonPolicy::Default)?;
     assert_eq!(ranges, vec![merge_range((1, 2), (1, 2), (1, 2))]);
     let conflict_type = merge_type(&ranges[0], texts, ComparisonPolicy::Default);
     assert_eq!(
@@ -186,7 +213,8 @@ fn inner_difference_ranges_are_utf8_bytes_convertible_to_utf16() -> Result<(), C
     let base_texts = LineTexts::new(base);
     let right_texts = LineTexts::new(right);
     let texts = [&left_texts, &base_texts, &right_texts];
-    let ranges = merged_ranges(left, base, right, ComparisonPolicy::Default)?;
+    let input = ThreeTexts { left, base, right };
+    let ranges = merged_ranges(input, ComparisonPolicy::Default)?;
     assert_eq!(ranges, vec![merge_range((1, 2), (1, 2), (1, 2))]);
     let Some(inner) = inner_differences(&ranges[0], texts, ComparisonPolicy::Default)? else {
         panic!("three changed sides produce inner differences");
@@ -218,8 +246,9 @@ fn whitespace_only_change_is_kept_by_merge_lines_but_dropped_by_compare()
     let right = "keep\nB1\nmid\nend\nnew\n";
     let whitespace_range = merge_range((1, 2), (1, 2), (1, 2));
     let insertion_range = merge_range((4, 4), (4, 4), (4, 5));
+    let input = ThreeTexts { left, base, right };
     assert_eq!(
-        compared_ranges(left, base, right, ComparisonPolicy::Default)?,
+        compared_ranges(input, ComparisonPolicy::Default)?,
         vec![whitespace_range.clone(), insertion_range.clone()]
     );
     for policy in [
@@ -227,11 +256,11 @@ fn whitespace_only_change_is_kept_by_merge_lines_but_dropped_by_compare()
         ComparisonPolicy::IgnoreWhitespaces,
     ] {
         assert_eq!(
-            compared_ranges(left, base, right, policy)?,
+            compared_ranges(input, policy)?,
             vec![insertion_range.clone()]
         );
         assert_eq!(
-            merged_ranges(left, base, right, policy)?,
+            merged_ranges(input, policy)?,
             vec![whitespace_range.clone(), insertion_range.clone()]
         );
         let left_texts = LineTexts::new(left);
@@ -260,7 +289,7 @@ fn line_fragments_carry_line_indexes_byte_offsets_and_relative_inner_fragments()
 -> Result<(), ComparisonError> {
     let left = "one\ntwo\nthree\n";
     let right = "one\n2\nthree\n";
-    let plain = compare_lines(left, right, ComparisonPolicy::Default, &NeverCanceled)?;
+    let plain = compare_lines([left, right], ComparisonPolicy::Default, &NeverCanceled)?;
     assert_eq!(plain.len(), 1);
     let fragment = &plain[0];
     assert_eq!(
@@ -282,7 +311,10 @@ fn line_fragments_carry_line_indexes_byte_offsets_and_relative_inner_fragments()
         (4, 8, 4, 6)
     );
     assert_eq!(fragment.inner_fragments, None);
-    let detailed = compare_lines_inner(left, right, ComparisonPolicy::Default, &NeverCanceled)?;
+    let detailed = compare_lines_inner(
+        [left, right],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
+    )?;
     assert_eq!(detailed.len(), 1);
     assert_eq!(
         detailed[0].inner_fragments,
@@ -299,10 +331,8 @@ fn line_fragments_carry_line_indexes_byte_offsets_and_relative_inner_fragments()
 #[test]
 fn word_and_character_diffs_use_absolute_byte_offsets() -> Result<(), ComparisonError> {
     let words = compare_words(
-        "alpha beta",
-        "alpha gamma",
-        ComparisonPolicy::Default,
-        &NeverCanceled,
+        ["alpha beta", "alpha gamma"],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
     )?;
     assert_eq!(
         words,
@@ -314,10 +344,8 @@ fn word_and_character_diffs_use_absolute_byte_offsets() -> Result<(), Comparison
         }]
     );
     let characters = compare_chars(
-        "alpha beta",
-        "alpha gamma",
-        ComparisonPolicy::Default,
-        &NeverCanceled,
+        ["alpha beta", "alpha gamma"],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
     )?;
     assert_eq!(
         characters,
@@ -335,7 +363,10 @@ fn word_and_character_diffs_use_absolute_byte_offsets() -> Result<(), Comparison
 fn character_diffs_handle_cyrillic_and_emoji() -> Result<(), ComparisonError> {
     let left = "Привет 😀 мир";
     let right = "Привет 🌍 мир!";
-    let fragments = compare_chars(left, right, ComparisonPolicy::Default, &NeverCanceled)?;
+    let fragments = compare_chars(
+        [left, right],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
+    )?;
     assert_eq!(fragments.len(), 2);
     assert_eq!(
         &left[fragments[0].start_offset1..fragments[0].end_offset1],
@@ -353,10 +384,8 @@ fn character_diffs_handle_cyrillic_and_emoji() -> Result<(), ComparisonError> {
     );
 
     let ignored = compare_chars(
-        "Привет  😀\tмир",
-        "Привет 😀 мир",
-        ComparisonPolicy::IgnoreWhitespaces,
-        &NeverCanceled,
+        ["Привет  😀\tмир", "Привет 😀 мир"],
+        comparison(ComparisonPolicy::IgnoreWhitespaces, &NeverCanceled),
     )?;
     assert!(ignored.is_empty());
     Ok(())
@@ -416,47 +445,50 @@ fn canceled_checker_aborts_every_diff_entry_point() {
     let right = "one\n2\nthree\n";
     let policy = ComparisonPolicy::Default;
     assert_eq!(
-        compare_lines(left, right, policy, &AlwaysCanceled),
+        compare_lines([left, right], policy, &AlwaysCanceled),
         Err(ComparisonError::Canceled)
     );
     assert_eq!(
-        compare_words("alpha beta", "alpha gamma", policy, &AlwaysCanceled),
+        compare_words(
+            ["alpha beta", "alpha gamma"],
+            comparison(policy, &AlwaysCanceled)
+        ),
         Err(ComparisonError::Canceled)
     );
     assert_eq!(
-        compare_chars("alpha beta", "alpha gamma", policy, &AlwaysCanceled),
+        compare_chars(
+            ["alpha beta", "alpha gamma"],
+            comparison(policy, &AlwaysCanceled)
+        ),
         Err(ComparisonError::Canceled)
     );
     assert_eq!(
         compare_lines_three_way(
-            "a\nL\nc\n",
-            "a\nB\nc\n",
-            "a\nB\nc\n",
-            policy,
-            &AlwaysCanceled
+            ["a\nL\nc\n", "a\nB\nc\n", "a\nB\nc\n"],
+            comparison(policy, &AlwaysCanceled)
         ),
         Err(ComparisonError::Canceled)
     );
     assert_eq!(
         merge_lines(
-            "a\nL\nc\n",
-            "a\nB\nc\n",
-            "a\nB\nc\n",
-            policy,
-            &AlwaysCanceled
+            ["a\nL\nc\n", "a\nB\nc\n", "a\nB\nc\n"],
+            comparison(policy, &AlwaysCanceled)
         ),
         Err(ComparisonError::Canceled)
     );
     assert_eq!(
-        word_merge("a b c", "a x c", "a y c", policy, &AlwaysCanceled),
+        word_merge(
+            ["a b c", "a x c", "a y c"],
+            comparison(policy, &AlwaysCanceled)
+        ),
         Err(ComparisonError::Canceled)
     );
     assert_eq!(
-        compare_threeside_inner(
+        compare_threeside_inner(three_side_input(
             [Some("a b"), Some("a x"), Some("a y")],
             policy,
             &AlwaysCanceled
-        ),
+        )),
         Err(ComparisonError::Canceled)
     );
 }
@@ -467,14 +499,42 @@ fn cancellation_after_the_line_diff_is_reported_by_the_inner_diff() -> Result<()
     let right = "one\n2\nthree\n";
     let policy = ComparisonPolicy::Default;
     let counting = CountingChecker::new();
-    compare_lines(left, right, policy, &counting)?;
+    compare_lines([left, right], policy, &counting)?;
     let line_diff_checks = counting.checks.get();
     assert!(line_diff_checks > 0);
-    assert!(compare_lines(left, right, policy, &CanceledAfter::new(line_diff_checks)).is_ok());
+    assert!(compare_lines([left, right], policy, &CanceledAfter::new(line_diff_checks)).is_ok());
     assert_eq!(
-        compare_lines_inner(left, right, policy, &CanceledAfter::new(line_diff_checks)),
+        compare_lines_inner(
+            [left, right],
+            comparison(policy, &CanceledAfter::new(line_diff_checks))
+        ),
         Err(ComparisonError::Canceled)
     );
+    Ok(())
+}
+
+#[test]
+fn word_diffs_handle_cyrillic_and_emoji_text() -> Result<(), ComparisonError> {
+    let left = "Привет 😀 мир\n";
+    let right = "Привет 😀 друг\n";
+    let words = compare_words(
+        [left, right],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
+    )?;
+    assert_eq!(
+        words,
+        vec![DiffFragment {
+            start_offset1: 18,
+            end_offset1: 24,
+            start_offset2: 18,
+            end_offset2: 26,
+        }]
+    );
+    let merged = merge_lines(
+        [left, left, right],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
+    )?;
+    assert_eq!(merged, vec![merge_range((0, 1), (0, 1), (0, 1))]);
     Ok(())
 }
 

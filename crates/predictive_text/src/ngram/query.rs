@@ -25,43 +25,18 @@
     reason = "`mul_add` is a slow libm call on x86-64 without FMA"
 )]
 
+pub use super::query_helpers::opposite_exclusive_word;
+use super::query_helpers::{
+    BlockedBy, blocked_by_language, blocked_word, chain_score, detect_language, interp,
+    subtract_blocked_mass, web_prob,
+};
 use super::{
-    model::{Model, NONE, plain_suffix},
+    model::{CaseInput, Model, NONE, plain_suffix},
     structures::Followers,
-    text::{Context, ContextWords, case_tail_into, context_before, lowercase_into},
+    text::{Context, ContextWords, Slot, case_tail_into, context_before, lowercase_into},
     web::{LineLanguage, NO_SLOT},
 };
-
-mod cache;
-mod language;
-mod scoring;
-
-use scoring::{
-    MergeStep, blocked_word, chain_score, covered_share, interp, pair_value, pair_value_i64,
-    plain_request, subtract_blocked_mass, web_prob,
-};
-
-pub use language::opposite_exclusive_word;
-
-/// A candidate and the language that may block it.
-struct BlockedByLanguage<'c> {
-    cand: &'c Candidate,
-    language: Option<LineLanguage>,
-    exact_id: Option<u32>,
-}
-
-/// Whether `cand`'s word is blocked by the line's language.
-fn blocked_by_language(model: &Model, blocked: BlockedByLanguage<'_>) -> bool {
-    blocked_word(
-        model,
-        BlockedWord {
-            id: blocked.cand.id,
-            cache: blocked.cand.cache,
-            exact_id: blocked.exact_id,
-            language: blocked.language,
-        },
-    )
-}
+use crate::prose::is_letter;
 
 /// One way to finish the typed prefix.
 pub struct Completion {
@@ -73,9 +48,37 @@ pub struct Completion {
 
 /// The prefix range of one query and what its followers add to it.
 #[derive(Default)]
-pub(super) struct FollowerMass {
+struct FollowerMass {
+    disc2: f64,
+    sum_pw: f64,
+    disc3: f64,
+}
+
+/// The final ranking pass needs about a query: its key, the exact word,
+/// the active language, and the normalizers.
+struct RankedList<'a> {
+    key: &'a str,
+    exact_id: Option<u32>,
+    active_language: Option<LineLanguage>,
+    case_mass: f64,
+    norm: f64,
+}
+
+/// What candidate scoring needs about the query being ranked.
+struct ScoreQuery<'a> {
+    key: &'a str,
+    typed: &'a str,
+    mass: f64,
+    active_language: Option<LineLanguage>,
+    exact_id: Option<u32>,
+}
+
+/// Prefix masses fed into one chain level.
+pub(super) struct ChainMass {
+    pub(super) c1: f64,
+    pub(super) p0: f64,
+    pub(super) pw: f64,
     pub(super) disc2: f64,
-    pub(super) sum_pw: f64,
     pub(super) disc3: f64,
 }
 
@@ -84,163 +87,16 @@ const MAX_RANKED: usize = 8;
 
 pub const FINISHED_WORD_FACTOR: f64 = 3.0;
 
-/// What a candidate needs: its word and any follower counts already known.
-pub(super) struct CandidateRequest<'c> {
-    ctx: &'c Ctx<'c>,
-    pub(super) id: u32,
-    c2: Option<f32>,
-    pw: Option<f32>,
-}
-
-/// Ranges and key of one follower merge.
-struct MergeScan<'c> {
-    ctx: &'c Ctx<'c>,
-    key: &'c str,
-    lo: usize,
-    hi: usize,
-    wlo: usize,
-    whi: usize,
-}
-
-/// What a session scan needs.
-struct SessionScan<'c> {
-    ctx: &'c Ctx<'c>,
-    key: &'c str,
-    exact_id: Option<u32>,
-    language: Option<LineLanguage>,
-}
-
-/// What scoring the candidates needs.
-struct ScoreScan<'c> {
-    ctx: &'c Ctx<'c>,
-    key: &'c str,
-    typed: &'c str,
-    mass: f64,
-    language: Option<LineLanguage>,
-    exact_id: Option<u32>,
-}
-
-/// Candidates and language of one blocked-mass subtraction.
-struct BlockedMass<'c> {
-    pub(super) cands: &'c [Candidate],
-    language: Option<LineLanguage>,
-    exact_id: Option<u32>,
-}
-
-/// The four prefix sums blocked words are subtracted from.
-#[derive(Default)]
-pub(super) struct MassSums {
-    pub(super) sum_c1: f64,
-    pub(super) disc2: f64,
-    pub(super) disc3: f64,
-    pub(super) sum_pw: f64,
-}
-
-/// What finishing a ranking needs.
-struct RankFinish<'k> {
-    key: &'k str,
-    norm: f64,
-    case_mass: f64,
-    language: Option<LineLanguage>,
-    exact_id: Option<u32>,
-}
-
-/// What a suffix needs.
-struct SuffixRequest<'t> {
-    memo: &'t Memo,
-    pick: Pick,
-    typed: &'t str,
-    key: &'t str,
-}
-
-/// A cache-only word's span and the typed prefix.
-struct LocalSuffix<'t> {
-    memo: &'t Memo,
-    span: (u32, u32),
-    typed: &'t str,
-    key: &'t str,
-}
-
-/// One prompt-local cache occurrence.
-pub(super) struct CacheHit<'a, 'w> {
-    pub(super) window: &'w str,
-    word: &'w str,
-    pub(super) span: (usize, usize),
-    weight: f64,
-    extends: bool,
-    ctx: &'a Ctx<'a>,
-}
-
 /// Context statistics of one query.
 pub(super) struct Ctx<'a> {
-    followers: Option<&'a Followers>,
+    pub(super) followers: Option<&'a Followers>,
     pub(super) cv: f64,
     pub(super) tv: f64,
-    pair: u32,
+    pub(super) pair: u32,
     pub(super) cuv: f64,
     pub(super) tuv: f64,
     pub(super) web_slot: u32,
     pub(super) web_s: f64,
-}
-
-/// Confidence value of `cand` under `finish`.
-fn candidate_value(model: &Model, cand: &Candidate, finish: &RankFinish<'_>) -> f64 {
-    let post = if finish.case_mass > 0.0 {
-        cand.score / finish.case_mass
-    } else {
-        0.0
-    };
-    let p = &model.params;
-    (post + p.cache_weight * cand.cache + p.session_weight * cand.session) / finish.norm
-}
-
-struct AcceptCheck<'f> {
-    cand: &'f Candidate,
-    word: &'f str,
-    finish: &'f RankFinish<'f>,
-}
-
-/// Whether `cand` may be offered, and as which pick.
-fn accept_candidate(model: &Model, check: AcceptCheck<'_>) -> Option<Pick> {
-    if is_exact_word(&check) {
-        return Some(Pick::Word(NONE));
-    }
-    if is_blocked(model, &check) {
-        return None;
-    }
-    Some(pick_of(check.cand))
-}
-
-fn is_exact_word(check: &AcceptCheck<'_>) -> bool {
-    check.word.len() == check.finish.key.len()
-}
-
-fn is_blocked(model: &Model, check: &AcceptCheck<'_>) -> bool {
-    let value = candidate_value(model, check.cand, check.finish);
-    if blocked_by_language(
-        model,
-        BlockedByLanguage {
-            cand: check.cand,
-            language: check.finish.language,
-            exact_id: check.finish.exact_id,
-        },
-    ) {
-        return true;
-    }
-    if value <= 0.0 || model.forgotten.contains(check.word) {
-        return true;
-    }
-    // Hygiene: misspellings and one-off junk are never offered unless
-    // they were typed earlier in this prompt.
-    check.cand.id != NONE && check.cand.cache == 0.0 && !model.eligible(check.cand.id)
-}
-
-fn pick_of(cand: &Candidate) -> Pick {
-    if cand.id == NONE {
-        Pick::Local(cand.span.0, cand.span.1)
-    } else {
-        Pick::Word(cand.id)
-    }
 }
 
 /// One scored candidate.
@@ -268,8 +124,7 @@ pub enum Pick {
     Local(u32, u32),
 }
 
-/// Per-`before` memo: context, cache window and language.
-#[derive(Default)]
+/// Per-`before` memo: the text, its context words and language.
 pub(super) struct Memo {
     /// `before` the memo was built for.
     pub(super) before: String,
@@ -286,37 +141,46 @@ pub(super) struct Memo {
     pub(super) token: String,
 }
 
-/// Reused scratch buffers of candidate ranking.
+impl Default for Memo {
+    fn default() -> Self {
+        Self {
+            before: String::new(),
+            version: u64::MAX,
+            window: String::new(),
+            window_at: 0,
+            u: String::new(),
+            v: String::new(),
+            context: Context {
+                u: Slot::None,
+                v: Slot::None,
+            },
+            language: None,
+            finished: false,
+            token: String::new(),
+        }
+    }
+}
+
+/// Ranking scratch reused across completions.
 #[derive(Default)]
 pub(super) struct Scratch {
     pub(super) cands: Vec<Candidate>,
-    stamp: Vec<u32>,
-    slot: Vec<u32>,
-    epoch: u32,
-    heap: Vec<u32>,
-    top: Vec<u32>,
-    tail: String,
-    key_buf: String,
+    pub(super) stamp: Vec<u32>,
+    pub(super) slot: Vec<u32>,
+    pub(super) epoch: u32,
+    pub(super) heap: Vec<u32>,
+    pub(super) top: Vec<u32>,
+    pub(super) tail: String,
+    pub(super) key_buf: String,
     pub(super) cu: String,
     pub(super) cv: String,
 }
 
 /// Query-local state reused across the prefixes of one word.
+#[derive(Default)]
 pub struct QueryState {
-    memo: Memo,
+    pub(super) memo: Memo,
     pub(super) scratch: Scratch,
-}
-
-impl Default for QueryState {
-    fn default() -> Self {
-        Self {
-            memo: Memo {
-                version: u64::MAX,
-                ..Memo::default()
-            },
-            scratch: Scratch::default(),
-        }
-    }
 }
 
 /// Lowercase `text` into `out` keeping byte offsets: characters whose
@@ -330,6 +194,51 @@ fn lowercase_aligned(text: &str, out: &mut String) {
             _ => out.push(c),
         }
     }
+}
+
+#[inline]
+pub(super) fn is_word_code(c: char) -> bool {
+    c == '\'' || is_letter(c)
+}
+
+/// Everything a follower merge needs besides the query state.
+struct MergeQuery<'a> {
+    ctx: &'a Ctx<'a>,
+    key: &'a str,
+    range: (usize, usize),
+    web_range: (usize, usize),
+}
+
+/// Everything a session scan needs besides the query state.
+struct SessionQuery<'a> {
+    ctx: &'a Ctx<'a>,
+    key: &'a str,
+    exact_id: Option<u32>,
+    language: Option<LineLanguage>,
+}
+
+/// Everything a suffix rendering needs besides the query state.
+struct SuffixWork<'a> {
+    model: &'a Model,
+    pick: Pick,
+    typed: &'a str,
+    key: &'a str,
+}
+
+/// One session-cache row to record.
+struct SessionRow<'a> {
+    query: &'a SessionQuery<'a>,
+    id: u32,
+    count: u32,
+}
+
+/// One candidate push: the word, its context, and its known evidences.
+pub(super) struct CandidateQuery<'a> {
+    pub(super) model: &'a Model,
+    pub(super) ctx: &'a Ctx<'a>,
+    pub(super) id: u32,
+    pub(super) c2: Option<f32>,
+    pub(super) pw: Option<f32>,
 }
 
 impl QueryState {
@@ -377,7 +286,7 @@ impl QueryState {
             self.memo.window.clear();
         }
         let line_start = before.rfind('\n').map_or(0, |at| at + 1);
-        self.memo.language = language::detect_language(
+        self.memo.language = detect_language(
             model,
             before.get(line_start..).unwrap_or(""),
             &mut self.memo.token,
@@ -404,15 +313,12 @@ impl QueryState {
         let out = ranked
             .into_iter()
             .filter_map(|(pick, confidence)| {
-                let suffix = self.scratch.suffix(
+                let suffix = self.suffix(&SuffixWork {
                     model,
-                    SuffixRequest {
-                        memo: &self.memo,
-                        pick,
-                        typed: prefix,
-                        key: &key,
-                    },
-                );
+                    pick,
+                    typed: prefix,
+                    key: &key,
+                });
                 (!suffix.is_empty()).then_some(Completion { suffix, confidence })
             })
             .collect();
@@ -420,13 +326,149 @@ impl QueryState {
         out
     }
 
+    fn suffix(&mut self, work: &SuffixWork<'_>) -> String {
+        let model = work.model;
+        let pick = work.pick;
+        let typed = work.typed;
+        let key = work.key;
+        case_tail_into(typed, &mut self.scratch.tail);
+        let k = typed.chars().count();
+        match pick {
+            Pick::Word(id) => model.suffix(id, typed, &self.scratch.tail),
+            Pick::Local(start, end) => {
+                // Prefer the casing the word had where it was typed.
+                let (start, end) = (
+                    start as usize + self.memo.window_at,
+                    end as usize + self.memo.window_at,
+                );
+                let surface = self.memo.before.get(start..end).unwrap_or("");
+                let mut form = String::new();
+                case_tail_into(surface, &mut form);
+                if form.starts_with(self.scratch.tail.as_str()) {
+                    return form.chars().skip(k).collect();
+                }
+                let word = self
+                    .memo
+                    .window
+                    .get(start - self.memo.window_at..end - self.memo.window_at)
+                    .unwrap_or("");
+                plain_suffix(
+                    word.get(key.len().min(word.len())..).unwrap_or(""),
+                    typed,
+                    k,
+                )
+            }
+        }
+    }
+
+    fn context_stats<'m>(&self, model: &'m Model) -> Ctx<'m> {
+        let vid = model.resolve(self.memo.context.v, &self.memo.v);
+        let followers = vid.and_then(|v| model.followers_of(v));
+        let pair = match (vid, model.resolve(self.memo.context.u, &self.memo.u)) {
+            (Some(v), Some(u)) => model
+                .trigrams
+                .pairs
+                .get(u64::from(u) << 32 | u64::from(v))
+                .unwrap_or(NONE),
+            _ => NONE,
+        };
+        let web_slot = match vid {
+            Some(v) if model.params.web_bigram > 0.0 => model.web_slot_of(v),
+            _ => NO_SLOT,
+        };
+        Ctx {
+            followers,
+            cv: followers.map_or(0.0, |f| f.total),
+            tv: followers.map_or(0.0, |f| f.types() as f64),
+            pair,
+            cuv: model
+                .trigrams
+                .pair_total
+                .get(pair as usize)
+                .copied()
+                .map_or(0.0, f64::from),
+            tuv: model
+                .trigrams
+                .pair_types
+                .get(pair as usize)
+                .copied()
+                .map_or(0.0, f64::from),
+            web_slot,
+            web_s: if web_slot == NO_SLOT {
+                0.0
+            } else {
+                f64::from(
+                    model
+                        .web
+                        .covered
+                        .get(web_slot as usize)
+                        .copied()
+                        .unwrap_or(0.0),
+                ) * model.params.web_bigram
+            },
+        }
+    }
+
+    /// Push (or find) the candidate for vocabulary word `id`.
+    pub(super) fn candidate(&mut self, query: &CandidateQuery<'_>) -> usize {
+        let model = query.model;
+        let ctx = query.ctx;
+        let id = query.id;
+        let i = id as usize;
+        if self.scratch.stamp.get(i).copied() == Some(self.scratch.epoch) {
+            return self.scratch.slot.get(i).copied().unwrap_or(0) as usize;
+        }
+        let c2 = query
+            .c2
+            .unwrap_or_else(|| ctx.followers.map_or(0.0, |f| f.count(id)));
+        let pw = query.pw.unwrap_or_else(|| {
+            if ctx.web_slot == NO_SLOT {
+                0.0
+            } else {
+                web_prob(model, ctx.web_slot, id)
+            }
+        });
+        let c3 = if ctx.pair != NONE && c2 > 0.0 {
+            model
+                .trigrams
+                .tri
+                .get(u64::from(ctx.pair) << 32 | u64::from(id))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        if let Some(row) = self.scratch.stamp.get_mut(i) {
+            *row = self.scratch.epoch;
+        }
+        if let Some(row) = self.scratch.slot.get_mut(i) {
+            *row = self.scratch.cands.len() as u32;
+        }
+        self.scratch.cands.push(Candidate {
+            id,
+            c2,
+            pw,
+            c3,
+            ..Candidate::default()
+        });
+        self.scratch.cands.len() - 1
+    }
+
+    fn next_epoch(&mut self) {
+        self.scratch.epoch = self.scratch.epoch.wrapping_add(1);
+        if self.scratch.epoch == 0 {
+            self.scratch.stamp.fill(0);
+            self.scratch.epoch = 1;
+        }
+        self.scratch.cands.clear();
+    }
+
     /// Rank the completions of lowercase `key` (typed as `typed`): picks with
     /// their confidence, best first.
     fn rank(&mut self, model: &Model, key: &str, typed: &str) -> Vec<(Pick, f64)> {
         let p = &model.params;
-        self.scratch.next_epoch();
+        self.next_epoch();
         self.memo.finished = false;
-        let ctx = context_stats(&self.memo, model);
+        let ctx = self.context_stats(model);
         let (lo, hi) = model.vocab.base_range(key);
         let (wlo, whi) = model.web.words.range(key);
         let blocked_p0 = self
@@ -435,7 +477,13 @@ impl QueryState {
             .map_or(0.0, |language| model.web.blocked_p0(wlo, whi, language));
         let exact_id = model.vocab.find(key).filter(|&id| model.eligible(id));
         if let Some(id) = exact_id {
-            let _ = self.scratch.candidate(model, plain_request(&ctx, id));
+            self.candidate(&CandidateQuery {
+                model,
+                ctx: &ctx,
+                id,
+                c2: None,
+                pw: None,
+            });
         }
 
         let FollowerMass {
@@ -444,13 +492,11 @@ impl QueryState {
             disc3,
         } = self.merge_followers(
             model,
-            MergeScan {
+            &MergeQuery {
                 ctx: &ctx,
                 key,
-                lo,
-                hi,
-                wlo,
-                whi,
+                range: (lo, hi),
+                web_range: (wlo, whi),
             },
         );
         let (disc2, sum_pw, disc3) = (disc2, sum_pw, disc3);
@@ -462,29 +508,41 @@ impl QueryState {
         } else {
             p.top_k
         };
-        let top = std::mem::take(&mut self.scratch.top);
-        model.top_k(lo, hi, top_k, &mut self.scratch.heap, &mut self.scratch.top);
-        for at in 0..self.scratch.top.len() {
-            let Some(&id) = self.scratch.top.get(at) else {
-                continue;
-            };
-            let _ = self.scratch.candidate(model, plain_request(&ctx, id));
+        model.counts.ranges.top_k(
+            &super::ranges::TopKQuery { lo, hi, k: top_k },
+            &mut self.scratch.heap,
+            &mut self.scratch.top,
+        );
+        for &id in &self.scratch.top.clone() {
+            self.candidate(&CandidateQuery {
+                model,
+                ctx: &ctx,
+                id,
+                c2: None,
+                pw: None,
+            });
         }
-        self.scratch.top = top;
-        let mut sum_c1 = model.count_sum(lo, hi);
+        let mut sum_c1 = model.counts.ranges.count_sum(lo, hi);
         for &id in model.vocab.overflow_range(key) {
-            sum_c1 += f64::from(
-                usize::try_from(id)
-                    .ok()
-                    .and_then(|at| model.count.get(at))
-                    .copied()
-                    .unwrap_or(0.0),
-            );
-            let _ = self.scratch.candidate(model, plain_request(&ctx, id));
+            sum_c1 += f64::from(model.counts.count.get(id as usize).copied().unwrap_or(0.0));
+            self.candidate(&CandidateQuery {
+                model,
+                ctx: &ctx,
+                id,
+                c2: None,
+                pw: None,
+            });
         }
         // Prompt-local cache and session cache.
         let cache_mass = if p.cache_weight > 0.0 {
-            self.scan_cache(model, &ctx, key)
+            super::cache_scan::scan_cache(
+                self,
+                &super::cache_scan::ScanWork {
+                    model,
+                    ctx: &ctx,
+                    key,
+                },
+            )
         } else {
             0.0
         };
@@ -495,41 +553,30 @@ impl QueryState {
         };
         let session_mass = self.scan_session(
             model,
-            SessionScan {
+            &SessionQuery {
                 ctx: &ctx,
                 key,
                 exact_id,
                 language: active_language,
             },
         );
-        let mut sums = MassSums {
+        let mut work = super::query_helpers::MassWork {
+            language: active_language,
+            exact_id,
             sum_c1,
             disc2,
             disc3,
             sum_pw,
         };
-        subtract_blocked_mass(
-            model,
-            BlockedMass {
-                cands: &self.scratch.cands,
-                language: active_language,
-                exact_id,
-            },
-            &mut sums,
-        );
-        let MassSums {
-            sum_c1,
-            disc2,
-            disc3,
-            sum_pw,
-        } = sums;
+        subtract_blocked_mass(model, &self.scratch.cands, &mut work);
+        let (sum_c1, disc2, disc3, sum_pw) = (work.sum_c1, work.disc2, work.disc3, work.sum_pw);
         let hi_mass = model.web.p0_cum.get(whi).copied().unwrap_or(0.0);
         let lo_mass = model.web.p0_cum.get(wlo).copied().unwrap_or(0.0);
         let sum_p0 = (hi_mass - lo_mass - blocked_p0).max(0.0);
         let mass = interp(
             model,
             &ctx,
-            scoring::ChainCounts {
+            &ChainMass {
                 c1: sum_c1,
                 p0: sum_p0,
                 pw: sum_pw,
@@ -540,31 +587,42 @@ impl QueryState {
 
         let case_mass = self.score_candidates(
             model,
-            ScoreScan {
-                ctx: &ctx,
+            &ctx,
+            &ScoreQuery {
                 key,
                 typed,
                 mass,
-                language: active_language,
+                active_language,
                 exact_id,
             },
         );
         let norm = 1.0 + p.cache_weight * cache_mass + p.session_weight * session_mass;
-        self.finish_ranking(
+        self.ranked_list(
             model,
-            RankFinish {
+            &RankedList {
                 key,
-                norm,
-                case_mass,
-                language: active_language,
                 exact_id,
+                active_language,
+                case_mass,
+                norm,
             },
         )
     }
 
-    /// Picks with their confidence from the scored candidates, best first.
-    fn finish_ranking(&mut self, model: &Model, finish: RankFinish<'_>) -> Vec<(Pick, f64)> {
-        let (mut ranked, exact_value) = self.rank_candidates(model, &finish);
+    /// The ranked list of scored candidates, watching the exact word.
+    fn ranked_list(&mut self, model: &Model, list: &RankedList<'_>) -> Vec<(Pick, f64)> {
+        let mut ranked = Vec::new();
+        let mut exact_value = 0.0;
+        for cand in &self.scratch.cands {
+            if let Some((pick, value)) = self.candidate_value(model, cand, list) {
+                ranked.push((pick, value));
+            } else if list.exact_id == Some(cand.id)
+                && self.cand_word(model, cand).len() == list.key.len()
+                && !opposite_exclusive_word(model, cand.id, self.memo.language)
+            {
+                exact_value = self.candidate_score(model, cand, list);
+            }
+        }
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         self.memo.finished = exact_value > 0.0
             && ranked
@@ -577,39 +635,74 @@ impl QueryState {
         ranked
     }
 
-    fn rank_candidates(&self, model: &Model, finish: &RankFinish<'_>) -> (Vec<(Pick, f64)>, f64) {
-        let mut ranked = Vec::new();
-        let mut exact_value = 0.0;
-        for cand in &self.scratch.cands {
-            let value = candidate_value(model, cand, finish);
-            let word = candidate_word(&self.memo, model, cand);
-            let pick = accept_candidate(model, AcceptCheck { cand, word, finish });
-            if word.len() == finish.key.len() {
-                if finish.exact_id == Some(cand.id)
-                    && !opposite_exclusive_word(model, cand.id, self.memo.language)
-                {
-                    exact_value = value;
-                }
-                continue;
-            }
-            if let Some(pick) = pick {
-                ranked.push((pick, value));
-            }
+    /// The word of a candidate: its window span for a local-only word,
+    /// otherwise its vocabulary word.
+    fn cand_word<'a>(&'a self, model: &'a Model, cand: &Candidate) -> &'a str {
+        if cand.id == NONE {
+            self.memo
+                .window
+                .get(cand.span.0 as usize..cand.span.1 as usize)
+                .unwrap_or("")
+        } else {
+            model.vocab.word(cand.id)
         }
-        (ranked, exact_value)
+    }
+
+    /// Final value of one candidate before the finished-word adjustment.
+    fn candidate_score(&self, model: &Model, cand: &Candidate, list: &RankedList<'_>) -> f64 {
+        let post = (list.case_mass > 0.0)
+            .then_some(cand.score / list.case_mass)
+            .unwrap_or(0.0);
+        (post + model.params.cache_weight * cand.cache + model.params.session_weight * cand.session)
+            / list.norm
+    }
+
+    /// Hygiene: misspellings and one-off junk are never offered unless
+    /// they were typed earlier in this prompt.
+    fn offerable(&self, model: &Model, cand: &Candidate) -> bool {
+        cand.id == NONE || cand.cache != 0.0 || model.eligible(cand.id)
+    }
+
+    /// A candidate's pick and value, or `None` when it is not offerable.
+    fn candidate_value(
+        &self,
+        model: &Model,
+        cand: &Candidate,
+        list: &RankedList<'_>,
+    ) -> Option<(Pick, f64)> {
+        let value = self.candidate_score(model, cand, list);
+        let word = self.cand_word(model, cand);
+        if word.len() == list.key.len()
+            || blocked_by_language(
+                model,
+                &BlockedBy {
+                    cand,
+                    exact_id: list.exact_id,
+                    language: list.active_language,
+                },
+            )
+            || value <= 0.0
+            || model.forgotten.contains(word)
+            || !self.offerable(model, cand)
+        {
+            return None;
+        }
+        let pick = if cand.id == NONE {
+            Pick::Local(cand.span.0, cand.span.1)
+        } else {
+            Pick::Word(cand.id)
+        };
+        Some((pick, value))
     }
 
     /// Merge-join the history and web followers of `v` inside the prefix
     /// ranges of the vocabulary and the web prior.
-    fn merge_followers(&mut self, model: &Model, scan: MergeScan<'_>) -> FollowerMass {
-        let MergeScan {
-            ctx,
-            key,
-            lo,
-            hi,
-            wlo,
-            whi,
-        } = scan;
+    fn merge_followers(&mut self, model: &Model, query: &MergeQuery<'_>) -> FollowerMass {
+        let ctx = query.ctx;
+        let key = query.key;
+        let (lo, hi) = query.range;
+        let (wlo, whi) = query.web_range;
+        let p = &model.params;
         let (mut disc2, mut sum_pw, mut disc3) = (0.0f64, 0.0f64, 0.0f64);
         let (mut a, a_end) = ctx.followers.map_or((0, 0), |f| {
             (f.lower_bound(lo as u32), f.lower_bound(hi as u32))
@@ -623,23 +716,53 @@ impl QueryState {
             )
         };
         while a < a_end || b < b_end {
-            let step = self.scratch.merge_step(
+            let ida = if a < a_end {
+                ctx.followers
+                    .and_then(|f| f.ids.get(a).copied())
+                    .unwrap_or(u32::MAX)
+            } else {
+                u32::MAX
+            };
+            let idb = if b < b_end {
+                model
+                    .web
+                    .follower
+                    .get(b)
+                    .and_then(|&wid| model.counts.web_to_id.get(wid as usize).copied())
+                    .unwrap_or(u32::MAX)
+            } else {
+                u32::MAX
+            };
+            let id = ida.min(idb);
+            let c2 = if ida == id {
+                a += 1;
+                ctx.followers
+                    .and_then(|f| f.counts.get(a - 1).copied())
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let pw = if idb == id {
+                b += 1;
+                model.web.prob.get(b - 1).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let at = self.candidate(&CandidateQuery {
                 model,
-                MergeStep {
-                    ctx,
-                    a: &mut a,
-                    a_end,
-                    b: &mut b,
-                    b_end,
-                },
-            );
-            disc2 += step.disc2;
-            sum_pw += step.sum_pw;
-            disc3 += step.disc3;
+                ctx,
+                id,
+                c2: Some(c2),
+                pw: Some(pw),
+            });
+            let cand = self.scratch.cands.get(at).copied().unwrap_or_default();
+            disc2 += (f64::from(c2) - p.d2).max(0.0);
+            sum_pw += f64::from(pw);
+            disc3 += (f64::from(cand.c3) - p.d3).max(0.0);
         }
-        let overflow = self.merge_overflow(model, ctx, key);
-        disc2 += overflow.disc2;
-        disc3 += overflow.disc3;
+        let (od2, od3) = self.merge_overflow(model, ctx, key);
+        disc2 += od2;
+        disc3 += od3;
         FollowerMass {
             disc2,
             sum_pw,
@@ -647,75 +770,67 @@ impl QueryState {
         }
     }
 
-    /// Overflow followers (not in id order): filter by text.
-    fn merge_overflow(&mut self, model: &Model, ctx: &Ctx<'_>, key: &str) -> FollowerMass {
-        let mut mass = FollowerMass::default();
-        let Some(f) = ctx.followers else {
-            return mass;
-        };
-        let base = model.vocab.base_len() as u32;
-        for (at, &id) in f.ids.iter().enumerate().skip(f.lower_bound(base)) {
-            if !model.vocab.word(id).starts_with(key) {
-                continue;
-            }
-            let Some(&c2) = f.counts.get(at) else {
-                continue;
-            };
-            let Some(slot) = self.scratch.candidate(
-                model,
-                CandidateRequest {
+    /// Overflow followers are not in lexicographic id order: filter by text.
+    fn merge_overflow(&mut self, model: &Model, ctx: &Ctx<'_>, key: &str) -> (f64, f64) {
+        let p = &model.params;
+        let (mut disc2, mut disc3) = (0.0f64, 0.0f64);
+        if let Some(f) = ctx.followers {
+            let base = model.vocab.base_len() as u32;
+            for (&id, &c2) in f.ids.iter().zip(f.counts.iter()).skip(f.lower_bound(base)) {
+                if !model.vocab.word(id).starts_with(key) {
+                    continue;
+                }
+                let slot = self.candidate(&CandidateQuery {
+                    model,
                     ctx,
                     id,
                     c2: Some(c2),
                     pw: Some(0.0),
-                },
-            ) else {
-                continue;
-            };
-            let c3 = self
-                .scratch
-                .cands
-                .get(slot)
-                .map_or(0.0, |cand| f64::from(cand.c3));
-            mass.disc2 += (f64::from(c2) - model.params.d2).max(0.0);
-            mass.disc3 += (c3 - model.params.d3).max(0.0);
+                });
+                disc2 += (f64::from(c2) - p.d2).max(0.0);
+                let c3 = self
+                    .scratch
+                    .cands
+                    .get(slot)
+                    .map_or(0.0, |c| f64::from(c.c3));
+                disc3 += (c3 - p.d3).max(0.0);
+            }
         }
-        mass
+        (disc2, disc3)
     }
 
-    fn score_candidates(&mut self, model: &Model, scan: ScoreScan<'_>) -> f64 {
-        let ScoreScan {
-            ctx,
-            key,
-            typed,
-            mass,
-            language: active_language,
-            exact_id,
-        } = scan;
-        case_tail_into(typed, &mut self.scratch.tail);
-        let plain = self.scratch.tail == key;
+    fn score_candidates(&mut self, model: &Model, ctx: &Ctx<'_>, query: &ScoreQuery<'_>) -> f64 {
+        case_tail_into(query.typed, &mut self.scratch.tail);
+        let plain = self.scratch.tail == query.key;
         let prior = if plain {
             model.params.case_prior
         } else {
             1.0 - model.params.case_prior
         };
-        let mut case_mass = prior * mass;
+        let mut case_mass = prior * query.mass;
         let mut score_sum = 0.0f64;
         for cand in &mut self.scratch.cands {
             if cand.id == NONE
                 || blocked_by_language(
                     model,
-                    BlockedByLanguage {
+                    &BlockedBy {
                         cand,
-                        language: active_language,
-                        exact_id,
+                        exact_id: query.exact_id,
+                        language: query.active_language,
                     },
                 )
             {
                 continue;
             }
             let raw = chain_score(model, ctx, cand);
-            let case_p = model.case_prob(cand.id, &self.scratch.tail, plain, prior);
+            let case_p = model.case_prob(
+                cand.id,
+                &CaseInput {
+                    tail_prefix: &self.scratch.tail,
+                    plain,
+                    prior,
+                },
+            );
             case_mass += raw * (case_p - prior);
             cand.score = raw * case_p;
             score_sum += cand.score;
@@ -723,218 +838,55 @@ impl QueryState {
         case_mass.max(score_sum)
     }
 
-    fn scan_session(&mut self, model: &Model, scan: SessionScan<'_>) -> f64 {
-        let SessionScan {
-            ctx,
-            key,
-            exact_id,
-            language,
-        } = scan;
+    fn scan_session(&mut self, model: &Model, query: &SessionQuery<'_>) -> f64 {
+        if model.params.session_weight <= 0.0 {
+            return 0.0;
+        }
         let mut session_mass = 0.0f64;
-        if model.params.session_weight > 0.0 {
-            for &(id, count) in model.session.range(key, &model.vocab) {
-                let known = self.scratch.known_slot(id);
-                let cache = known
-                    .and_then(|at| self.scratch.cands.get(at))
-                    .map_or(0.0, |cand| cand.cache);
-                if blocked_word(
-                    model,
-                    BlockedWord {
-                        id,
-                        cache,
-                        exact_id,
-                        language,
-                    },
-                ) {
-                    continue;
-                }
-                session_mass += f64::from(count);
-                if known.is_some() || (model.eligible(id) && model.vocab.word(id) != key) {
-                    let at = self.scratch.candidate(model, plain_request(ctx, id));
-                    if let Some(cand) = at.and_then(|at| self.scratch.cands.get_mut(at)) {
-                        cand.session = f64::from(count);
-                    }
-                }
-            }
+        for &(id, count) in model.session.range(query.key, &model.vocab) {
+            session_mass += self.session_row(model, &SessionRow { query, id, count });
         }
         session_mass
     }
-}
 
-impl Scratch {
-    /// Slot of `id` in this epoch's candidates, when it has one.
-    fn known_slot(&self, id: u32) -> Option<usize> {
-        let at = usize::try_from(id).ok()?;
-        (self.stamp.get(at).copied() == Some(self.epoch))
-            .then(|| usize::try_from(self.slot.get(at).copied()?).ok())
-            .flatten()
-    }
-    /// Push (or find) the candidate described by `request`.
-    pub(super) fn candidate(
-        &mut self,
-        model: &Model,
-        request: CandidateRequest<'_>,
-    ) -> Option<usize> {
-        let CandidateRequest { ctx, id, c2, pw } = request;
-        if let Some(at) = self.known_slot(id) {
-            return Some(at);
-        }
-        // An id outside the stamp/slot tables can never be remembered, so
-        // pushing it would duplicate it on every lookup: skip it instead.
-        if !self.has_tables(id) {
-            return None;
-        }
-        let c2 = c2.unwrap_or_else(|| ctx.followers.map_or(0.0, |f| f.count(id)));
-        let pw = pw.unwrap_or_else(|| {
-            if ctx.web_slot == NO_SLOT {
-                0.0
-            } else {
-                web_prob(model, ctx.web_slot, id)
-            }
-        });
-        let c3 = if ctx.pair != NONE && c2 > 0.0 {
-            model
-                .tri
-                .get(u64::from(ctx.pair) << 32 | u64::from(id))
-                .unwrap_or(0.0)
+    /// One session row: its mass unless language-blocked, recording it.
+    fn session_row(&mut self, model: &Model, row: &SessionRow<'_>) -> f64 {
+        let query = row.query;
+        let id = row.id;
+        let count = row.count;
+        let known = self.scratch.stamp.get(id as usize).copied() == Some(self.scratch.epoch);
+        let cache = if known {
+            self.scratch
+                .slot
+                .get(id as usize)
+                .and_then(|&slot| self.scratch.cands.get(slot as usize))
+                .map_or(0.0, |c| c.cache)
         } else {
             0.0
         };
-        self.remember(id);
-        self.cands.push(Candidate {
-            id,
-            c2,
-            pw,
-            c3,
-            ..Candidate::default()
-        });
-        Some(self.cands.len() - 1)
-    }
-    /// Whether `id` has stamp and slot cells to be remembered in.
-    fn has_tables(&self, id: u32) -> bool {
-        let Some(at) = usize::try_from(id).ok() else {
-            return false;
-        };
-        self.stamp.get(at).is_some() && self.slot.get(at).is_some()
-    }
-    /// Remember `id`'s candidate slot for this epoch.
-    fn remember(&mut self, id: u32) {
-        let Some(at) = usize::try_from(id).ok() else {
-            return;
-        };
-        if let Some(stamp) = self.stamp.get_mut(at) {
-            *stamp = self.epoch;
+        if blocked_word(
+            model,
+            &super::query_helpers::BlockedQuery {
+                id,
+                cache,
+                exact_id: query.exact_id,
+                language: query.language,
+            },
+        ) {
+            return 0.0;
         }
-        if let Some(slot) = self.slot.get_mut(at) {
-            *slot = self.cands.len() as u32;
+        if known || (model.eligible(id) && model.vocab.word(id) != query.key) {
+            let at = self.candidate(&CandidateQuery {
+                model,
+                ctx: query.ctx,
+                id,
+                c2: None,
+                pw: None,
+            });
+            if let Some(cand) = self.scratch.cands.get_mut(at) {
+                cand.session = f64::from(count);
+            }
         }
+        f64::from(count)
     }
-    fn next_epoch(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.stamp.fill(0);
-            self.epoch = 1;
-        }
-        self.cands.clear();
-    }
-}
-
-impl Scratch {
-    fn suffix(&mut self, model: &Model, request: SuffixRequest<'_>) -> String {
-        case_tail_into(request.typed, &mut self.tail);
-        match request.pick {
-            Pick::Word(id) => model.suffix(id, request.typed, &self.tail),
-            Pick::Local(start, end) => self.local_suffix(LocalSuffix {
-                memo: request.memo,
-                span: (start, end),
-                typed: request.typed,
-                key: request.key,
-            }),
-        }
-    }
-
-    /// Suffix of a cache-only word: prefer the casing where it was typed.
-    fn local_suffix(&self, local: LocalSuffix<'_>) -> String {
-        let memo = local.memo;
-        let (raw_start, raw_end) = local.span;
-        let typed = local.typed;
-        let key = local.key;
-        let k = typed.chars().count();
-        let (Some(start), Some(end)) = (
-            usize::try_from(raw_start)
-                .ok()
-                .and_then(|s| s.checked_add(memo.window_at)),
-            usize::try_from(raw_end)
-                .ok()
-                .and_then(|e| e.checked_add(memo.window_at)),
-        ) else {
-            return String::new();
-        };
-        let Some(surface) = memo.before.get(start..end) else {
-            return String::new();
-        };
-        let mut form = String::new();
-        case_tail_into(surface, &mut form);
-        if form.starts_with(self.tail.as_str()) {
-            return form.chars().skip(k).collect();
-        }
-        let (Some(rel_start), Some(rel_end)) = (
-            start.checked_sub(memo.window_at),
-            end.checked_sub(memo.window_at),
-        ) else {
-            return String::new();
-        };
-        let Some(word) = memo.window.get(rel_start..rel_end) else {
-            return String::new();
-        };
-        let cut = key.len().min(word.len());
-        plain_suffix(word.get(cut..).unwrap_or(""), typed, k)
-    }
-}
-
-/// Text of one candidate (its cache-window span for local words).
-fn candidate_word<'a>(memo: &'a Memo, model: &'a Model, cand: &Candidate) -> &'a str {
-    match cand.id {
-        NONE => memo
-            .window
-            .get(
-                usize::try_from(cand.span.0).unwrap_or(usize::MAX)
-                    ..usize::try_from(cand.span.1).unwrap_or(usize::MAX),
-            )
-            .unwrap_or(""),
-        id => model.vocab.word(id),
-    }
-}
-
-fn context_stats<'m>(memo: &Memo, model: &'m Model) -> Ctx<'m> {
-    let vid = model.resolve(memo.context.v, &memo.v);
-    let followers = vid.and_then(|v| model.followers_of(v));
-    let pair = match (vid, model.resolve(memo.context.u, &memo.u)) {
-        (Some(v), Some(u)) => model
-            .pairs
-            .get(u64::from(u) << 32 | u64::from(v))
-            .unwrap_or(NONE),
-        _ => NONE,
-    };
-    let web_slot = match vid {
-        Some(v) if model.params.web_bigram > 0.0 => model.web_slot_of(v),
-        _ => NO_SLOT,
-    };
-    Ctx {
-        followers,
-        cv: followers.map_or(0.0, |f| f.total),
-        tv: followers.map_or(0.0, |f| f.types() as f64),
-        pair,
-        cuv: pair_value(&model.pair_total, pair),
-        tuv: pair_value_i64(&model.pair_types, pair),
-        web_slot,
-        web_s: covered_share(model, web_slot),
-    }
-}
-
-pub(super) struct BlockedWord {
-    pub(super) id: u32,
-    pub(super) cache: f64,
-    pub(super) exact_id: Option<u32>,
-    pub(super) language: Option<LineLanguage>,
 }

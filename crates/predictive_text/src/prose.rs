@@ -81,8 +81,9 @@ fn fence_open(line: &[u8]) -> Option<(usize, usize)> {
     if indent > 3 {
         return None;
     }
-    let marker = line[indent..]
+    let marker = line
         .iter()
+        .skip(indent)
         .take_while(|&&b| b == b'`' || b == b'~')
         .count();
     (marker >= 3).then_some((indent, marker))
@@ -112,12 +113,14 @@ fn backtick_run_end(text: &[u8], mut i: usize) -> usize {
 
 /// End of the closing backtick run of exactly `run` backticks, skipping masked
 /// bytes.
-fn find_backtick_close(text: &[u8], from: usize, run: usize, masked: &[bool]) -> Option<usize> {
+fn find_backtick_close(masked: MaskedBytes<'_>, from: usize, run: usize) -> Option<usize> {
+    let text = masked.bytes;
+    let masked = masked.masked;
     let mut k = from;
     while k < text.len() {
-        if masked[k] {
+        if masked.get(k).copied().unwrap_or(false) {
             k += 1;
-        } else if text[k] == b'`' {
+        } else if text.get(k) == Some(&b'`') {
             let end = backtick_run_end(text, k);
             if end - k == run {
                 return Some(end);
@@ -151,37 +154,54 @@ fn find_tag_end(text: &[u8], from: usize) -> Option<usize> {
     None
 }
 
+fn update_depth(depth: usize, closing: bool, opens: bool) -> (usize, bool) {
+    if closing {
+        let d = depth.saturating_sub(1);
+        (d, d == 0)
+    } else if opens {
+        (depth + 1, false)
+    } else {
+        (depth, false)
+    }
+}
+
+/// Tag starting at `k`: byte after `<`, whether it is closing, name end, `>`.
+fn tag_at(text: &[u8], k: usize) -> Option<(usize, usize, usize, bool)> {
+    let mut m = k + 1;
+    let closing = text.get(m) == Some(&b'/');
+    if closing {
+        m += 1;
+    }
+    let name_end = tag_name_end(text, m)?;
+    let gt = find_tag_end(text, name_end)?;
+    Some((m, name_end, gt, closing))
+}
+
 /// End (past `>`) of the `</name>` balancing an opening `<name>`, counting
 /// nesting.
-fn find_matching_close(text: &[u8], start: usize, name: &[u8], masked: &[bool]) -> Option<usize> {
+fn find_matching_close(masked: MaskedBytes<'_>, start: usize, name: &[u8]) -> Option<usize> {
+    let text = masked.bytes;
+    let masked = masked.masked;
     let mut depth = 1usize;
     let mut k = start;
     while k < text.len() {
-        if masked[k] || text[k] != b'<' {
+        if masked.get(k).copied().unwrap_or(false) || text.get(k) != Some(&b'<') {
             k += 1;
             continue;
         }
-        let mut m = k + 1;
-        let closing = text.get(m) == Some(&b'/');
-        if closing {
-            m += 1;
-        }
-        let Some(name_end) = tag_name_end(text, m) else {
+        let Some((m, name_end, gt, closing)) = tag_at(text, k) else {
             k += 1;
             continue;
         };
-        let Some(gt) = find_tag_end(text, name_end) else {
-            k += 1;
-            continue;
-        };
-        if text[m..name_end].eq_ignore_ascii_case(name) {
-            if closing {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(gt + 1);
-                }
-            } else if text[gt - 1] != b'/' {
-                depth += 1;
+        if text
+            .get(m..name_end)
+            .is_some_and(|slice| slice.eq_ignore_ascii_case(name))
+        {
+            let opens = gt == 0 || text.get(gt - 1) != Some(&b'/');
+            let (new_depth, finished) = update_depth(depth, closing, opens);
+            depth = new_depth;
+            if finished {
+                return Some(gt + 1);
             }
         }
         k = gt + 1;
@@ -191,37 +211,260 @@ fn find_matching_close(text: &[u8], start: usize, name: &[u8], masked: &[bool]) 
 
 /// Mask the HTML/XML construct at `<` (index `i`); returns the end of the
 /// masked region, or `i` when the `<` starts no tag.
-fn mask_tag_at(text: &[u8], i: usize, masked: &mut [bool]) -> usize {
-    let n = text.len();
-    if text[i..].starts_with(b"<!--") {
-        let stop = text[i + 4..]
-            .array_windows()
-            .position(|w| w == b"-->")
-            .map_or(n, |at| i + 4 + at + 3);
-        masked[i..stop].fill(true);
-        return stop;
+fn mask_html_comment(text: &[u8], i: usize, masked: &mut [bool]) -> Option<usize> {
+    if !text.get(i..).is_some_and(|s| s.starts_with(b"<!--")) {
+        return None;
     }
+    let n = text.len();
+    let stop = text
+        .get(i + 4..)
+        .and_then(|s| s.array_windows().position(|w| w == b"-->"))
+        .map_or(n, |at| i + 4 + at + 3);
+    if let Some(region) = masked.get_mut(i..stop) {
+        region.fill(true);
+    }
+    Some(stop)
+}
+
+fn mask_tag_body(
+    masked: MaskedBytesMut<'_>,
+    tag_end: usize,
+    name_range: std::ops::Range<usize>,
+) -> usize {
+    let text = masked.bytes;
+    let masked = masked.masked;
+    let j = name_range.start;
+    let name_end = name_range.end;
+    let Some(name) = text.get(j..name_end) else {
+        return tag_end;
+    };
+    let Some(close) = find_matching_close(
+        MaskedBytes {
+            bytes: text,
+            masked,
+        },
+        tag_end,
+        name,
+    ) else {
+        return tag_end;
+    };
+    if let Some(region) = masked.get_mut(tag_end..close) {
+        region.fill(true);
+    }
+    close
+}
+
+fn parse_tag(text: &[u8], i: usize) -> Option<(usize, usize, usize, bool)> {
     let mut j = i + 1;
     let closing = text.get(j) == Some(&b'/');
     if closing {
         j += 1;
     }
-    let Some(name_end) = tag_name_end(text, j) else {
-        return i;
-    };
-    let Some(gt) = find_tag_end(text, name_end) else {
+    let name_end = tag_name_end(text, j)?;
+    let gt = find_tag_end(text, name_end)?;
+    Some((j, name_end, gt, closing))
+}
+
+fn mask_tag_at(text: &[u8], i: usize, masked: &mut [bool]) -> usize {
+    if let Some(stop) = mask_html_comment(text, i, masked) {
+        return stop;
+    }
+    let Some((j, name_end, gt, closing)) = parse_tag(text, i) else {
         return i;
     };
     let tag_end = gt + 1;
-    masked[i..tag_end].fill(true);
-    if closing || text[gt - 1] == b'/' {
+    if let Some(region) = masked.get_mut(i..tag_end) {
+        region.fill(true);
+    }
+    if closing || (gt > 0 && text.get(gt - 1) == Some(&b'/')) {
         return tag_end;
     }
-    let Some(close) = find_matching_close(text, tag_end, &text[j..name_end], masked) else {
-        return tag_end;
+    mask_tag_body(
+        MaskedBytesMut {
+            bytes: text,
+            masked,
+        },
+        tag_end,
+        j..name_end,
+    )
+}
+
+struct MaskedBytes<'a> {
+    bytes: &'a [u8],
+    masked: &'a [bool],
+}
+
+struct MaskedBytesMut<'a> {
+    bytes: &'a [u8],
+    masked: &'a mut [bool],
+}
+
+struct FenceLine<'a> {
+    text: &'a str,
+    line: &'a [u8],
+}
+
+struct ActiveFence<'a> {
+    text: &'a str,
+    line: &'a [u8],
+    masked: &'a mut [bool],
+    info: FenceInfo,
+    open: Option<(usize, usize)>,
+}
+
+struct InactiveFence<'a> {
+    line: &'a [u8],
+    masked: &'a mut [bool],
+    open: Option<(usize, usize)>,
+    range: (usize, usize),
+}
+
+#[derive(Clone, Copy)]
+struct FenceInfo {
+    fence_char: u8,
+    fence_len: usize,
+    line_start: usize,
+    nl: usize,
+}
+
+fn is_closing_fence(line: FenceLine<'_>, info: FenceInfo, open: Option<(usize, usize)>) -> bool {
+    let text = line.text;
+    let line = line.line;
+    let Some((indent, marker)) = open else {
+        return false;
     };
-    masked[tag_end..close].fill(true);
-    close
+    if line.get(indent) != Some(&info.fence_char) {
+        return false;
+    }
+    if marker < info.fence_len {
+        return false;
+    }
+    text.get(info.line_start + indent + marker..info.nl)
+        .map_or(true, is_blank)
+}
+
+fn open_fence_char(line: &[u8], indent: usize, marker: usize) -> Option<u8> {
+    let ch = line.get(indent).copied()?;
+    if ch == b'`'
+        && line
+            .get(indent + marker..)
+            .is_some_and(|s| s.contains(&b'`'))
+    {
+        return None;
+    }
+    Some(ch)
+}
+
+fn handle_active_fence(state: ActiveFence<'_>) -> (u8, usize) {
+    let ActiveFence {
+        text,
+        line,
+        masked,
+        info,
+        open,
+    } = state;
+    if let Some(region) = masked.get_mut(info.line_start..info.nl) {
+        region.fill(true);
+    }
+    if is_closing_fence(FenceLine { text, line }, info, open) {
+        (0, 0)
+    } else {
+        (info.fence_char, info.fence_len)
+    }
+}
+
+fn handle_inactive_fence(state: InactiveFence<'_>) -> (u8, usize) {
+    let InactiveFence {
+        line,
+        masked,
+        open,
+        range,
+    } = state;
+    let (line_start, nl) = range;
+    if let Some((indent, marker)) = open {
+        if let Some(ch) = open_fence_char(line, indent, marker) {
+            if let Some(region) = masked.get_mut(line_start..nl) {
+                region.fill(true);
+            }
+            return (ch, marker);
+        }
+    }
+    (0, 0)
+}
+
+/// Phase 1: blank fenced code blocks.
+fn mask_fenced_code(bytes: &[u8], text: &str, masked: &mut [bool]) {
+    let n = bytes.len();
+    let mut fence_char = 0u8;
+    let mut fence_len = 0usize;
+    let mut line_start = 0usize;
+    loop {
+        let nl = bytes
+            .get(line_start..)
+            .and_then(|s| s.iter().position(|&b| b == b'\n').map(|at| line_start + at))
+            .unwrap_or(n);
+        let line = bytes.get(line_start..nl).unwrap_or(&[]);
+        let open = fence_open(line);
+        let (new_char, new_len) = if fence_char != 0 {
+            handle_active_fence(ActiveFence {
+                text,
+                line,
+                masked,
+                info: FenceInfo {
+                    fence_char,
+                    fence_len,
+                    line_start,
+                    nl,
+                },
+                open,
+            })
+        } else {
+            handle_inactive_fence(InactiveFence {
+                line,
+                masked,
+                open,
+                range: (line_start, nl),
+            })
+        };
+        fence_char = new_char;
+        fence_len = new_len;
+        if nl == n {
+            break;
+        }
+        line_start = nl + 1;
+    }
+}
+
+/// Phase 2: blank inline code spans and HTML/XML.
+fn mask_inline(bytes: &[u8], masked: &mut [bool]) {
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        if masked.get(i).copied().unwrap_or(false) {
+            i += 1;
+            continue;
+        }
+        match bytes.get(i).copied() {
+            Some(b'`') => {
+                let run_end = backtick_run_end(bytes, i);
+                if let Some(close) =
+                    find_backtick_close(MaskedBytes { bytes, masked }, run_end, run_end - i)
+                {
+                    if let Some(region) = masked.get_mut(i..close) {
+                        region.fill(true);
+                    }
+                    i = close;
+                } else {
+                    i = run_end;
+                }
+            }
+            Some(b'<') => {
+                let end = mask_tag_at(bytes, i, masked);
+                i = if end > i { end } else { i + 1 };
+            }
+            Some(_) | None => i += 1,
+        }
+    }
 }
 
 /// Copy of `text` with fenced code, inline code, and HTML/XML blanked out.
@@ -238,65 +481,10 @@ pub fn mask_non_prose(text: &str) -> Cow<'_, str> {
     let mut masked = vec![false; n];
 
     // Phase 1: fenced code blocks, line by line.
-    let mut fence_char = 0u8;
-    let mut fence_len = 0usize;
-    let mut line_start = 0usize;
-    loop {
-        let nl = bytes[line_start..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(n, |at| line_start + at);
-        let line = &bytes[line_start..nl];
-        let open = fence_open(line);
-        if fence_char != 0 {
-            masked[line_start..nl].fill(true);
-            if let Some((indent, marker)) = open
-                && line[indent] == fence_char
-                && marker >= fence_len
-                && is_blank(&text[line_start + indent + marker..nl])
-            {
-                fence_char = 0;
-                fence_len = 0;
-            }
-        } else if let Some((indent, marker)) = open {
-            let ch = line[indent];
-            // A backtick fence's info string may not contain a backtick.
-            if !(ch == b'`' && line[indent + marker..].contains(&b'`')) {
-                fence_char = ch;
-                fence_len = marker;
-                masked[line_start..nl].fill(true);
-            }
-        }
-        if nl == n {
-            break;
-        }
-        line_start = nl + 1;
-    }
+    mask_fenced_code(bytes, text, &mut masked);
 
     // Phase 2: inline code spans and HTML/XML over the rest.
-    let mut i = 0usize;
-    while i < n {
-        if masked[i] {
-            i += 1;
-            continue;
-        }
-        match bytes[i] {
-            b'`' => {
-                let run_end = backtick_run_end(bytes, i);
-                if let Some(close) = find_backtick_close(bytes, run_end, run_end - i, &masked) {
-                    masked[i..close].fill(true);
-                    i = close;
-                } else {
-                    i = run_end;
-                }
-            }
-            b'<' => {
-                let end = mask_tag_at(bytes, i, &mut masked);
-                i = if end > i { end } else { i + 1 };
-            }
-            _ => i += 1,
-        }
-    }
+    mask_inline(bytes, &mut masked);
 
     let mut out = bytes.to_vec();
     for (byte, &hidden) in out.iter_mut().zip(&masked) {
@@ -326,9 +514,9 @@ pub fn prose_fraction(text: &str) -> f64 {
         }
         let units = c.len_utf16();
         total += units;
-        let hidden = masked_bytes[offset..offset + c.len_utf8()]
-            .iter()
-            .all(|&byte| byte == b' ');
+        let hidden = masked_bytes
+            .get(offset..offset + c.len_utf8())
+            .map_or(true, |slice| slice.iter().all(|&byte| byte == b' '));
         if !hidden {
             prose += units;
         }
@@ -422,9 +610,11 @@ pub const fn is_soft_wrap(c: char) -> bool {
 /// Whether a word may start at byte `start` of `line`: anything else right
 /// before it glues it into a path, a name or code.
 pub fn may_precede_word(line: &str, start: usize) -> bool {
-    line[..start].chars().next_back().is_none_or(|c| {
-        is_js_space(c) || is_soft_wrap(c) || matches!(c, '-' | '\u{2013}' | '\u{2014}')
-    })
+    line.get(..start)
+        .and_then(|s| s.chars().next_back())
+        .is_none_or(|c| {
+            is_js_space(c) || is_soft_wrap(c) || matches!(c, '-' | '\u{2013}' | '\u{2014}')
+        })
 }
 
 /// Whether a whitespace-delimited token is prose: no code characters, digits,
@@ -452,15 +642,20 @@ pub fn is_prose_token(token: &str) -> bool {
 
 /// The whitespace-delimited token around the byte range `start..end` of `line`.
 pub fn token_around(line: &str, start: usize, end: usize) -> &str {
-    let token_start = line[..start]
-        .char_indices()
-        .rev()
-        .find(|&(_, c)| is_js_space(c))
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    let token_end = line[end..]
-        .find(is_js_space)
-        .map_or(line.len(), |at| end + at);
-    &line[token_start..token_end]
+    let token_start = line
+        .get(..start)
+        .and_then(|s| {
+            s.char_indices()
+                .rev()
+                .find(|&(_, c)| is_js_space(c))
+                .map(|(at, c)| at + c.len_utf8())
+        })
+        .unwrap_or(0);
+    let token_end = line
+        .get(end..)
+        .and_then(|s| s.find(is_js_space).map(|at| end + at))
+        .unwrap_or(line.len());
+    line.get(token_start..token_end).unwrap_or("")
 }
 
 /// Slash commands and arrows are not prose.
@@ -470,8 +665,21 @@ pub fn is_command_line(line: &str) -> bool {
 }
 
 /// The word survives the mask, stands in a prose token, and its line is prose.
-fn is_prose_word(line: &str, masked_line: &str, start: usize, end: usize) -> bool {
-    !is_blank(&masked_line[start..end])
+struct ProseWordInput<'a> {
+    line: &'a str,
+    masked_line: &'a str,
+    start: usize,
+    end: usize,
+}
+
+fn is_prose_word(input: ProseWordInput<'_>) -> bool {
+    let ProseWordInput {
+        line,
+        masked_line,
+        start,
+        end,
+    } = input;
+    !masked_line.get(start..end).map_or(true, is_blank)
         && may_precede_word(line, start)
         && is_prose_token(token_around(line, start, end))
         && !is_command_line(line)
@@ -490,10 +698,18 @@ pub fn prose_words(prompt: &str) -> Vec<ProseWord> {
         if utf16_len(line) <= MAX_LINE {
             let masked_line = mask_non_prose(line);
             for (start, end) in word_spans(line) {
-                if !is_prose_word(line, &masked_line, start, end) {
+                if !is_prose_word(ProseWordInput {
+                    line,
+                    masked_line: &masked_line,
+                    start,
+                    end,
+                }) {
                     continue;
                 }
-                if is_blank(&full_mask[line_start + start..line_start + end]) {
+                if full_mask
+                    .get(line_start + start..line_start + end)
+                    .map_or(true, is_blank)
+                {
                     continue;
                 }
                 out.push(ProseWord {

@@ -71,7 +71,7 @@ async fn new_file_in_a_folder_and_new_nested_path_are_created(cx: &mut TestAppCo
     click_at(cx, "MENU_ITEM-New File…");
     draw(cx);
     assert_bounds(cx, "inspector-name-editor");
-    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_some()));
     cx.simulate_input("added.rs");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -101,7 +101,7 @@ async fn new_file_in_a_folder_and_new_nested_path_are_created(cx: &mut TestAppCo
             .is_some()
     );
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.name_edit().is_none());
+        assert!(inspector.file_actions.edit().is_none());
         let entries = listing(inspector, &path("src"));
         assert!(
             entries.iter().any(|entry| entry == "nested/"),
@@ -128,7 +128,7 @@ async fn empty_and_taken_names_show_why_and_take_nothing(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     draw(cx);
     assert_bounds(cx, "inspector-name-error");
-    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_some()));
     assert_eq!(
         fs.load(&path("src/main.rs"))
             .await
@@ -147,7 +147,7 @@ async fn empty_and_taken_names_show_why_and_take_nothing(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     draw(cx);
     assert_bounds(cx, "inspector-name-error");
-    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_some()));
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(!has_bounds(cx, "inspector-name-editor"));
@@ -173,7 +173,7 @@ async fn an_absolute_or_escaping_name_is_rejected_not_reinterpreted(cx: &mut Tes
         draw(cx);
         assert_bounds(cx, "inspector-name-error");
         assert!(
-            inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()),
+            inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_some()),
             "{typed:?} must stay in the editor"
         );
         assert!(
@@ -606,7 +606,9 @@ async fn unsaved_editor_changes_refuse_rename_and_trash(cx: &mut TestAppContext)
                 .cloned()
         })
         .expect("the review is open");
-    assert!(inspector.read_with(&window.cx, |inspector, _| inspector.name_edit().is_none()));
+    assert!(inspector.read_with(&window.cx, |inspector, _| {
+        inspector.file_actions.edit().is_none()
+    }));
 
     right_click_at(&mut window.cx, "inspector-tree-a.rs");
     click_at(&mut window.cx, "MENU_ITEM-Move to Trash");
@@ -1010,7 +1012,7 @@ async fn the_arrow_keys_work_after_rename_and_escape(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     draw(cx);
-    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_none()));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_none()));
     assert!(
         cx.update(|window, cx| { inspector.read(cx).file_tree.focus_handle.is_focused(window) })
     );
@@ -1197,5 +1199,38 @@ async fn a_failed_folder_duplicate_removes_what_it_copied(cx: &mut TestAppContex
         !fs.path_exists(&path("Docs copy")),
         "the partial copy is removed"
     );
-    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_none()));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_none()));
+}
+
+#[gpui::test]
+async fn file_actions_run_the_tree_menus_and_the_name_field(cx: &mut TestAppContext) {
+    init_with_keys(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    cx.run_until_parked();
+
+    right_click_at(cx, "inspector-tree-src");
+    click_at(cx, "MENU_ITEM-New File…");
+    draw(cx);
+    assert_bounds(cx, "inspector-name-editor");
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_some()));
+
+    cx.simulate_input("via_actions.rs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        fs.metadata(&path("src/via_actions.rs"))
+            .await
+            .expect("the disk is readable")
+            .is_some()
+    );
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .active_file()
+            .map(Path::to_path_buf)),
+        Some(path("src/via_actions.rs"))
+    );
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_none()));
 }

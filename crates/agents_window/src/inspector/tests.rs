@@ -494,7 +494,7 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
     inspector.update(cx, |inspector, _| {
         let rows = inspector.file_tree.tree_rows(
             &inspector.changes.clone(),
-            inspector.name_edit().cloned().as_ref(),
+            inspector.file_actions.edit().cloned().as_ref(),
         );
         inspector.changes = vec![
             changed_file("src/main.rs", Some("fn main() {}\n"), main_text),
@@ -521,7 +521,7 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
         );
         inspector.file_tree.tree_rows(
             &inspector.changes.clone(),
-            inspector.name_edit().cloned().as_ref(),
+            inspector.file_actions.edit().cloned().as_ref(),
         );
         inspector.changes = vec![
             changed_file("src/main.rs", None, "x\n"),

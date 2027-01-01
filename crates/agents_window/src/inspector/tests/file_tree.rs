@@ -356,14 +356,14 @@ async fn f2_renames_the_selected_tree_row_with_the_tree_key_context(cx: &mut Tes
         let context = inspector.read(cx).file_tree.key_context(
             window,
             cx,
-            inspector.read(cx).name_edit().is_some(),
+            inspector.read(cx).file_actions.edit().is_some(),
         );
         assert!(context.contains("InspectorTree"));
     });
     cx.simulate_keystrokes("f2");
     cx.run_until_parked();
     draw(cx);
-    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_actions.edit().is_some()));
 }
 
 #[gpui::test]
@@ -460,7 +460,9 @@ async fn a_deleted_file_in_a_folder_with_one_subfolder_keeps_its_row(cx: &mut Te
         .await
         .expect("the file is there");
     inspector.update(cx, |inspector, cx| {
-        super::super::file_tree::reload_directory(inspector, &path("src"), cx);
+        inspector
+            .file_tree
+            .reload_directory(inspector.fs.clone(), path("."), &path("src"), cx);
     });
     cx.run_until_parked();
     set_inspector_changes(
