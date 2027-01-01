@@ -74,7 +74,7 @@ To debug a test by hand:
 | The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
 | The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
-`bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
+`bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. The crate-size check is not part of it: it archives the whole base tree and counts it and this tree with tokei, which is too much for every commit; it runs in the job "Format and dependencies" and by hand (see "Limits for code" below), and needs `tokei` 13.0.0 and git history for `origin/main` (without `--base` it compares with the merge base of `origin/main` and `HEAD` and stops when it cannot find it). To run `check-static` before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 
 ```sh
 #!/bin/sh
@@ -86,6 +86,7 @@ exec bash script/check-static
 | Rule                                                        | Limit                            | Checked by                              |
 | ----------------------------------------------------------- | -------------------------------- | --------------------------------------- |
 | Lines of a file                                             | 1000, or 1500 for a file of tests | [loq](https://github.com/jakekaplan/loq), [`loq.toml`](../loq.toml) |
+| Lines of Rust in a crate                                    | 10,000 for a new crate; a crate above it may not grow | [tokei](https://github.com/XAMPPRocky/tokei) 13.0.0, [`script/check-crate-sizes`](../script/check-crate-sizes), job "Format and dependencies" |
 | Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
 | Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
 | Cyclomatic complexity of a function                         | 8                                | [lizard](https://github.com/terryyin/lizard) 1.26.2, the hook |
@@ -94,6 +95,8 @@ exec bash script/check-static
 | Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
 
 Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it.
+
+A crate may have at most 10,000 lines of Rust without tests, benches and examples, counted by [tokei](https://github.com/XAMPPRocky/tokei) 13.0.0 (`code` + `comments` + `blanks`, one run over the whole tree, the crates from `cargo metadata`). Files that are only declared as a test module (`#[cfg(test)]`) are left out with the same function `script/ci-plan` uses (`test_only_files`), because tokei doesn't know test modules. A crate that already has more may not grow compared with `main`; a crate below the limit may not go over it. So moving code stays possible only into a crate that still has room, and a new crate above the limit is rejected. The check is [`script/check-crate-sizes`](../script/check-crate-sizes) in the job "Format and dependencies"; it refuses any tokei other than 13.0.0. To run it by hand, install tokei (`cargo install --locked tokei --version 13.0.0`) and run `script/check-crate-sizes --base origin/main` (without `--base` it compares with the merge base of `origin/main` and `HEAD` and fails when that cannot be found, instead of comparing the tree with itself). Crates are matched between the base and this tree by their manifest directory, falling back to the name, so renaming or moving a crate compares it with itself. The error names the crate, its lines, how many more than on `main` and the limit, for example: `crate git_ui has 90,112 lines, 212 more than on main. Limit for new crates 10,000: put the new code into a crate for its topic`.
 
 A file that was longer before the limit has a rule of its own in [`loq.toml`](../loq.toml) with the most lines it may have. Never add such a rule or raise a number; a reviewer looks for that. After a file got shorter, `pipx run loq==0.2.0 tighten` lowers the number. `pipx run loq==0.2.0 check` checks every Rust file without compiling anything, also the code for macOS. Remove an `expect(file_too_long)` that you come across: nothing reads it, and Dylint warns that it is unfulfilled.
 
