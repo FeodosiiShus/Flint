@@ -10,16 +10,16 @@ const IGNORED_PATHS: [&str; 4] = ["--others", "--ignored", "--exclude-standard",
 
 impl Inspector {
     pub(crate) fn is_ignored(&self, path: &Path) -> bool {
-        !self.file_tree.ignored.is_empty()
+        !self.files.tree.ignored.is_empty()
             && path
                 .ancestors()
-                .any(|part| self.file_tree.ignored.contains(part))
+                .any(|part| self.files.tree.ignored.contains(part))
     }
 
     pub(crate) fn refresh_ignored(&mut self, cx: &mut Context<Self>) {
-        let fs = self.fs.clone();
-        let root = self.directory.clone();
-        self.file_tree.ignored_task = Some(cx.spawn(async move |this, cx| {
+        let fs = self.session.fs.clone();
+        let root = self.session.directory.clone();
+        self.files.tree.ignored_task = Some(cx.spawn(async move |this, cx| {
             let Some(ignored) = cx
                 .background_spawn(async move { ignored_paths(&fs, &root).await })
                 .await
@@ -27,9 +27,9 @@ impl Inspector {
                 return;
             };
             this.update(cx, |this, cx| {
-                if this.file_tree.ignored != ignored {
-                    this.file_tree.ignored = ignored;
-                    this.file_tree.tree_rows = None;
+                if this.files.tree.ignored != ignored {
+                    this.files.tree.ignored = ignored;
+                    this.files.tree.tree_rows = None;
                     cx.notify();
                 }
             })

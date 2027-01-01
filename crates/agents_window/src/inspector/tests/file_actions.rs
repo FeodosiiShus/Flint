@@ -878,7 +878,8 @@ async fn new_and_renamed_items_are_revealed_and_selected(cx: &mut TestAppContext
     assert_bounds(cx, "inspector-tree-added.rs");
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -895,7 +896,8 @@ async fn new_and_renamed_items_are_revealed_and_selected(cx: &mut TestAppContext
     assert_bounds(cx, "inspector-tree-folder");
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -913,7 +915,8 @@ async fn new_and_renamed_items_are_revealed_and_selected(cx: &mut TestAppContext
     assert_bounds(cx, "inspector-tree-renamed.txt");
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -949,8 +952,8 @@ async fn renaming_an_open_folder_keeps_it_and_its_open_subfolders_open(cx: &mut 
     assert_bounds(cx, "inspector-tree-sub");
     assert_bounds(cx, "inspector-tree-deep.rs");
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.file_tree.expanded.contains(&path("Manual")));
-        assert!(inspector.file_tree.expanded.contains(&path("Manual/sub")));
+        assert!(inspector.files.tree.expanded.contains(&path("Manual")));
+        assert!(inspector.files.tree.expanded.contains(&path("Manual/sub")));
     });
 }
 
@@ -970,17 +973,23 @@ async fn the_arrow_keys_work_after_rename_and_escape(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     draw(cx);
-    assert!(
-        cx.update(|window, cx| { inspector.read(cx).file_tree.focus_handle.is_focused(window) })
-    );
+    assert!(cx.update(|window, cx| {
+        inspector
+            .read(cx)
+            .files
+            .tree
+            .focus_handle
+            .is_focused(window)
+    }));
     let focused = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.selection.focused.clone()
+        inspector.files.tree.selection.focused.clone()
     });
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     assert_ne!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -995,17 +1004,23 @@ async fn the_arrow_keys_work_after_rename_and_escape(cx: &mut TestAppContext) {
     cx.run_until_parked();
     draw(cx);
     assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_none()));
-    assert!(
-        cx.update(|window, cx| { inspector.read(cx).file_tree.focus_handle.is_focused(window) })
-    );
+    assert!(cx.update(|window, cx| {
+        inspector
+            .read(cx)
+            .files
+            .tree
+            .focus_handle
+            .is_focused(window)
+    }));
     let focused = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.selection.focused.clone()
+        inspector.files.tree.selection.focused.clone()
     });
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     assert_ne!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -1038,7 +1053,8 @@ async fn a_trashed_file_leaves_an_open_search(cx: &mut TestAppContext) {
     );
     assert!(!inspector.read_with(cx, |inspector, _| {
         inspector
-            .file_tree
+            .files
+            .tree
             .filter_results
             .iter()
             .any(|result| result.path == path("b.txt"))

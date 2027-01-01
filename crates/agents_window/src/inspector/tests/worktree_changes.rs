@@ -539,6 +539,7 @@ fn session_inspector(session: &WorktreeSession) -> Entity<Inspector> {
 fn change_entries(session: &WorktreeSession) -> Vec<(PathBuf, usize, usize)> {
     session_inspector(session).read_with(&session.cx, |inspector, _| {
         inspector
+            .folder
             .changes
             .iter()
             .map(|change| (change.diff.path.clone(), change.added, change.removed))
@@ -983,7 +984,7 @@ async fn draw_old_changes_then_status_error(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(
-        !inspector.read_with(cx, |inspector, _| inspector.changes.is_empty()),
+        !inspector.read_with(cx, |inspector, _| inspector.folder.changes.is_empty()),
         "the old changes stay listed"
     );
     draw(cx);

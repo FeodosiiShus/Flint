@@ -3,19 +3,19 @@ use super::*;
 
 impl Inspector {
     pub(super) fn sync_changes(&mut self) {
-        let change_stats = ChangeStats::build(&self.changes);
-        if self.file_tree.change_stats != change_stats {
-            self.file_tree.change_stats = change_stats;
-            self.file_tree.tree_rows = None;
+        let change_stats = ChangeStats::build(&self.folder.changes);
+        if self.files.tree.change_stats != change_stats {
+            self.files.tree.change_stats = change_stats;
+            self.files.tree.tree_rows = None;
         }
     }
 
     pub(super) fn read_changes(&mut self, cx: &App) -> Vec<ChangedFile> {
         #[cfg(test)]
         {
-            self.changes_reads += 1;
+            self.folder.reads += 1;
         }
-        let thread = self.thread.read(cx);
+        let thread = self.session.thread.read(cx);
         thread
             .changed_diffs()
             .iter()
@@ -32,22 +32,16 @@ impl Inspector {
             .collect()
     }
 
-    pub(super) fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let revision = self.thread.read(cx).changes_revision();
-        if revision == self.changes_revision {
-            return;
-        }
-        let changes = self.read_changes(cx);
-        self.changes_revision = revision;
+    fn changed_since(&self, changes: &[ChangedFile]) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut previous_by_path: HashMap<&Path, &ChangedFile> = HashMap::default();
-        for previous in &self.changes {
+        for previous in &self.folder.changes {
             previous_by_path
                 .entry(previous.diff.path.as_path())
                 .or_insert(previous);
         }
         let mut written_files = Vec::new();
         let mut edited_files = Vec::new();
-        for change in &changes {
+        for change in changes {
             let previous = previous_by_path.get(change.diff.path.as_path()).copied();
             match previous {
                 Some(previous) if previous.version == change.version => {
@@ -63,12 +57,24 @@ impl Inspector {
                 }
             }
         }
-        let has_other_files = !written_files.is_empty() || changes.len() < self.changes.len();
-        self.changes = changes;
+        (written_files, edited_files)
+    }
+
+    pub(super) fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revision = self.session.thread.read(cx).changes_revision();
+        if revision == self.folder.revision {
+            return;
+        }
+        let changes = self.read_changes(cx);
+        self.folder.revision = revision;
+        let (written_files, edited_files) = self.changed_since(&changes);
+        let has_other_files =
+            !written_files.is_empty() || changes.len() < self.folder.changes.len();
+        self.folder.changes = changes;
         self.sync_changes();
-        let changes = self.changes.clone();
-        let deleted_files = self.file_tree.deleted_files.clone();
-        let changes_view = self.changes_view.clone();
+        let changes = self.folder.changes.clone();
+        let deleted_files = self.files.tree.deleted_files.clone();
+        let changes_view = self.folder.view.clone();
         changes_view.update(cx, |view, cx| {
             view.set_changes(&changes, &deleted_files, window, cx);
         });
@@ -79,7 +85,7 @@ impl Inspector {
             .filter_map(|path| {
                 path.ancestors()
                     .skip(1)
-                    .find(|ancestor| self.file_tree.listings.contains_key(*ancestor))
+                    .find(|ancestor| self.files.tree.listings.contains_key(*ancestor))
             })
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();

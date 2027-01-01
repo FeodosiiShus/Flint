@@ -4,10 +4,13 @@ pub(super) fn configure_editor(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
+    targets: super::super::diff_comment::DiffMenuTargets,
 ) {
+    let super::super::diff_comment::DiffMenuTargets {
+        view,
+        inspector,
+        is_new_version,
+    } = targets;
     editor.set_read_only(true);
     editor.set_show_gutter(true, cx);
     editor.set_show_line_numbers(true, cx);
@@ -34,9 +37,11 @@ pub(super) fn configure_editor(
         custom_context_menu(
             editor,
             point,
-            menu_view.clone(),
-            menu_inspector.clone(),
-            is_new_version,
+            super::super::diff_comment::DiffMenuTargets {
+                view: menu_view.clone(),
+                inspector: menu_inspector.clone(),
+                is_new_version,
+            },
             window,
             cx,
         )
@@ -44,7 +49,6 @@ pub(super) fn configure_editor(
     {
         let button_view = view.clone();
         let button_inspector = inspector.clone();
-        let button_editor = cx.entity();
         editor::set_custom_gutter_hover_button(
             editor,
             editor::GutterHoverButtonStyle::new(
@@ -55,9 +59,10 @@ pub(super) fn configure_editor(
                 super::super::diff_note_origin::gutter_note_button(
                     editor,
                     row,
-                    button_view.clone(),
-                    button_inspector.clone(),
-                    button_editor.clone(),
+                    super::super::diff_note_origin::NoteTargets {
+                        view: button_view.clone(),
+                        inspector: button_inspector.clone(),
+                    },
                     window,
                     cx,
                 )
@@ -69,8 +74,10 @@ pub(super) fn configure_editor(
                 super::super::diff_note_origin::gutter_note_clicked(
                     editor_entity,
                     row,
-                    view.clone(),
-                    inspector.clone(),
+                    super::super::diff_note_origin::NoteTargets {
+                        view: view.clone(),
+                        inspector: inspector.clone(),
+                    },
                     window,
                     cx,
                 )
@@ -95,21 +102,11 @@ pub(super) fn configure_editor(
 pub(super) fn custom_context_menu(
     editor: &mut Editor,
     point: editor::DisplayPoint,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
+    targets: super::super::diff_comment::DiffMenuTargets,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
-    super::super::diff_comment::custom_context_menu(
-        editor,
-        point,
-        view,
-        inspector,
-        is_new_version,
-        window,
-        cx,
-    )
+    super::super::diff_comment::custom_context_menu(editor, point, targets, window, cx)
 }
 
 pub(super) struct ChangesAddon {
@@ -169,6 +166,15 @@ impl Addon for ChangesAddon {
         else {
             return menu;
         };
-        extend_inspector_path_menu(menu, &path, &self.inspector, false, None, cx)
+        extend_inspector_path_menu(
+            menu,
+            PathMenuRequest {
+                path: &path,
+                inspector: &self.inspector,
+                include_copy_path: false,
+                row: None,
+            },
+            cx,
+        )
     }
 }

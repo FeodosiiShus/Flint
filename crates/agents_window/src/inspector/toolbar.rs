@@ -23,7 +23,7 @@ fn search_bar_of<'a, 'b>(
     _: &'a mut Window,
     _: &mut Context<'b, Inspector>,
 ) -> Option<Entity<BufferSearchBar>> {
-    Some(inspector.toolbar.search_bar.clone())
+    Some(inspector.placement.toolbar.search_bar.clone())
 }
 
 impl PanelToolbar {
@@ -63,8 +63,12 @@ impl PanelToolbar {
 
 impl Inspector {
     pub(super) fn shown_editor(&self, cx: &App) -> Option<Entity<SplittableEditor>> {
-        if let Some(shown_file) = &self.active_file {
-            let tab = self.tabs.iter().find(|tab| &tab.path == shown_file)?;
+        if let Some(shown_file) = self.open_tabs.file() {
+            let tab = self
+                .open_tabs
+                .tabs
+                .iter()
+                .find(|tab| tab.path == shown_file)?;
             match &tab.content {
                 FileContent::Loaded { editor, .. } => Some(editor.clone()),
                 FileContent::Loading
@@ -73,18 +77,18 @@ impl Inspector {
                 | FileContent::Failed(_) => None,
             }
         } else {
-            Some(self.changes_view.read(cx).editor().clone())
+            Some(self.folder.view.read(cx).editor().clone())
         }
     }
 
     pub(super) fn sync_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown_editor = self.shown_editor(cx);
         let shown_editor_id = shown_editor.as_ref().map(|editor| editor.entity_id());
-        if shown_editor_id == self.toolbar.shown_editor {
+        if shown_editor_id == self.placement.toolbar.shown_editor {
             return;
         }
-        self.toolbar.shown_editor = shown_editor_id;
-        let search_bar = self.toolbar.search_bar.clone();
+        self.placement.toolbar.shown_editor = shown_editor_id;
+        let search_bar = self.placement.toolbar.search_bar.clone();
         search_bar.update(cx, |search_bar, cx| match &shown_editor {
             Some(editor) => {
                 search_bar.set_active_pane_item(Some(editor), window, cx);
@@ -96,7 +100,7 @@ impl Inspector {
     }
 
     pub(super) fn render_search_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.toolbar.is_searching(cx) {
+        if !self.placement.toolbar.is_searching(cx) {
             return None;
         }
         Some(
@@ -107,7 +111,7 @@ impl Inspector {
                 .min_w_0()
                 .px(SIDEBAR_INSET)
                 .pb(SIDEBAR_INSET)
-                .child(self.toolbar.search_bar.clone())
+                .child(self.placement.toolbar.search_bar.clone())
                 .into_any_element(),
         )
     }

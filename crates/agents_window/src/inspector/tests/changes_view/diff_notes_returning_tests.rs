@@ -131,13 +131,12 @@ pub(super) async fn a_note_comes_back_after_the_working_folder_switches_away_and
     write_note(&mut window, &inspector, &main, 1, "remember me");
     assert_bounds(&mut window.cx, "inspector-diff-note");
 
-    let changes_view = inspector.read_with(&mut window.cx, |inspector, _| {
-        inspector.changes_view.clone()
-    });
+    let changes_view =
+        inspector.read_with(&mut window.cx, |inspector, _| inspector.folder.view.clone());
     let switch = |window: &mut TestWindow, directory: PathBuf| {
         let changes = inspector.update(&mut window.cx, |inspector, cx| inspector.read_changes(cx));
         let deleted = inspector.read_with(&window.cx, |inspector, _| {
-            inspector.file_tree.deleted_files.clone()
+            inspector.files.tree.deleted_files.clone()
         });
         changes_view.update_in(&mut window.cx, |view, win, cx| {
             view.set_directory(directory, &changes, &deleted, win, cx);

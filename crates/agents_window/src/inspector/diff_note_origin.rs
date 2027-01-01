@@ -14,6 +14,12 @@ use super::Inspector;
 use super::changes_view::ChangesView;
 use super::diff_comment::diff_comment;
 
+/// The diff view and the panel a note belongs to.
+pub(super) struct NoteTargets {
+    pub(super) view: WeakEntity<ChangesView>,
+    pub(super) inspector: WeakEntity<Inspector>,
+}
+
 pub(super) struct DiffNoteOrigin {
     pub(super) formatted: String,
     pub(super) path: PathBuf,
@@ -99,17 +105,16 @@ fn anchor_line_at(snapshot: &DisplaySnapshot, point: Point, has_selection: bool)
 pub(super) fn gutter_note_button(
     editor: &Editor,
     row: DisplayRow,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    _editor_entity: Entity<Editor>,
+    targets: NoteTargets,
     _window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<IconButton> {
+    let NoteTargets { view, inspector } = targets;
     let snapshot = editor.display_snapshot(cx);
     let point = snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Right);
     let directory = inspector
         .upgrade()
-        .map(|inspector| inspector.read(cx).directory.clone())?;
+        .map(|inspector| inspector.read(cx).session.directory.clone())?;
     diff_note_origin(editor, &snapshot, point, &directory, &view, cx)?;
     Some(
         IconButton::new(("inspector-diff-note-plus", row.0 as usize), IconName::Plus)
@@ -127,11 +132,11 @@ pub(super) fn gutter_note_button(
 pub(super) fn gutter_note_clicked(
     editor_entity: Entity<Editor>,
     row: DisplayRow,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
+    targets: NoteTargets,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let NoteTargets { view, inspector } = targets;
     // The display snapshot comes from the editor's display map, a separate
     // entity, so it can be taken while only reading the editor.
     let display_map = editor_entity.read_with(cx, |editor, _| editor.display_map.clone());
@@ -139,7 +144,7 @@ pub(super) fn gutter_note_clicked(
     let Some(origin) = editor_entity.read_with(cx, |editor, cx| {
         let directory = inspector
             .upgrade()
-            .map(|inspector| inspector.read(cx).directory.clone())?;
+            .map(|inspector| inspector.read(cx).session.directory.clone())?;
         let point = snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Right);
         diff_note_origin(editor, &snapshot, point, &directory, &view, cx)
     }) else {

@@ -37,26 +37,26 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.disk_sync.moved_files.missing.push((path, identity));
-        if self.disk_sync.moved_files.search.is_none() {
+        self.disk.moved_files.missing.push((path, identity));
+        if self.disk.moved_files.search.is_none() {
             self.search_moved_files(window, cx);
         }
     }
 
     fn search_moved_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let missing = std::mem::take(&mut self.disk_sync.moved_files.missing);
+        let missing = std::mem::take(&mut self.disk.moved_files.missing);
         if missing.is_empty() {
             return;
         }
         let search = cx.background_spawn(find_moved_files(
-            self.fs.clone(),
-            self.directory.clone(),
+            self.session.fs.clone(),
+            self.session.directory.clone(),
             missing.clone(),
         ));
-        self.disk_sync.moved_files.search = Some(cx.spawn_in(window, async move |this, cx| {
+        self.disk.moved_files.search = Some(cx.spawn_in(window, async move |this, cx| {
             let found = search.await;
             this.update_in(cx, |this, window, cx| {
-                this.disk_sync.moved_files.search = None;
+                this.disk.moved_files.search = None;
                 for (path, identity) in missing {
                     match found.get(&path) {
                         Some(moved_to) => {
@@ -79,26 +79,18 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+        let Some(index) = self.open_tabs.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        for shown in [
-            Some(&mut self.active_file),
-            self.shown_before.as_mut(),
-            Some(&mut self.file_tree.selection.focused),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if shown.as_deref() == Some(path) {
-                *shown = Some(moved_to.to_path_buf());
-            }
+        self.open_tabs.rename_shown(path, moved_to);
+        if self.files.tree.selection.focused.as_deref() == Some(path) {
+            self.files.tree.selection.focused = Some(moved_to.to_path_buf());
         }
-        if self.tabs.iter().any(|tab| tab.path == moved_to) {
-            let closed = self.tabs.remove(index);
+        if self.open_tabs.tabs.iter().any(|tab| tab.path == moved_to) {
+            let closed = self.open_tabs.tabs.remove(index);
             self.keep_focus_of_content(&closed.content, window, cx);
             self.read_file_again(moved_to, window, cx);
-        } else if let Some(tab) = self.tabs.get_mut(index) {
+        } else if let Some(tab) = self.open_tabs.tabs.get_mut(index) {
             tab.path = moved_to.to_path_buf();
             tab.identity = Some(identity);
             if let FileContent::Loaded { text_diff, .. } = &tab.content

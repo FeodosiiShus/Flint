@@ -26,6 +26,48 @@ fn tab_capture(this: gpui::Div) -> gpui::Div {
     })
 }
 
+struct EmptyChangesInfo<'a> {
+    range: ChangesRange,
+    commits: usize,
+    branch: Option<&'a str>,
+}
+
+fn empty_title_detail(
+    state: &ChangesState,
+    info: EmptyChangesInfo<'_>,
+) -> Option<(SharedString, SharedString)> {
+    let EmptyChangesInfo {
+        range,
+        commits,
+        branch,
+    } = info;
+    Some(match state {
+        ChangesState::Reading => return None,
+        ChangesState::NoRepository => (
+            SharedString::new_static("No Git repository"),
+            SharedString::new_static("Changes are shown for folders in a Git repository."),
+        ),
+        ChangesState::Failed(error) => (
+            SharedString::new_static("Git could not read the changes"),
+            error.clone(),
+        ),
+        ChangesState::Read => match range {
+            ChangesRange::Uncommitted if commits > 0 => (
+                SharedString::new_static("No uncommitted changes"),
+                branch_commit_label(commits, branch),
+            ),
+            ChangesRange::Branch => (
+                SharedString::new_static("No branch changes"),
+                SharedString::new_static("Changes since the branch left its base show here."),
+            ),
+            ChangesRange::Uncommitted => (
+                SharedString::new_static("No uncommitted changes"),
+                SharedString::new_static("Changed files show here until they are committed."),
+            ),
+        },
+    })
+}
+
 impl Inspector {
     fn range_choice(
         &self,
@@ -34,8 +76,8 @@ impl Inspector {
         selector: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.thread.read(cx).changes_range() == range;
-        let thread = self.thread.clone();
+        let selected = self.session.thread.read(cx).changes_range() == range;
+        let thread = self.session.thread.clone();
         named(
             selector,
             Button::new(selector, label)
@@ -50,7 +92,7 @@ impl Inspector {
     }
 
     fn empty_changes(&self, cx: &mut Context<Self>) -> Option<EmptyState> {
-        let thread = self.thread.clone();
+        let thread = self.session.thread.clone();
         let (state, range, commits, branch) = {
             let thread = thread.read(cx);
             (
@@ -61,31 +103,14 @@ impl Inspector {
             )
         };
         let is_read = state == ChangesState::Read;
-        let (title, detail) = match &state {
-            ChangesState::Reading => return None,
-            ChangesState::NoRepository => (
-                SharedString::new_static("No Git repository"),
-                SharedString::new_static("Changes are shown for folders in a Git repository."),
-            ),
-            ChangesState::Failed(error) => (
-                SharedString::new_static("Git could not read the changes"),
-                error.clone(),
-            ),
-            ChangesState::Read => match range {
-                ChangesRange::Uncommitted if commits > 0 => (
-                    SharedString::new_static("No uncommitted changes"),
-                    branch_commit_label(commits, branch.as_deref()),
-                ),
-                ChangesRange::Branch => (
-                    SharedString::new_static("No branch changes"),
-                    SharedString::new_static("Changes since the branch left its base show here."),
-                ),
-                ChangesRange::Uncommitted => (
-                    SharedString::new_static("No uncommitted changes"),
-                    SharedString::new_static("Changed files show here until they are committed."),
-                ),
+        let (title, detail) = empty_title_detail(
+            &state,
+            EmptyChangesInfo {
+                range,
+                commits,
+                branch: branch.as_deref(),
             },
-        };
+        )?;
         let empty = EmptyState::new(IconName::FileDiff, title).detail(detail);
         if is_read && range == ChangesRange::Uncommitted && commits > 0 {
             let action = named(
@@ -106,8 +131,8 @@ impl Inspector {
 
     pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let counts = self.total_line_counts();
-        let directory = self.directory.clone();
-        let changes_view = self.changes_view.read(cx);
+        let directory = self.session.directory.clone();
+        let changes_view = self.folder.view.read(cx);
         let editor = changes_view.editor().clone();
         let has_files = changes_view.has_files();
         let notes_count = changes_view
@@ -127,11 +152,11 @@ impl Inspector {
         } else {
             format!("Send {notes_count} Notes")
         };
-        let state = self.thread.read(cx).changes_state().clone();
+        let state = self.session.thread.read(cx).changes_state().clone();
         let shows_files_changed =
-            !self.changes.is_empty() || !matches!(state, ChangesState::Reading);
+            !self.folder.changes.is_empty() || !matches!(state, ChangesState::Reading);
         let error_line = if let ChangesState::Failed(error) = &state
-            && !self.changes.is_empty()
+            && !self.folder.changes.is_empty()
         {
             Some(super::messages::tree_message(
                 SharedString::from(format!("Git could not read the changes: {error}")),
@@ -152,7 +177,7 @@ impl Inspector {
             .when(shows_files_changed, |header| {
                 header.child(
                     div().min_w_0().flex_shrink(1000.).overflow_hidden().child(
-                        Label::new(files_changed_label(self.changes.len()))
+                        Label::new(files_changed_label(self.folder.changes.len()))
                             .size(LabelSize::Default)
                             .color(Color::Muted)
                             .truncate(),
@@ -177,7 +202,7 @@ impl Inspector {
                 ))
             })
             .child(div().flex_1().min_w_0())
-            .when(!self.changes.is_empty(), |header| {
+            .when(!self.folder.changes.is_empty(), |header| {
                 header
                     .child(div().flex_none().child(self.change_controls(&editor, cx)))
                     .child(
@@ -217,7 +242,7 @@ impl Inspector {
 
         let outdated = self.outdated_note_rows(cx);
 
-        let changes = if self.changes.is_empty() {
+        let changes = if self.folder.changes.is_empty() {
             div()
                 .debug_selector(|| "inspector-changes-empty".into())
                 .size_full()

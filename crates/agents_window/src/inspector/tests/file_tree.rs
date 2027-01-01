@@ -21,7 +21,11 @@ async fn simple_tree(cx: &mut TestAppContext, tree: serde_json::Value) -> Arc<Fa
 }
 
 fn tab_editor(inspector: &Inspector, file: &Path) -> Option<Entity<SplittableEditor>> {
-    let tab = inspector.tabs.iter().find(|tab| tab.path == file)?;
+    let tab = inspector
+        .open_tabs
+        .tabs
+        .iter()
+        .find(|tab| tab.path == file)?;
     match &tab.content {
         FileContent::Loaded { editor, .. } => Some(editor.clone()),
         FileContent::Loading
@@ -178,8 +182,8 @@ async fn ignored_files_are_dimmed_and_still_open(cx: &mut TestAppContext) {
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.simulate_resize(size(px(1400.), px(760.)));
     inspector.update(cx, |inspector, _| {
-        inspector.file_tree.ignored = HashSet::from_iter([path("ignored.log")]);
-        inspector.file_tree.tree_rows = None;
+        inspector.files.tree.ignored = HashSet::from_iter([path("ignored.log")]);
+        inspector.files.tree.tree_rows = None;
     });
     request_tree(&inspector, cx);
     assert_bounds(cx, "inspector-tree-ignored");
@@ -299,7 +303,8 @@ async fn left_and_right_keys_fold_open_and_move_to_children_or_text(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -309,7 +314,8 @@ async fn left_and_right_keys_fold_open_and_move_to_children_or_text(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -324,7 +330,8 @@ async fn left_and_right_keys_fold_open_and_move_to_children_or_text(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(
         inspector.read_with(cx, |inspector, cx| inspector
-            .file_tree
+            .files
+            .tree
             .filter_editor
             .read(cx)
             .text(cx)),
@@ -363,7 +370,8 @@ async fn fuzzy_search_puts_the_best_match_first_and_marks_letters(cx: &mut TestA
     draw(cx);
     let found = inspector.read_with(cx, |inspector, _| {
         inspector
-            .file_tree
+            .files
+            .tree
             .filter_results
             .iter()
             .map(|result| result.path.clone())
@@ -372,7 +380,7 @@ async fn fuzzy_search_puts_the_best_match_first_and_marks_letters(cx: &mut TestA
     assert_eq!(found.first(), Some(&path("src/deep/widget.rs")));
     assert_bounds(cx, "inspector-tree-widget.rs");
     let marks = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter_results.iter().any(|result| {
+        inspector.files.tree.filter_results.iter().any(|result| {
             !result.name_highlights.is_empty() || !result.parent_highlights.is_empty()
         })
     });
@@ -472,7 +480,7 @@ async fn a_search_with_several_words_finds_the_file_and_marks_every_word(cx: &mu
     cx.run_until_parked();
     draw(cx);
     let first = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter_results.first().cloned()
+        inspector.files.tree.filter_results.first().cloned()
     });
     let first = first.expect("the file is found");
     assert_eq!(first.path, path("src/deep/widget.rs"));
@@ -528,7 +536,7 @@ async fn a_narrow_tree_moves_its_header_buttons_into_a_menu(cx: &mut TestAppCont
     assert_bounds(cx, "MENU_ITEM-Select Opened File");
     assert_bounds(cx, "MENU_ITEM-Collapse All");
     click_at(cx, "MENU_ITEM-Changed Files Only");
-    assert!(inspector.read_with(cx, |inspector, _| inspector.file_tree.changed_only));
+    assert!(inspector.read_with(cx, |inspector, _| inspector.files.tree.changed_only));
     click_at(cx, "inspector-tree-more");
     let toggled = cx.update(|window, cx| {
         window
@@ -559,13 +567,14 @@ async fn select_opened_file_clears_a_search_that_hides_it(cx: &mut TestAppContex
     assert!(!has_bounds(cx, "inspector-tree-widget.rs"));
     click_at(cx, "inspector-select-opened-file");
     assert_eq!(
-        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_query.clone()),
+        inspector.read_with(cx, |inspector, _| inspector.files.tree.filter_query.clone()),
         ""
     );
     assert_bounds(cx, "inspector-tree-widget.rs");
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),
@@ -628,7 +637,8 @@ async fn the_tree_keys_move_select_open_and_fold(cx: &mut TestAppContext) {
         draw(cx);
         assert_eq!(
             inspector.read_with(cx, |inspector, _| inspector
-                .file_tree
+                .files
+                .tree
                 .selection
                 .focused
                 .clone()),
@@ -650,7 +660,8 @@ async fn the_tree_keys_move_select_open_and_fold(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
-            .file_tree
+            .files
+            .tree
             .selection
             .focused
             .clone()),

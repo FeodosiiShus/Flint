@@ -48,11 +48,16 @@ mod editor_files;
 mod file_actions;
 mod file_tree;
 mod file_view;
+mod folder_changes;
+mod folder_files;
 mod media;
 mod messages;
 mod moved_files;
 mod note_count;
+mod open_tabs;
 mod outdated_notes;
+mod panel_place;
+mod session_folder;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
@@ -70,8 +75,14 @@ use file_tree::FileTree;
 pub(crate) use file_tree::{
     Folder, Listing, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata,
 };
+use folder_changes::FolderChanges;
+use folder_files::FolderFiles;
 use messages::loading_message;
 use moved_files::FileIdentity;
+use open_tabs::OpenTabs;
+use panel_place::PanelPlace;
+use session_folder::SessionFolder;
+pub(crate) use session_folder::SessionSpec;
 use text_diff::TextDiff;
 use toolbar::PanelToolbar;
 
@@ -181,34 +192,13 @@ impl ChangedFile {
 /// The files of one agent session: what the agent changed, the files opened
 /// to read, and the folder's tree.
 pub struct Inspector {
-    directory: PathBuf,
-    thread: Entity<AgentThread>,
-    fs: Arc<dyn Fs>,
-    language_registry: Option<Arc<LanguageRegistry>>,
-    changes: Vec<ChangedFile>,
-    changes_revision: u64,
-    #[cfg(test)]
-    changes_reads: usize,
-    changes_view: Entity<ChangesView>,
-    file_tree: FileTree,
-    open_tree_menu: Option<WeakEntity<ContextMenu>>,
-    tabs: Vec<FileTab>,
-    /// The file tab shown; `None` shows the changes.
-    active_file: Option<PathBuf>,
-    changes_tab_closed: bool,
-    /// What was shown when the active file began to load, as `active_file`. It stays until the
-    /// file is there or takes long enough to say that it loads.
-    shown_before: Option<Option<PathBuf>>,
-    toolbar: PanelToolbar,
-    disk_refresh: Option<Task<()>>,
-    disk_sync: DiskSync,
-    file_actions: FileActions,
-    loading: LoadingGate,
+    session: SessionFolder,
     focus_handle: FocusHandle,
-    tabs_scroll: ScrollHandle,
-    outdated_scroll: ScrollHandle,
-    placed_width: Option<Pixels>,
-    layout: PanelLayout,
+    folder: FolderChanges,
+    files: FolderFiles,
+    open_tabs: OpenTabs,
+    disk: DiskSync,
+    placement: PanelPlace,
     #[cfg(test)]
     pub(crate) renders: usize,
     _subscriptions: Vec<Subscription>,
@@ -217,14 +207,13 @@ pub struct Inspector {
 impl EventEmitter<InspectorEvent> for Inspector {}
 
 impl Inspector {
-    pub fn new(
-        directory: PathBuf,
-        thread: Entity<AgentThread>,
-        fs: Arc<dyn Fs>,
-        language_registry: Option<Arc<LanguageRegistry>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(spec: SessionSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let SessionSpec {
+            directory,
+            thread,
+            fs,
+            language_registry,
+        } = spec;
         let file_tree = FileTree::new(window, cx);
         let file_actions = FileActions::new(window, cx);
         let inspector = cx.weak_entity();
@@ -261,40 +250,33 @@ impl Inspector {
         ];
         let changes_revision = thread.read(cx).changes_revision();
         let mut this = Self {
-            directory: directory.clone(),
-            thread,
-            fs,
-            language_registry: language_registry.clone(),
-            changes: Vec::new(),
-            changes_revision,
-            #[cfg(test)]
-            changes_reads: 0,
-            changes_view,
-            file_tree,
-            open_tree_menu: None,
-            tabs: Vec::new(),
-            active_file: None,
-            changes_tab_closed: false,
-            shown_before: None,
-            toolbar: PanelToolbar::new(language_registry, window, cx),
-            disk_refresh: None,
-            disk_sync: DiskSync::new(window, cx),
-            file_actions,
-            loading: LoadingGate::new(),
+            session: SessionFolder::from_spec(SessionSpec {
+                directory: directory.clone(),
+                thread,
+                fs,
+                language_registry: language_registry.clone(),
+            }),
             focus_handle: cx.focus_handle(),
-            tabs_scroll: ScrollHandle::new(),
-            outdated_scroll: ScrollHandle::new(),
-            placed_width: None,
-            layout: PanelLayout::Beside,
+            folder: FolderChanges {
+                changes: Vec::new(),
+                revision: changes_revision,
+                #[cfg(test)]
+                reads: 0,
+                view: changes_view,
+            },
+            files: FolderFiles::new(file_tree, file_actions),
+            open_tabs: OpenTabs::new(),
+            disk: DiskSync::new(window, cx),
+            placement: PanelPlace::new(PanelToolbar::new(language_registry, window, cx)),
             #[cfg(test)]
             renders: 0,
             _subscriptions: subscriptions,
         };
-        this.changes = this.read_changes(cx);
+        this.folder.changes = this.read_changes(cx);
         this.sync_changes();
-        let changes = this.changes.clone();
-        let deleted_files = this.file_tree.deleted_files.clone();
-        let changes_view = this.changes_view.clone();
+        let changes = this.folder.changes.clone();
+        let deleted_files = this.files.tree.deleted_files.clone();
+        let changes_view = this.folder.view.clone();
         changes_view.update(cx, |view, cx| {
             view.set_changes(&changes, &deleted_files, window, cx);
         });
@@ -305,17 +287,13 @@ impl Inspector {
     }
 
     pub(crate) fn place(&mut self, width: Pixels, layout: PanelLayout, cx: &mut Context<Self>) {
-        if self.placed_width == Some(width) && self.layout == layout {
-            return;
+        if self.placement.place(width, layout) {
+            cx.notify();
         }
-        self.placed_width = Some(width);
-        self.layout = layout;
-        cx.notify();
     }
 
     fn width(&self, window: &Window) -> Pixels {
-        self.placed_width
-            .unwrap_or_else(|| panel_width(window.viewport_size().width))
+        self.placement.width(window)
     }
 
     /// Takes the focus from a part of the panel that goes, so that the keys keep working.
@@ -353,14 +331,14 @@ impl Inspector {
     }
 
     fn keep_focus_of_changes_view(&self, window: &mut Window, cx: &mut App) {
-        let editor = self.changes_view.read(cx).editor().clone();
+        let editor = self.folder.view.read(cx).editor().clone();
         self.keep_focus_of_editor(&editor, window, cx);
     }
 
     fn keep_focus_of_shown(&self, window: &mut Window, cx: &mut App) {
-        match &self.active_file {
+        match self.open_tabs.file() {
             Some(path) => {
-                if let Some(tab) = self.tabs.iter().find(|tab| &tab.path == path) {
+                if let Some(tab) = self.open_tabs.tabs.iter().find(|tab| tab.path == path) {
                     self.keep_focus_of_content(&tab.content, window, cx);
                 }
             }
@@ -380,21 +358,23 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_file.as_deref() != Some(path.as_path()) {
+        if !self.open_tabs.is_showing_file(path.as_path()) {
             self.keep_focus_of_shown(window, cx);
         }
         let reveal_path = path.clone();
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
-            self.shown_before = None;
+        let is_open = self.open_tabs.tabs.iter().any(|tab| tab.path == path);
+        if is_open {
+            self.open_tabs.show_open_file(path.clone());
+        }
+        if let Some(tab) = self.open_tabs.tabs.iter_mut().find(|tab| tab.path == path) {
             if let Some(row) = row {
                 tab.place = Some(FileTabPlace::Row(row));
             }
-            self.active_file = Some(path.clone());
             self.apply_file_place(&path, window, cx);
             self.read_file_again(&path, window, cx);
         } else {
-            self.tabs.push(FileTab::new(path.clone()));
-            if let Some(tab) = self.tabs.last_mut() {
+            self.open_tabs.tabs.push(FileTab::new(path.clone()));
+            if let Some(tab) = self.open_tabs.tabs.last_mut() {
                 tab.place = Some(match row {
                     Some(row) => FileTabPlace::Row(row),
                     None => FileTabPlace::FirstChange,
@@ -402,69 +382,54 @@ impl Inspector {
             }
             self.start_load(&path, window, cx);
             self.sync_disk_watch(cx);
-            if self.shown_before.is_none() {
-                self.shown_before = Some(self.active_file.clone());
-            }
-            self.active_file = Some(path);
+            self.open_tabs.show_loading_file(path);
         }
-        if self.file_tree.auto_reveal_entries {
+        if self.files.tree.auto_reveal_entries {
             self.reveal_in_tree(&reveal_path, cx);
         }
         cx.notify();
     }
 
     pub fn close_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+        let Some(index) = self.open_tabs.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        let closed = self.tabs.remove(index);
+        let closed = self.open_tabs.tabs.remove(index);
         self.sync_disk_watch(cx);
-        self.shown_before = None;
         self.keep_focus_of_content(&closed.content, window, cx);
-        if self.active_file.as_deref() == Some(path) {
-            // The tab that slides into the closed one's place, as browsers do.
-            self.active_file = self
-                .tabs
-                .get(index)
-                .or_else(|| index.checked_sub(1).and_then(|index| self.tabs.get(index)))
-                .map(|tab| tab.path.clone());
-        }
-        if self.changes_tab_closed && self.tabs.is_empty() {
+        // The tab that slides into the closed one's place, as browsers do.
+        self.open_tabs.show_after_closing(index, path);
+        if self.open_tabs.is_changes_tab_closed() && self.open_tabs.is_empty() {
             self.close_with_last_tab(cx);
         }
         cx.notify();
     }
 
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_file.clone() {
+        match self.open_tabs.file().map(Path::to_path_buf) {
             Some(path) => self.close_file(&path, window, cx),
             None => self.close_changes(window, cx),
         }
     }
 
     fn close_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_file.is_none() {
+        if self.open_tabs.shows_changes() {
             self.keep_focus_of_changes_view(window, cx);
         }
-        let Some(first_file) = self.tabs.first().map(|tab| tab.path.clone()) else {
+        if self.open_tabs.close_changes_tab().is_none() {
             self.close_with_last_tab(cx);
             return;
-        };
-        self.changes_tab_closed = true;
-        self.shown_before = None;
-        self.active_file.get_or_insert(first_file);
+        }
         cx.notify();
     }
 
     fn close_with_last_tab(&mut self, cx: &mut Context<Self>) {
-        self.changes_tab_closed = false;
+        self.open_tabs.reopen_changes_tab();
         cx.emit(InspectorEvent::Close);
     }
 
     pub fn show_changes(&mut self, cx: &mut Context<Self>) {
-        self.changes_tab_closed = false;
-        self.active_file = None;
-        self.shown_before = None;
+        self.open_tabs.show_changes();
         cx.notify();
     }
 
@@ -475,34 +440,35 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_file.is_some() {
+        if self.open_tabs.file().is_some() {
             self.keep_focus_of_shown(window, cx);
         }
         self.show_changes(cx);
-        self.changes_view.update(cx, |view, cx| {
+        self.folder.view.update(cx, |view, cx| {
             view.reveal_first_note_for_path(path, window, cx)
         });
     }
 
     /// Shows the changes with those of `path` open and at the top.
     pub(crate) fn show_change(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_file.is_some() {
+        if self.open_tabs.file().is_some() {
             self.keep_focus_of_shown(window, cx);
         }
         self.show_changes(cx);
-        self.changes_view
+        self.folder
+            .view
             .update(cx, |view, cx| view.reveal(path, window, cx));
     }
 
     #[cfg(test)]
     pub(crate) fn active_file(&self) -> Option<&Path> {
-        self.active_file.as_deref()
+        self.open_tabs.file()
     }
 
     #[cfg(test)]
     pub(crate) fn active_file_text(&self, cx: &App) -> Option<String> {
-        let path = self.active_file.as_ref()?;
-        let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
+        let path = self.open_tabs.file()?;
+        let tab = self.open_tabs.tabs.iter().find(|tab| &tab.path == path)?;
         match &tab.content {
             FileContent::Loaded { text_diff, .. } => Some(text_diff.buffer.read(cx).text()),
             FileContent::Loading
@@ -515,7 +481,7 @@ impl Inspector {
     /// Opens a terminal in the session's folder: Ghostty when it is
     /// installed, otherwise the system's terminal.
     pub fn open_terminal(&self, cx: &App) {
-        let directory = self.directory.clone();
+        let directory = self.session.directory.clone();
         cx.background_spawn(async move {
             util::external_terminal::open_in_external_terminal(&directory).await
         })
@@ -524,30 +490,30 @@ impl Inspector {
 
     fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {
         let is_loaded = matches!(&content, FileContent::Loaded { .. });
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+        if let Some(tab) = self.open_tabs.tabs.iter_mut().find(|tab| tab.path == path) {
             if is_loaded {
                 tab.text_revision += 1;
                 tab.synced_base = None;
             }
             tab.content = content;
         }
-        if self.active_file.as_deref() == Some(path) {
-            self.shown_before = None;
-        }
+        self.open_tabs.finish_loading(path);
         cx.notify();
     }
 
     /// Whether something the panel shows is still being read.
     fn is_loading(&self) -> bool {
-        self.tabs
+        self.open_tabs
+            .tabs
             .iter()
             .any(|tab| matches!(tab.content, FileContent::Loading))
             || self
-                .file_tree
+                .files
+                .tree
                 .listings
                 .values()
                 .any(|listing| matches!(listing, Listing::Loading))
-            || self.file_tree.filter_searching
+            || self.files.tree.filter_searching
     }
 }
 
@@ -563,19 +529,16 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
-        if self.file_tree.sync_settings(cx) {
-            self.file_tree.tree_rows = None;
+        if self.files.tree.sync_settings(cx) {
+            self.files.tree.tree_rows = None;
         }
-        self.loading.set_loading(self.is_loading(), cx);
+        self.open_tabs.loading.set_loading(self.is_loading(), cx);
         let width = self.width(window);
         let show_tree = self.shows_tree();
-        let shown_file = match &self.shown_before {
-            Some(before) if !self.loading.placeholder_visible() => before,
-            Some(_) | None => &self.active_file,
-        };
-        let content = match shown_file
-            .as_ref()
-            .and_then(|path| self.tabs.iter().find(|tab| &tab.path == path))
+        let content = match self
+            .open_tabs
+            .drawn_file()
+            .and_then(|path| self.open_tabs.tabs.iter().find(|tab| tab.path == path))
         {
             Some(tab) => self.render_file(tab, cx),
             None => self.render_changes(cx),

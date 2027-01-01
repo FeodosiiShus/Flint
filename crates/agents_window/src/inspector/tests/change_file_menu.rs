@@ -63,7 +63,7 @@ async fn the_tree_gives_way_to_a_file_in_a_narrow_panel(cx: &mut TestAppContext)
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.placed_width = Some(px(342.));
+        inspector.placement.set_width(px(342.));
         inspector.request_tree(cx);
         inspector.open_file(path("README.md"), window, cx);
     });
@@ -94,6 +94,7 @@ async fn a_file_that_may_be_deleted_has_no_row_until_the_disk_answers(cx: &mut T
         assert!(listed(inspector), "the file is listed");
         // The listing is from before the agent removed the file.
         inspector
+            .folder
             .changes
             .push(changed_file("b.txt", Some("text\n"), ""));
         inspector.sync_changes();

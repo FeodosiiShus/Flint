@@ -233,7 +233,7 @@ async fn a_click_on_the_count_scrolls_to_the_first_note(cx: &mut gpui::TestAppCo
     window.cx.run_until_parked();
     draw(&mut window.cx);
     let editor = inspector.read_with(&window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let scroll_top = scroll_y(&editor, &mut window.cx);
     let header_row =

@@ -41,7 +41,7 @@ fn set_changes(
     cx: &mut VisualTestContext,
 ) {
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.changes = changes;
+        inspector.folder.changes = changes;
         inspector.sync_changes();
         inspector.sync_file_diffs(window, cx);
         cx.notify();
@@ -66,6 +66,7 @@ fn loaded_editor(
 ) -> Entity<SplittableEditor> {
     inspector.read_with(cx, |inspector, _| {
         inspector
+            .open_tabs
             .tabs
             .iter()
             .find(|tab| tab.path.as_path() == file)
@@ -448,6 +449,7 @@ fn pending_file(relative: &str, old_text: &str, new_text: &str) -> ChangedFile {
 fn shown_text(inspector: &Entity<Inspector>, file: &str, cx: &mut VisualTestContext) -> String {
     let content = inspector.read_with(cx, |inspector, _| {
         inspector
+            .open_tabs
             .tabs
             .iter()
             .find(|tab| tab.path == path(file))

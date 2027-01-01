@@ -25,7 +25,8 @@ pub(super) async fn a_note_on_a_repeated_old_line_stays_on_its_removed_line_in_u
 
     let lhs = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)
@@ -56,7 +57,7 @@ pub(super) async fn a_note_on_a_repeated_old_line_stays_on_its_removed_line_in_u
     assert_bounds(&mut window.cx, "inspector-diff-note");
 
     let splittable = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     splittable.update_in(&mut window.cx, |editor, window, cx| {
         editor.toggle_split(&editor::ToggleSplitDiff, window, cx);
@@ -94,7 +95,8 @@ pub(super) async fn an_old_note_absent_in_unified_comes_back_when_its_line_becom
         open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
     let lhs = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)
@@ -124,7 +126,7 @@ pub(super) async fn an_old_note_absent_in_unified_comes_back_when_its_line_becom
     assert_bounds(&mut window.cx, "inspector-diff-note");
 
     let splittable = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     splittable.update_in(&mut window.cx, |editor, window, cx| {
         editor.toggle_split(&editor::ToggleSplitDiff, window, cx);
@@ -187,7 +189,8 @@ pub(super) async fn a_field_open_in_the_left_column_survives_a_switch_to_unified
         open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
     let lhs = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)
@@ -213,7 +216,7 @@ pub(super) async fn a_field_open_in_the_left_column_survives_a_switch_to_unified
     window.cx.simulate_input("draft in split");
 
     let splittable = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     splittable.update_in(&mut window.cx, |editor, window, cx| {
         editor.toggle_split(&editor::ToggleSplitDiff, window, cx);

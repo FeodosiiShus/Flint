@@ -135,7 +135,7 @@ impl FileTree {
         });
         let subscription = cx.observe(&filter_editor, |this, editor, cx| {
             let query = editor.read(cx).text(cx);
-            if query != this.file_tree.filter_query {
+            if query != this.files.tree.filter_query {
                 this.set_filter(query, cx);
             }
         });

@@ -375,7 +375,13 @@ async fn reading_a_file_again_keeps_the_place_and_the_selection(cx: &mut TestApp
         .await;
     wait(&mut window);
     let editor = inspector.read_with(&window.cx, |inspector, cx| {
-        match &inspector.tabs.first().expect("a file is open").content {
+        match &inspector
+            .open_tabs
+            .tabs
+            .first()
+            .expect("a file is open")
+            .content
+        {
             FileContent::Loaded { editor, .. } => editor.read(cx).rhs_editor().clone(),
             FileContent::Loading
             | FileContent::Image(_)
@@ -456,7 +462,8 @@ async fn a_removed_file_leaves_an_open_search(cx: &mut TestAppContext) {
     assert!(
         inspector.read_with(&window.cx, |inspector, _| {
             inspector
-                .file_tree
+                .files
+                .tree
                 .filter_results
                 .iter()
                 .any(|result| result.path == path("a.rs"))
@@ -468,7 +475,8 @@ async fn a_removed_file_leaves_an_open_search(cx: &mut TestAppContext) {
     assert!(
         !inspector.read_with(&window.cx, |inspector, _| {
             inspector
-                .file_tree
+                .files
+                .tree
                 .filter_results
                 .iter()
                 .any(|result| result.path == path("a.rs"))
@@ -483,7 +491,7 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
     let fs = window.app_state.fs.as_fake();
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
         inspector.start_load(&path("a.rs"), window, cx);
-        inspector.tabs[0].path = path("renamed.rs");
+        inspector.open_tabs.tabs[0].path = path("renamed.rs");
     });
     window.cx.run_until_parked();
     fs.insert_file(path("renamed.rs"), b"renamed\n".to_vec())
@@ -498,7 +506,8 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
         Some("renamed\n")
     );
     assert!(
-        !inspector.read_with(&window.cx, |inspector, _| inspector.tabs[0].is_loading),
+        !inspector.read_with(&window.cx, |inspector, _| inspector.open_tabs.tabs[0]
+            .is_loading),
         "the tab is not left loading"
     );
 }

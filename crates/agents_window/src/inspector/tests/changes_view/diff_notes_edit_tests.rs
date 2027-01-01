@@ -399,7 +399,8 @@ async fn deleting_an_outdated_note_without_a_diff_editor_keeps_the_keyboard(
 
     let remaining = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .diff_notes
             .notes
@@ -451,7 +452,7 @@ async fn an_empty_draft_whose_file_leaves_is_dropped_not_sent(cx: &mut gpui::Tes
     );
     assert_bounds(&mut window.cx, "inspector-send-notes");
     let count = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).diff_notes.notes.len()
+        inspector.folder.view.read(cx).diff_notes.notes.len()
     });
     assert_eq!(
         count, 1,
@@ -473,7 +474,7 @@ async fn an_empty_draft_whose_file_leaves_is_dropped_not_sent(cx: &mut gpui::Tes
         "the saved note is below its line again: {note_bounds:?} vs {line:?}"
     );
     let count = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).diff_notes.notes.len()
+        inspector.folder.view.read(cx).diff_notes.notes.len()
     });
     assert_eq!(count, 1, "only the saved note is kept");
 }

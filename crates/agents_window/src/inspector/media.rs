@@ -11,6 +11,13 @@ use settings::Settings as _;
 
 const COLORS_DEADLINE: Duration = Duration::from_millis(100);
 
+/// A file read from disk, ready to show in its tab.
+pub(super) struct LoadedText {
+    pub(super) text_diff: TextDiff,
+    pub(super) base: FileTabBase,
+    pub(super) is_changed: bool,
+}
+
 impl Inspector {
     /// Shows a picture or a video in the viewer the editor has for it, which reads the file itself.
     pub(super) fn load_media(
@@ -19,13 +26,14 @@ impl Inspector {
         kind: FileKind,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let fs = self.fs.clone();
+        let fs = self.session.fs.clone();
         cx.spawn(async move |this, cx| {
             let metadata = fs.metadata(&path).await;
             this.update(cx, |this, cx| {
                 let content = match metadata {
                     Ok(Some(metadata)) if !metadata.is_dir => {
-                        let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path == path) else {
+                        let Some(tab) = this.open_tabs.tabs.iter_mut().find(|tab| tab.path == path)
+                        else {
                             return;
                         };
                         // A file that is shown and was not written since goes on, as a video
@@ -56,7 +64,7 @@ impl Inspector {
 
     /// Stops what would go on being heard although the panel is out of sight.
     pub(crate) fn pause_videos(&mut self, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
+        for tab in &self.open_tabs.tabs {
             if let FileContent::Video(view) = &tab.content {
                 view.update(cx, |view, cx| view.pause(cx));
             }
@@ -65,16 +73,16 @@ impl Inspector {
 
     #[cfg(test)]
     pub(crate) fn is_playing(&self, cx: &App) -> bool {
-        self.tabs.iter().any(
+        self.open_tabs.tabs.iter().any(
             |tab| matches!(&tab.content, FileContent::Video(view) if view.read(cx).is_playing()),
         )
     }
 
     /// A video that is out of sight would go on being heard.
     pub(super) fn pause_hidden_videos(&mut self, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
+        for tab in &self.open_tabs.tabs {
             if let FileContent::Video(view) = &tab.content
-                && self.active_file.as_ref() != Some(&tab.path)
+                && self.open_tabs.file() != Some(tab.path.as_path())
             {
                 view.update(cx, |view, cx| view.pause(cx));
             }
@@ -87,52 +95,16 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let is_deleted = self
-            .tabs
-            .iter()
-            .find(|tab| tab.path == path)
-            .is_some_and(|tab| tab.is_deleted);
-        let change = self
-            .changes
-            .iter()
-            .find(|change| change.diff.path.as_path() == path.as_path());
-        let deleted_change = is_deleted && change.is_some();
-        let deleted_note = deleted_change
-            .then(|| change.and_then(deleted_note))
-            .flatten();
-        if !deleted_change {
-            match FileKind::of(&path) {
-                // An SVG is also read as the text it is.
-                kind @ (FileKind::Image | FileKind::Video)
-                    if !path.extension().is_some_and(|extension| extension == "svg") =>
-                {
-                    return self.load_media(path, kind, cx);
-                }
-                FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => {}
-            }
+        let deleted_note = self.deleted_note_for(&path);
+        let deleted_change = self.has_deleted_change(&path);
+        if !deleted_change && let Some(kind) = media_kind(&path) {
+            return self.load_media(path, kind, cx);
         }
-        let text: Task<Result<String>> = if deleted_change {
-            Task::ready(Ok(String::new()))
-        } else {
-            let unsaved = editor_files::unsaved_text(&path, cx);
-            cx.background_spawn({
-                let (fs, path) = (self.fs.clone(), path.clone());
-                async move {
-                    match unsaved {
-                        Some(text) => Ok(text.to_string()),
-                        None => load_text(fs.as_ref(), &path).await,
-                    }
-                }
-            })
-        };
+        let text: Task<Result<String>> = self.text_task(&path, deleted_change, cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Some(note) = deleted_note {
-                let failed_path = path.clone();
                 this.update_in(cx, |this, window, cx| {
-                    if let Some(tab) = this.tabs.iter().find(|tab| tab.path == failed_path) {
-                        this.keep_focus_of_content(&tab.content, window, cx);
-                    }
-                    this.set_content(&failed_path, FileContent::Failed(note.into()), cx);
+                    this.show_load_failure(&path, note.into(), window, cx)
                 })
                 .ok();
                 return;
@@ -141,14 +113,7 @@ impl Inspector {
                 Ok(text) => text,
                 Err(error) => {
                     this.update_in(cx, |this, window, cx| {
-                        if let Some(tab) = this.tabs.iter().find(|tab| tab.path == path) {
-                            this.keep_focus_of_content(&tab.content, window, cx);
-                        }
-                        this.set_content(
-                            &path,
-                            FileContent::Failed(format!("{error:#}").into()),
-                            cx,
-                        )
+                        this.show_load_failure(&path, format!("{error:#}").into(), window, cx)
                     })
                     .ok();
                     return;
@@ -158,73 +123,78 @@ impl Inspector {
                 .read_with(cx, |this, _| this.is_loaded(&path))
                 .unwrap_or(false);
             if is_loaded {
-                let set_text = this
-                    .update(cx, |this, cx| this.replace_text(&path, text, cx))
-                    .ok()
-                    .flatten();
-                if let Some(set_text) = set_text {
-                    set_text.await;
-                    this.update(cx, |this, _| {
-                        if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path == path) {
-                            tab.text_revision += 1;
-                        }
-                    })
-                    .ok();
-                }
-                this.update_in(cx, |this, window, cx| this.sync_file_diffs(window, cx))
-                    .ok();
+                replace_loaded_text(this.clone(), &path, text, cx).await;
                 return;
             }
-            let text = cx
-                .background_spawn(async move { NormalizedText::new(text) })
-                .await;
-            let prepared = this
-                .update(cx, |this, cx| {
-                    let has_entry = this
-                        .changes
-                        .iter()
-                        .any(|change| change.diff.path.as_path() == path.as_path());
-                    let (text_diff, colors) = TextDiff::new(
-                        &path,
-                        None,
-                        &this.directory,
-                        text,
-                        this.language_registry.clone(),
-                        cx,
-                    );
-                    let base = desired_file_base(&this.changes, &path).unwrap_or(FileTabBase::Text);
-                    let compared =
-                        text_diff.set_base_text(base_text(&base, &text_diff.buffer, cx), cx);
-                    (has_entry, text_diff, colors, base, compared)
-                })
-                .ok();
-            let Some((has_entry, text_diff, colors, base, compared)) = prepared else {
-                return;
-            };
-            compared.await;
-            let deadline = cx.background_executor().timer(COLORS_DEADLINE);
-            let late_colors = match futures::future::select(colors, deadline).await {
-                Either::Left(_) => None,
-                Either::Right((_, colors)) => Some(colors),
-            };
-            this.update_in(cx, |this, window, cx| {
-                this.show_text(&path, text_diff, base, has_entry, window, cx);
-            })
-            .ok();
-            if let Some(colors) = late_colors {
-                colors.detach();
+            show_prepared_file(this.clone(), path.clone(), text, cx).await;
+        })
+    }
+
+    fn deleted_note_for(&self, path: &Path) -> Option<String> {
+        if !self.has_deleted_change(path) {
+            return None;
+        }
+        let change = self
+            .folder
+            .changes
+            .iter()
+            .find(|change| change.diff.path.as_path() == path)?;
+        deleted_note(change)
+    }
+
+    fn has_deleted_change(&self, path: &Path) -> bool {
+        let is_deleted = self
+            .open_tabs
+            .tabs
+            .iter()
+            .find(|tab| tab.path == path)
+            .is_some_and(|tab| tab.is_deleted);
+        is_deleted
+            && self
+                .folder
+                .changes
+                .iter()
+                .any(|change| change.diff.path.as_path() == path)
+    }
+
+    fn show_load_failure(
+        &mut self,
+        path: &Path,
+        failure: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.open_tabs.tabs.iter().find(|tab| tab.path == path) {
+            self.keep_focus_of_content(&tab.content, window, cx);
+        }
+        self.set_content(path, FileContent::Failed(failure), cx);
+    }
+
+    fn text_task(&self, path: &Path, deleted_change: bool, cx: &mut App) -> Task<Result<String>> {
+        if deleted_change {
+            return Task::ready(Ok(String::new()));
+        }
+        let unsaved = editor_files::unsaved_text(path, cx);
+        cx.background_spawn({
+            let (fs, path) = (self.session.fs.clone(), path.to_path_buf());
+            async move {
+                match unsaved {
+                    Some(text) => Ok(text.to_string()),
+                    None => load_text(fs.as_ref(), &path).await,
+                }
             }
         })
     }
 
     fn is_loaded(&self, path: &Path) -> bool {
-        self.tabs
+        self.open_tabs
+            .tabs
             .iter()
             .any(|tab| tab.path == path && matches!(tab.content, FileContent::Loaded { .. }))
     }
 
     fn replace_text(&self, path: &Path, text: String, cx: &mut App) -> Option<Task<()>> {
-        let tab = self.tabs.iter().find(|tab| tab.path == path)?;
+        let tab = self.open_tabs.tabs.iter().find(|tab| tab.path == path)?;
         let FileContent::Loaded { text_diff, .. } = &tab.content else {
             return None;
         };
@@ -234,12 +204,15 @@ impl Inspector {
     fn show_text(
         &mut self,
         path: &Path,
-        text_diff: TextDiff,
-        base: FileTabBase,
-        is_changed: bool,
+        loaded: LoadedText,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let LoadedText {
+            text_diff,
+            base,
+            is_changed,
+        } = loaded;
         let multibuffer = cx.new(|cx| {
             let mut multibuffer = MultiBuffer::singleton(text_diff.buffer.clone(), cx);
             if is_changed {
@@ -273,7 +246,7 @@ impl Inspector {
             }
         });
         self.set_content(path, FileContent::Loaded { text_diff, editor }, cx);
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+        if let Some(tab) = self.open_tabs.tabs.iter_mut().find(|tab| tab.path == path) {
             tab._editor_sides = Some(subscription);
             tab.synced_base = Some(base);
             tab.synced_text = tab.text_revision;
@@ -288,7 +261,7 @@ impl Inspector {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let language_registry = self.language_registry.clone();
+        let language_registry = self.session.language_registry.clone();
         cx.spawn(async move |_, cx| {
             // Files of no known language stay plain text.
             let Some(language_registry) = language_registry
@@ -316,5 +289,99 @@ impl Inspector {
                 })
                 .await;
         })
+    }
+}
+
+fn media_kind(path: &Path) -> Option<FileKind> {
+    // An SVG is also read as the text it is.
+    match FileKind::of(path) {
+        kind @ (FileKind::Image | FileKind::Video)
+            if !path.extension().is_some_and(|extension| extension == "svg") =>
+        {
+            Some(kind)
+        }
+        FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => None,
+    }
+}
+
+async fn replace_loaded_text(
+    this: gpui::WeakEntity<Inspector>,
+    path: &Path,
+    text: String,
+    cx: &mut gpui::AsyncApp,
+) {
+    let set_text = this
+        .update(cx, |this, cx| {
+            let task = this.replace_text(path, text, cx);
+            task
+        })
+        .ok()
+        .flatten();
+    if let Some(set_text) = set_text {
+        set_text.await;
+        this.update(cx, |this, _| {
+            if let Some(tab) = this.open_tabs.tabs.iter_mut().find(|tab| tab.path == path) {
+                tab.text_revision += 1;
+            }
+        })
+        .ok();
+    }
+    this.update_in(cx, |this, window, cx| this.sync_file_diffs(window, cx))
+        .ok();
+}
+
+async fn show_prepared_file(
+    this: gpui::WeakEntity<Inspector>,
+    path: PathBuf,
+    text: String,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    let text = cx
+        .background_spawn(async move { NormalizedText::new(text) })
+        .await;
+    let prepared = this
+        .update(cx, |this, cx| {
+            let has_entry = this
+                .folder
+                .changes
+                .iter()
+                .any(|change| change.diff.path.as_path() == path.as_path());
+            let (text_diff, colors) = TextDiff::new(
+                &path,
+                None,
+                &this.session.directory,
+                text,
+                this.session.language_registry.clone(),
+                cx,
+            );
+            let base = desired_file_base(&this.folder.changes, &path).unwrap_or(FileTabBase::Text);
+            let compared = text_diff.set_base_text(base_text(&base, &text_diff.buffer, cx), cx);
+            (has_entry, text_diff, colors, base, compared)
+        })
+        .ok();
+    let Some((has_entry, text_diff, colors, base, compared)) = prepared else {
+        return;
+    };
+    compared.await;
+    let deadline = cx.background_executor().timer(COLORS_DEADLINE);
+    let late_colors = match futures::future::select(colors, deadline).await {
+        Either::Left(_) => None,
+        Either::Right((_, colors)) => Some(colors),
+    };
+    this.update_in(cx, |this, window, cx| {
+        this.show_text(
+            &path,
+            LoadedText {
+                text_diff,
+                base,
+                is_changed: has_entry,
+            },
+            window,
+            cx,
+        );
+    })
+    .ok();
+    if let Some(colors) = late_colors {
+        colors.detach();
     }
 }

@@ -154,7 +154,9 @@ async fn changes_search_shows_fold_and_diff_controls_only_in_the_panel_header(
     )
     .await;
     open_changes_search(cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_search_row_has_only_search_controls(cx);
     for selector in ["ICON-ChevronDownUp", "ICON-DiffUnified", "ICON-DiffSplit"] {
         assert_only_in_row(cx, selector, "inspector-changes-header", "changes header");
@@ -168,7 +170,7 @@ async fn changes_search_shows_fold_and_diff_controls_only_in_the_panel_header(
 
     click_at(cx, "inspector-toggle-all-changes");
     let folded = inspector.read_with(cx, |inspector, cx| {
-        let editor = inspector.changes_view.read(cx).editor().clone();
+        let editor = inspector.folder.view.read(cx).editor().clone();
         editor
             .read(cx)
             .rhs_editor()
@@ -190,13 +192,15 @@ async fn changes_search_shows_fold_and_diff_controls_only_in_the_panel_header(
 
     click_at(cx, "ICON-DiffSplit");
     let split = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().read(cx).is_split()
+        inspector.folder.view.read(cx).editor().read(cx).is_split()
     });
     assert!(
         split,
         "Split in the changes header switches the diff view during a search"
     );
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_search_row_has_only_search_controls(cx);
 }
 
@@ -219,7 +223,9 @@ async fn file_search_shows_diff_controls_only_in_the_panel_header(cx: &mut TestA
     )
     .await;
     open_file_and_search(&inspector, "src/main.rs", cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_search_row_has_only_search_controls(cx);
     for selector in ["ICON-DiffUnified", "ICON-DiffSplit"] {
         assert_only_in_row(cx, selector, "inspector-file-header", "file header");
@@ -255,14 +261,18 @@ async fn switching_tabs_keeps_search_controls_in_the_shown_panel_header(cx: &mut
     });
     cx.run_until_parked();
     draw(cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_search_row_has_only_search_controls(cx);
     for selector in ["ICON-DiffUnified", "ICON-DiffSplit"] {
         assert_only_in_row(cx, selector, "inspector-file-header", "file header");
     }
 
     click_at(cx, "inspector-changes-tab");
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_search_row_has_only_search_controls(cx);
     for selector in ["ICON-ChevronDownUp", "ICON-DiffUnified", "ICON-DiffSplit"] {
         assert_only_in_row(cx, selector, "inspector-changes-header", "changes header");
@@ -287,7 +297,9 @@ async fn narrow_changes_search_has_no_fold_or_diff_controls(cx: &mut TestAppCont
     cx.run_until_parked();
     draw(cx);
     open_changes_search(cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     let search_row = assert_bounds(cx, "inspector-search-row");
     assert!(
         search_row.size.width < px(560.),

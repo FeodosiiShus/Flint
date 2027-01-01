@@ -88,16 +88,23 @@ async fn cmd_f_in_the_changes_tab_finds_across_files_and_escape_gives_the_keyboa
     )
     .await;
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
 
     click_document(cx);
     cx.simulate_keystrokes("cmd-f");
     draw(cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_bounds(cx, "buffer-search-query");
     let query_handle = inspector.read_with(cx, |inspector, cx| {
-        inspector.toolbar.search_bar.read(cx).focus_handle(cx)
+        inspector
+            .placement
+            .toolbar
+            .search_bar
+            .read(cx)
+            .focus_handle(cx)
     });
     assert!(
         cx.update(|window, _| query_handle.is_focused(window)),
@@ -127,7 +134,9 @@ async fn cmd_f_in_the_changes_tab_finds_across_files_and_escape_gives_the_keyboa
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     draw(cx);
-    assert!(!inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(!inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert!(!has_bounds(cx, "buffer-search-query"));
     assert!(
         is_focused(&editor, cx),
@@ -168,7 +177,9 @@ async fn cmd_w_closes_the_active_tab(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::CloseSession);
     cx.run_until_parked();
     draw(cx);
-    inspector.read_with(cx, |inspector, _| assert_eq!(inspector.active_file, None));
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.open_tabs.file().map(Path::to_path_buf), None)
+    });
     assert_bounds(cx, "inspector-changes-tab");
 }
 
@@ -186,7 +197,7 @@ async fn next_change_goes_over_file_borders(cx: &mut TestAppContext) {
     )
     .await;
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
 
     click_at(cx, "inspector-next-change");
@@ -214,7 +225,7 @@ async fn collapse_all_folds_every_file_and_expand_all_opens_them(cx: &mut TestAp
     )
     .await;
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
 
     click_at(cx, "inspector-toggle-all-changes");
@@ -270,27 +281,34 @@ async fn switching_from_the_changes_tab_to_a_file_searches_the_file(cx: &mut Tes
     cx.simulate_input("needle");
     cx.run_until_parked();
     draw(cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
 
     click_at(cx, "inspector-file-tab-0");
     cx.run_until_parked();
     draw(cx);
     assert!(
-        inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)),
+        inspector.read_with(cx, |inspector, cx| inspector
+            .placement
+            .toolbar
+            .is_searching(cx)),
         "the search stays open on the file tab"
     );
     assert_eq!(
         inspector.read_with(cx, |inspector, cx| {
-            inspector.toolbar.search_bar.read(cx).query(cx)
+            inspector.placement.toolbar.search_bar.read(cx).query(cx)
         }),
         "needle"
     );
-    let file_editor = inspector.read_with(cx, |inspector, _| match &inspector.tabs[0].content {
-        FileContent::Loaded { editor, .. } => editor.clone(),
-        FileContent::Loading
-        | FileContent::Image(_)
-        | FileContent::Video(_)
-        | FileContent::Failed(_) => panic!("the file is loaded"),
+    let file_editor = inspector.read_with(cx, |inspector, _| {
+        match &inspector.open_tabs.tabs[0].content {
+            FileContent::Loaded { editor, .. } => editor.clone(),
+            FileContent::Loading
+            | FileContent::Image(_)
+            | FileContent::Video(_)
+            | FileContent::Failed(_) => panic!("the file is loaded"),
+        }
     });
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -355,7 +373,7 @@ async fn clicking_a_file_name_keeps_the_keyboard_in_the_panel(cx: &mut TestAppCo
             .clone()
     });
     let changes_editor = inspector.read_with(&window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     assert!(
         window.cx.update(|window, cx| {
@@ -393,7 +411,7 @@ async fn next_and_previous_change_unfold_the_file_they_go_to(cx: &mut TestAppCon
     )
     .await;
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let folded = |cx: &mut VisualTestContext| {
         inspector.read_with(cx, |_, cx| {
@@ -441,7 +459,9 @@ async fn search_keeps_the_panel_controls_in_the_header(cx: &mut TestAppContext) 
     click_document(cx);
     cx.simulate_keystrokes("cmd-f");
     draw(cx);
-    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(inspector.read_with(cx, |inspector, cx| {
+        inspector.placement.toolbar.is_searching(cx)
+    }));
     assert_bounds(cx, "ICON-DiffUnified");
     click_at(cx, "inspector-changes-tab");
     assert_bounds(cx, "ICON-DiffUnified");
@@ -501,21 +521,28 @@ async fn jetbrains_keys_in_the_files_find_field(cx: &mut TestAppContext) {
 
     let query = |cx: &mut VisualTestContext| {
         inspector.read_with(cx, |inspector, cx| {
-            inspector.toolbar.search_bar.read(cx).query(cx)
+            inspector.placement.toolbar.search_bar.read(cx).query(cx)
         })
     };
     let has_match = |cx: &mut VisualTestContext| {
         inspector.read_with(cx, |inspector, cx| {
-            inspector.toolbar.search_bar.read(cx).has_active_match()
+            inspector
+                .placement
+                .toolbar
+                .search_bar
+                .read(cx)
+                .has_active_match()
         })
     };
-    let editor = inspector.read_with(cx, |inspector, _| match &inspector.tabs[0].content {
-        FileContent::Loaded { editor, .. } => editor.clone(),
-        FileContent::Loading
-        | FileContent::Image(_)
-        | FileContent::Video(_)
-        | FileContent::Failed(_) => {
-            panic!("the file is loaded")
+    let editor = inspector.read_with(cx, |inspector, _| {
+        match &inspector.open_tabs.tabs[0].content {
+            FileContent::Loaded { editor, .. } => editor.clone(),
+            FileContent::Loading
+            | FileContent::Image(_)
+            | FileContent::Video(_)
+            | FileContent::Failed(_) => {
+                panic!("the file is loaded")
+            }
         }
     });
     let selected_line = |cx: &mut VisualTestContext| {

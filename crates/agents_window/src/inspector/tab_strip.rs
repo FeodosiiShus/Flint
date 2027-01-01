@@ -2,7 +2,7 @@ use super::*;
 
 impl Inspector {
     fn expand_button(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let (icon, label) = match self.layout {
+        let (icon, label) = match self.placement.layout {
             PanelLayout::Beside => (IconName::Maximize, "Expand Panel"),
             PanelLayout::Expanded => (IconName::Minimize, "Restore Panel"),
             PanelLayout::Covering => return None,
@@ -21,7 +21,8 @@ impl Inspector {
     }
 
     fn cut_tabs_fade(&self, window: &Window, cx: &Context<Self>) -> Option<ui::GradientFade> {
-        let remaining_scroll = self.tabs_scroll.max_offset().x + self.tabs_scroll.offset().x;
+        let remaining_scroll =
+            self.open_tabs.scroll.max_offset().x + self.open_tabs.scroll.offset().x;
         let shows_fade = remaining_scroll > px(0.)
             && !ui::has_background_image(ui::BackgroundImageTarget::EditorAndTools, window, cx);
         shows_fade.then(|| {
@@ -49,7 +50,7 @@ impl Inspector {
 
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let icon_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).unwrap_or(1.);
-        let shows_changes = self.active_file.is_none();
+        let shows_changes = self.open_tabs.shows_changes();
         let changes_color = ui::pill_tab_label_color(shows_changes, cx);
         let changes_close = Self::changes_close_button(icon_scale, cx);
         let changes_slot = if shows_changes {
@@ -57,14 +58,14 @@ impl Inspector {
         } else {
             TabCloseSlot::over_name(icon_scale)
         };
-        let changes_count =
-            (!self.changes.is_empty()).then(|| SharedString::from(self.changes.len().to_string()));
+        let changes_count = (!self.folder.changes.is_empty())
+            .then(|| SharedString::from(self.folder.changes.len().to_string()));
         let changes_tab = PillTab::new("inspector-changes-tab")
             .debug_selector(|| "inspector-changes-tab".into())
             .toggle_state(shows_changes)
             .close_slot(changes_slot.content(Some(changes_close)))
             .on_click(cx.listener(|this, _, window, cx| {
-                if this.active_file.is_some() {
+                if this.open_tabs.file().is_some() {
                     this.keep_focus_of_shown(window, cx);
                 }
                 this.show_changes(cx);
@@ -94,8 +95,8 @@ impl Inspector {
                     .into_any_element()
             });
 
-        let file_tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let is_active = self.active_file.as_ref() == Some(&tab.path);
+        let file_tabs = self.open_tabs.tabs.iter().enumerate().map(|(index, tab)| {
+            let is_active = self.open_tabs.file() == Some(tab.path.as_path());
             let color = ui::pill_tab_label_color(is_active, cx);
             let name = SharedString::from(
                 tab.path
@@ -165,8 +166,10 @@ impl Inspector {
                             .items_center()
                             .gap(ui::PILL_TAB_GAP)
                             .overflow_x_scroll()
-                            .track_scroll(&self.tabs_scroll)
-                            .when(!self.changes_tab_closed, |this| this.child(changes_tab))
+                            .track_scroll(&self.open_tabs.scroll)
+                            .when(self.open_tabs.shows_changes_tab(), |this| {
+                                this.child(changes_tab)
+                            })
                             .children(file_tabs),
                     )
                     .children(self.cut_tabs_fade(window, cx)),
@@ -186,7 +189,7 @@ impl Inspector {
                     )),
             )
             .child(div().flex_1().min_w_0())
-            .when(self.layout != PanelLayout::Beside, |this| {
+            .when(self.placement.layout != PanelLayout::Beside, |this| {
                 this.child(named(
                     "inspector-close",
                     CloseButton::new("inspector-close", CloseButtonSize::Header)

@@ -26,6 +26,24 @@ const TREE_HEADER_MIN_WIDTH: f32 = 128.;
 struct DraggedTreeEdge;
 
 #[derive(Clone, Copy, Default)]
+/// How a row stands: shown as the open file, ignored, or gone.
+struct RowFlags {
+    active: bool,
+    ignored: bool,
+    deleted: bool,
+}
+
+struct RowPlacement<'a> {
+    path: &'a Path,
+    is_directory: bool,
+    appearance: RowAppearance,
+}
+
+struct RowMenuPlace<'a> {
+    path: &'a Path,
+    is_directory: bool,
+}
+
 struct RowAppearance {
     focused: bool,
     marked: bool,
@@ -50,7 +68,7 @@ impl Inspector {
         let rows = self.tree_rows();
         let header = self.render_tree_header(width, window, cx);
         let show_counts = width >= px(TREE_COUNTS_MIN_WIDTH);
-        let show_indent_guides = self.file_tree.show_indent_guides;
+        let show_indent_guides = self.files.tree.show_indent_guides;
         let rows_for_indent = rows.clone();
         let rows_for_list = rows;
         let panel = div()
@@ -61,7 +79,7 @@ impl Inspector {
             .h_full()
             .w(width)
             .key_context(self.tree_key_context(window, cx))
-            .track_focus(&self.file_tree.focus_handle)
+            .track_focus(&self.files.tree.focus_handle)
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<DraggedTreeEdge>, window, cx| {
                     this.drag_tree_edge(event, window, cx);
@@ -115,7 +133,7 @@ impl Inspector {
                                             .collect::<Vec<_>>()
                                     }),
                                 )
-                                .track_scroll(&self.file_tree.tree_scroll)
+                                .track_scroll(&self.files.tree.tree_scroll)
                                 .size_full()
                                 .pt(px(8.))
                                 .pb(px(8.));
@@ -154,15 +172,16 @@ impl Inspector {
     }
 
     fn select_opened_file_from_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.active_file.clone()
-            && !self.file_tree.filter_query.trim().is_empty()
+        if let Some(path) = self.open_tabs.file().map(Path::to_path_buf)
+            && !self.files.tree.filter_query.trim().is_empty()
             && !self
-                .file_tree
+                .files
+                .tree
                 .filter_results
                 .iter()
                 .any(|result| result.path == path)
         {
-            self.file_tree.filter_editor.update(cx, |editor, cx| {
+            self.files.tree.filter_editor.update(cx, |editor, cx| {
                 editor.set_text("", window, cx);
             });
             self.set_filter(String::new(), cx);
@@ -171,8 +190,8 @@ impl Inspector {
     }
 
     fn tree_header_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ContextMenu> {
-        let changed_only = self.file_tree.changed_only;
-        let has_opened = self.active_file.is_some();
+        let changed_only = self.files.tree.changed_only;
+        let has_opened = self.open_tabs.file().is_some();
         let inspector = cx.weak_entity();
         let toggle = inspector.clone();
         let select = inspector.clone();
@@ -222,9 +241,9 @@ impl Inspector {
             .aria_label("Hide Files")
             .tooltip(Tooltip::text("Hide Files"))
             .on_click(cx.listener(|this, _, window, cx| this.forget_tree_request(window, cx)));
-        let filter = search_field(&self.file_tree.filter_editor, Some(clear), window, cx).w_full();
-        let changed_only = self.file_tree.changed_only;
-        let has_opened = self.active_file.is_some();
+        let filter = search_field(&self.files.tree.filter_editor, Some(clear), window, cx).w_full();
+        let changed_only = self.files.tree.changed_only;
+        let has_opened = self.open_tabs.file().is_some();
         let narrow = width < px(TREE_HEADER_MIN_WIDTH);
         let mut buttons = h_flex()
             .flex_none()
@@ -389,7 +408,7 @@ impl Inspector {
                 .child(tree_message(text.clone(), *depth))
                 .into_any_element(),
             TreeRow::Loading { text, depth } => {
-                if self.loading.placeholder_visible() {
+                if self.open_tabs.loading.placeholder_visible() {
                     tree_loading(*text, *depth).into_any_element()
                 } else {
                     tree_message("", *depth).into_any_element()
@@ -414,8 +433,15 @@ impl Inspector {
         else {
             unreachable!()
         };
-        let appearance = self.row_appearance(path, false, *ignored, false);
-        let title = relative_path(path, &self.directory);
+        let appearance = self.row_appearance(
+            path,
+            RowFlags {
+                active: false,
+                ignored: *ignored,
+                deleted: false,
+            },
+        );
+        let title = relative_path(path, &self.session.directory);
         let status = if *ignored {
             "Ignored"
         } else if *changed {
@@ -470,11 +496,13 @@ impl Inspector {
             })
             .on_click(row_click_handler(path, true, cx));
         self.finish_row(
-            path,
+            RowPlacement {
+                path,
+                is_directory: true,
+                appearance,
+            },
             content,
             move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
-            appearance,
-            true,
             cx,
         )
     }
@@ -497,8 +525,15 @@ impl Inspector {
         else {
             unreachable!()
         };
-        let appearance = self.row_appearance(path, true, *ignored, *deleted);
-        let title = relative_path(path, &self.directory);
+        let appearance = self.row_appearance(
+            path,
+            RowFlags {
+                active: true,
+                ignored: *ignored,
+                deleted: *deleted,
+            },
+        );
+        let title = relative_path(path, &self.session.directory);
         let text_color = if *ignored {
             Color::Ignored
         } else if let Some(color) = status {
@@ -530,7 +565,7 @@ impl Inspector {
                     .when(*deleted, |label| label.strikethrough())
                     .truncate(),
             );
-        let note_count = self.changes_view.read(cx).note_count_for_path(path);
+        let note_count = self.folder.view.read(cx).note_count_for_path(path);
         let content = attach_row_end(
             content,
             row_end_slot(
@@ -545,11 +580,13 @@ impl Inspector {
         );
         let content = content.on_click(row_click_handler(path, false, cx));
         self.finish_row(
-            path,
+            RowPlacement {
+                path,
+                is_directory: false,
+                appearance,
+            },
             content,
             move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
-            appearance,
-            false,
             cx,
         )
     }
@@ -573,8 +610,15 @@ impl Inspector {
         else {
             unreachable!()
         };
-        let appearance = self.row_appearance(path, true, *ignored, false);
-        let title = relative_path(path, &self.directory);
+        let appearance = self.row_appearance(
+            path,
+            RowFlags {
+                active: true,
+                ignored: *ignored,
+                deleted: false,
+            },
+        );
+        let title = relative_path(path, &self.session.directory);
         let meta = tooltip_meta(
             status_word(*status, *ignored, false),
             (*added, *removed),
@@ -609,7 +653,7 @@ impl Inspector {
                     .color(Color::Muted)
                     .truncate(),
             );
-        let note_count = self.changes_view.read(cx).note_count_for_path(path);
+        let note_count = self.folder.view.read(cx).note_count_for_path(path);
         let content = attach_row_end(
             content,
             row_end_slot(
@@ -624,47 +668,42 @@ impl Inspector {
         );
         let content = content.on_click(row_click_handler(path, false, cx));
         self.finish_row(
-            path,
+            RowPlacement {
+                path,
+                is_directory: false,
+                appearance,
+            },
             content,
             move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
-            appearance,
-            false,
             cx,
         )
     }
 
-    fn row_appearance(
-        &self,
-        path: &Path,
-        active: bool,
-        ignored: bool,
-        deleted: bool,
-    ) -> RowAppearance {
+    fn row_appearance(&self, path: &Path, flags: RowFlags) -> RowAppearance {
         RowAppearance {
-            focused: self.file_tree.selection.focused.as_deref() == Some(path),
-            marked: self.file_tree.selection.marked.contains(path),
-            active: active && self.active_file.as_deref() == Some(path),
-            ignored,
-            deleted,
+            focused: self.files.tree.selection.focused.as_deref() == Some(path),
+            marked: self.files.tree.selection.marked.contains(path),
+            active: flags.active && self.open_tabs.file() == Some(path),
+            ignored: flags.ignored,
+            deleted: flags.deleted,
         }
     }
 
     fn finish_row(
         &self,
-        path: &Path,
+        placement: RowPlacement<'_>,
         content: ListItem,
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-        appearance: RowAppearance,
-        is_directory: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = self.row_with_menu(path, is_directory, content, tooltip, cx);
-        wrap_tree_row(
+        let RowPlacement {
             path,
-            content,
+            is_directory,
             appearance,
-            self.drag_paths(path, appearance.marked),
-        )
+        } = placement;
+        let marked = appearance.marked;
+        let content = self.row_with_menu(RowMenuPlace { path, is_directory }, content, tooltip, cx);
+        wrap_tree_row(path, content, appearance, self.drag_paths(path, marked))
     }
 
     fn drag_paths(&self, path: &Path, is_marked: bool) -> Vec<PathBuf> {
@@ -677,16 +716,17 @@ impl Inspector {
 
     fn row_with_menu(
         &self,
-        path: &Path,
-        is_directory: bool,
+        place: RowMenuPlace<'_>,
         content: ListItem,
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let RowMenuPlace { path, is_directory } = place;
         let inspector = cx.weak_entity();
         let menu_path = path.to_path_buf();
         let show_tooltip = self
-            .open_tree_menu
+            .files
+            .open_menu
             .as_ref()
             .is_none_or(|menu| !menu.is_upgradable());
         right_click_menu::<ContextMenu>(SharedString::from(format!(
@@ -704,15 +744,16 @@ impl Inspector {
             inspector
                 .update(cx, |this, cx| {
                     let menu = this.tree_row_menu(&menu_path, is_directory, window, cx);
-                    this.open_tree_menu = Some(menu.downgrade());
+                    this.files.tree_menu(menu.downgrade());
                     let menu_id = menu.entity_id();
                     cx.subscribe(&menu, move |this, _, _: &DismissEvent, cx| {
                         if this
-                            .open_tree_menu
+                            .files
+                            .open_menu
                             .as_ref()
                             .is_some_and(|open| open.entity_id() == menu_id)
                         {
-                            this.open_tree_menu = None;
+                            this.files.open_menu = None;
                             cx.notify();
                         }
                     })
@@ -726,7 +767,8 @@ impl Inspector {
     }
 
     fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
-        self.file_tree
+        self.files
+            .tree
             .change_stats
             .folders
             .get(directory)

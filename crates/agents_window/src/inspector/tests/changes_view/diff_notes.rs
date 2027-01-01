@@ -211,7 +211,8 @@ pub(super) fn note_handles(
 ) -> (gpui::FocusHandle, gpui::FocusHandle) {
     inspector.read_with(cx, |i, cx| {
         let n = i
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .diff_notes
             .notes
@@ -230,7 +231,8 @@ pub(super) fn diff_editor_is_focused(
 ) -> bool {
     let focus = inspector.read_with(cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)
@@ -715,7 +717,8 @@ pub(super) async fn the_left_column_in_split_offers_a_note(cx: &mut gpui::TestAp
 
     let lhs = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)
@@ -761,7 +764,7 @@ pub(super) async fn the_left_column_in_split_offers_a_note(cx: &mut gpui::TestAp
     assert_bounds(&mut window.cx, "MENU_ITEM-Add Note");
 
     let splittable = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     splittable.update_in(&mut window.cx, |editor, window, cx| {
         editor.toggle_split(&editor::ToggleSplitDiff, window, cx);
@@ -826,7 +829,8 @@ pub(super) async fn a_note_survives_switching_between_split_and_unified(
         open_diff_with_notes_in_style(cx, true, DiffViewStyle::Split, tree, &changes).await;
     let rhs = inspector.read_with(&mut window.cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)
@@ -850,7 +854,7 @@ pub(super) async fn a_note_survives_switching_between_split_and_unified(
     assert_bounds(&mut window.cx, "inspector-diff-note");
 
     let splittable = inspector.read_with(&mut window.cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     splittable.update_in(&mut window.cx, |editor, window, cx| {
         editor.toggle_split(&editor::ToggleSplitDiff, window, cx);

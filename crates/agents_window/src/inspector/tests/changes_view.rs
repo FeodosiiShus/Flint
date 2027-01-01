@@ -69,7 +69,7 @@ fn lhs_position_of_line(
 ) -> gpui::Point<gpui::Pixels> {
     let bounds = assert_bounds(cx, "inspector-changes-document");
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let lhs = editor.read_with(cx, |editor, _| {
         editor
@@ -104,7 +104,7 @@ fn lhs_position_of_line(
 
 fn rhs_editor(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) -> Entity<editor::Editor> {
     let changes = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     changes.read_with(cx, |editor, _| editor.rhs_editor().clone())
 }
@@ -262,7 +262,7 @@ fn lhs_gutter_position_of_line(
 ) -> gpui::Point<gpui::Pixels> {
     let bounds = assert_bounds(cx, "inspector-changes-document");
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let lhs = editor.read_with(cx, |editor, _| {
         editor
@@ -481,7 +481,7 @@ async fn updating_one_file_keeps_scroll_selection_and_fold_of_another(cx: &mut T
     draw(cx);
     let scrolled = scroll_y(
         &inspector.read_with(cx, |inspector, cx| {
-            inspector.changes_view.read(cx).editor().clone()
+            inspector.folder.view.read(cx).editor().clone()
         }),
         cx,
     );
@@ -494,7 +494,7 @@ async fn updating_one_file_keeps_scroll_selection_and_fold_of_another(cx: &mut T
     );
     draw(cx);
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     assert_eq!(scroll_y(&editor, cx), scrolled);
     assert!(rhs.read_with(cx, |rhs, cx| rhs.is_buffer_folded(notes_id, cx)));
@@ -543,7 +543,11 @@ async fn new_emptied_and_deleted_files_show_their_lines(cx: &mut TestAppContext)
         changed_file("deleted.rs", Some("deleted line\n"), ""),
     ];
     inspector.update(cx, |inspector, _| {
-        inspector.file_tree.deleted_files.insert(path("deleted.rs"));
+        inspector
+            .files
+            .tree
+            .deleted_files
+            .insert(path("deleted.rs"));
     });
     set_inspector_changes(&inspector, files, cx);
     draw(cx);
@@ -589,7 +593,7 @@ async fn revealing_a_file_puts_its_header_at_the_top(cx: &mut TestAppContext) {
     let row =
         header_row_for_file(&inspector, &path("znotes.md"), cx).expect("the file has a header");
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let scroll_top = scroll_y(&editor, cx);
     assert!(
@@ -624,7 +628,7 @@ async fn revealing_a_file_that_is_not_loaded_yet_happens_once_it_loads(cx: &mut 
         changed_file("znotes.md", None, &notes_text),
     ];
     inspector.update(cx, |inspector, cx| {
-        inspector.changes = files.clone();
+        inspector.folder.changes = files.clone();
         inspector.sync_changes();
         cx.notify();
     });
@@ -637,7 +641,7 @@ async fn revealing_a_file_that_is_not_loaded_yet_happens_once_it_loads(cx: &mut 
     let row =
         header_row_for_file(&inspector, &path("znotes.md"), cx).expect("the file has a header");
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let scroll_top = scroll_y(&editor, cx);
     assert!(
@@ -679,6 +683,7 @@ async fn clicking_a_file_name_opens_its_tab_at_that_line(cx: &mut TestAppContext
     );
     let tab = inspector.read_with(cx, |inspector, _| {
         inspector
+            .open_tabs
             .tabs
             .iter()
             .find(|tab| tab.path == path("src/main.rs"))
@@ -887,7 +892,7 @@ async fn a_note_file_in_split_view_keeps_both_columns_aligned(cx: &mut TestAppCo
     set_inspector_changes(&inspector, vec![note, changed], cx);
     draw(cx);
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     let (lhs, rhs) = editor.read_with(cx, |editor, _| {
         (
@@ -933,7 +938,7 @@ async fn right_click_in_the_new_left_column_shows_the_menu(cx: &mut TestAppConte
     cx.run_until_parked();
     draw(cx);
     let editor = inspector.read_with(cx, |inspector, cx| {
-        inspector.changes_view.read(cx).editor().clone()
+        inspector.folder.view.read(cx).editor().clone()
     });
     assert!(
         editor.read_with(cx, |editor, _| editor.is_split()),

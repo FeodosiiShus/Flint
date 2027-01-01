@@ -285,7 +285,8 @@ fn diff_line_position(
     let bounds = assert_bounds(cx, "inspector-changes-document");
     let rhs = inspector.read_with(cx, |inspector, cx| {
         inspector
-            .changes_view
+            .folder
+            .view
             .read(cx)
             .editor()
             .read(cx)

@@ -9,7 +9,7 @@ use ui::{ContextMenu, ContextMenuEntry};
 use util::ResultExt as _;
 
 use super::Inspector;
-use super::changes_view::{ChangesView, extend_inspector_path_menu};
+use super::changes_view::{ChangesView, PathMenuRequest, extend_inspector_path_menu};
 use crate::thread_view::{attachments::Attachment, relative_path};
 
 actions!(
@@ -20,22 +20,32 @@ actions!(
     ]
 );
 
+/// The diff view and panel whose context menu this is, and which version.
+pub(super) struct DiffMenuTargets {
+    pub(super) view: WeakEntity<ChangesView>,
+    pub(super) inspector: WeakEntity<Inspector>,
+    pub(super) is_new_version: bool,
+}
+
 pub(super) fn custom_context_menu(
     editor: &mut Editor,
     point: editor::DisplayPoint,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    _is_new_version: bool,
+    targets: DiffMenuTargets,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
+    let DiffMenuTargets {
+        view,
+        inspector,
+        is_new_version: _is_new_version,
+    } = targets;
     let snapshot = editor.display_snapshot(cx);
     let point = snapshot.display_point_to_point(point, Bias::Right);
     let (buffer, _) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
     let path = buffer_path(buffer, &view, cx)?;
     let directory = inspector
         .upgrade()
-        .map(|inspector| inspector.read(cx).directory.clone());
+        .map(|inspector| inspector.read(cx).session.directory.clone());
     let (line, has_selection, comment) =
         diff_comment(editor, &snapshot, point, &view, directory.as_deref(), cx);
     let anchor_point = if has_selection {
@@ -73,7 +83,16 @@ pub(super) fn custom_context_menu(
             editor_entity,
             view.clone(),
         );
-        extend_inspector_path_menu(menu.separator(), &path, &inspector, true, Some(line), cx)
+        extend_inspector_path_menu(
+            menu.separator(),
+            PathMenuRequest {
+                path: &path,
+                inspector: &inspector,
+                include_copy_path: true,
+                row: Some(line),
+            },
+            cx,
+        )
     }))
 }
 
@@ -87,7 +106,7 @@ pub(super) fn add_note_at_cursor(
     let Some(inspector) = inspector_entity else {
         return;
     };
-    let directory = inspector.read(cx).directory.clone();
+    let directory = inspector.read(cx).session.directory.clone();
     // The editor is being updated by its own action dispatch: its display
     // map is a separate entity, so snapshot that instead of the editor.
     let display_map = editor_entity.read_with(cx, |editor, _app| editor.display_map.clone());
@@ -482,7 +501,8 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) {
         let Some(composer) = self
-            .file_tree
+            .files
+            .tree
             .composer
             .as_ref()
             .and_then(|composer| composer.upgrade())
@@ -507,7 +527,7 @@ impl Inspector {
 
     pub(super) fn send_diff_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let notes_count = {
-            let view = self.changes_view.read(cx);
+            let view = self.folder.view.read(cx);
             let saved = view
                 .diff_notes
                 .notes
@@ -525,12 +545,13 @@ impl Inspector {
             return;
         }
         let Some(composer) = self
-            .file_tree
+            .files
+            .tree
             .composer
             .as_ref()
             .and_then(|composer| composer.upgrade())
         else {
-            self.thread.update(cx, |thread, _cx| {
+            self.session.thread.update(cx, |thread, _cx| {
                 thread.push_notice(
                     "The notes were not sent: the message field is not available.",
                     true,
@@ -539,7 +560,7 @@ impl Inspector {
             return;
         };
         if !composer.read(cx).can_send(cx) {
-            self.thread.update(cx, |thread, _cx| {
+            self.session.thread.update(cx, |thread, _cx| {
                 thread.push_notice(
                     "The notes were not sent: this session cannot take a message now.",
                     true,
@@ -550,7 +571,8 @@ impl Inspector {
         // `take_diff_notes_for_send` must remove the note blocks from the diff
         // before it drains them, so a sent note cannot linger or be sent twice.
         let notes = self
-            .changes_view
+            .folder
+            .view
             .update(cx, |view, cx| view.take_diff_notes_for_send(cx));
         if notes.is_empty() {
             return;
@@ -562,9 +584,10 @@ impl Inspector {
             .join("\n\n");
         // One message after the running turn (or at once when idle), through
         // the thread's own send path; the draft in the field is not touched.
-        self.thread
+        self.session
+            .thread
             .update(cx, |thread, cx| thread.send_after_turn(message, cx));
-        self.changes_view.update(cx, |view, cx| {
+        self.folder.view.update(cx, |view, cx| {
             view.focus_diff_editor(window, cx);
         });
         cx.notify();

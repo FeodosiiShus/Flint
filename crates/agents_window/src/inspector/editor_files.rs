@@ -62,7 +62,7 @@ pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {
 impl Inspector {
     /// An editor window can open while the panel is on screen, and its files count as well.
     pub(super) fn follow_new_editors(&self, cx: &mut Context<Self>) -> Subscription {
-        let changes = self.disk_sync.changes.clone();
+        let changes = self.disk.changes.clone();
         // It is among the editors only once it is made, which is when the change is taken.
         cx.observe_new(move |_: &mut Workspace, _, _| {
             changes.add(|changes| changes.editor_files = true)
@@ -70,10 +70,10 @@ impl Inspector {
     }
 
     pub(super) fn sync_editor_files(&mut self, cx: &mut Context<Self>) {
-        if !self.disk_sync.is_watching() {
+        if !self.disk.is_watching() {
             return;
         }
-        let mut previous = std::mem::take(&mut self.disk_sync.editor_files);
+        let mut previous = std::mem::take(&mut self.disk.editor_files);
         let mut current = EditorFiles::default();
         for workspace in editor_workspaces(cx) {
             let project = workspace.read(cx).project().clone();
@@ -81,7 +81,7 @@ impl Inspector {
             let closing = previous.workspaces.remove(&id).unwrap_or_else(|| {
                 // Something else can keep its buffers for longer.
                 cx.observe_release(&workspace, |this, _, _| {
-                    for tab in &this.tabs {
+                    for tab in &this.open_tabs.tabs {
                         this.file_changed_in_editor(tab.path.clone());
                     }
                 })
@@ -94,16 +94,15 @@ impl Inspector {
                 .unwrap_or_else(|| {
                     cx.subscribe(&store, |this, _, event, _| match event {
                         BufferStoreEvent::BufferAdded(_)
-                        | BufferStoreEvent::BufferChangedFilePath { .. } => this
-                            .disk_sync
-                            .changes
-                            .add(|changes| changes.editor_files = true),
+                        | BufferStoreEvent::BufferChangedFilePath { .. } => {
+                            this.disk.changes.add(|changes| changes.editor_files = true)
+                        }
                         BufferStoreEvent::SharedBufferClosed(..)
                         | BufferStoreEvent::BufferDropped(_) => {}
                     })
                 });
             current.projects.insert(store.entity_id(), subscription);
-            for tab in &self.tabs {
+            for tab in &self.open_tabs.tabs {
                 let Some(buffer) = buffer_of(&project, &tab.path, cx) else {
                     continue;
                 };
@@ -117,7 +116,7 @@ impl Inspector {
                 current.buffers.insert(key, subscriptions);
             }
         }
-        self.disk_sync.editor_files = current;
+        self.disk.editor_files = current;
     }
 
     fn follow_buffer(
@@ -150,7 +149,7 @@ impl Inspector {
     }
 
     fn file_changed_in_editor(&self, path: PathBuf) {
-        self.disk_sync.changes.add(|changes| {
+        self.disk.changes.add(|changes| {
             changes.files.insert(path);
         });
     }
