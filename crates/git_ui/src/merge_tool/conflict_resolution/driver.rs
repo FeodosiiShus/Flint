@@ -279,21 +279,26 @@ pub(super) type OpenDialog = Rc<dyn Fn(ConflictsDialogRequest, &mut App)>;
 pub(super) type NotifyHandler = Rc<dyn Fn(BranchNotice, &mut App)>;
 pub(crate) type ResolveAgain = Rc<dyn Fn(&mut Window, &mut App)>;
 
+pub(super) type SaveDocuments = Rc<dyn Fn(&mut App) -> Task<()>>;
+
 #[derive(Clone)]
 pub(super) struct DriverEffects {
     pub(super) open_dialog: OpenDialog,
     pub(super) notify: NotifyHandler,
+    pub(super) save_documents: SaveDocuments,
 }
 
 impl DriverEffects {
     fn production(context: &ConflictContext) -> Self {
         let branch_context =
             BranchContext::new(context.workspace.clone(), context.repository.clone());
+        let saving_context = branch_context.clone();
         Self {
             open_dialog: Rc::new(open_conflicts_dialog),
             notify: Rc::new(move |notice: BranchNotice, cx: &mut App| {
                 branch_context.notify(notice, cx)
             }),
+            save_documents: Rc::new(move |cx: &mut App| saving_context.save_documents(cx)),
         }
     }
 }
@@ -789,6 +794,8 @@ impl Resolver {
     }
 
     async fn continue_rebase(&self, cx: &mut AsyncApp) -> bool {
+        let saving = cx.update(|app| (self.effects.save_documents)(app));
+        saving.await;
         let mut action = RebaseAction::Continue;
         loop {
             match self.run_rebase(action, cx).await {

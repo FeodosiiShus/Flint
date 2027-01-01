@@ -47,6 +47,8 @@ const CHERRY_PICK_CONTINUE_SUCCESS_TITLE: &str = "Cherry-pick continue successfu
 const CHERRY_PICK_CONTINUE_FAILED_TITLE: &str = "Continue cherry-pick failed";
 const CHERRY_PICK_PERFORMED_WITH_CONFLICTS_TITLE: &str = "Cherry-pick was performed with conflicts";
 const UNRESOLVED_CONFLICTS_TEXT: &str = "There are unresolved conflicts in the working tree.";
+const UNSTAGED_CHANGES_TEXT: &str =
+    "There are unstaged changes in the working tree. Stage the resolved files and continue again.";
 const SHORT_SHA_LENGTH: usize = 8;
 const APPLIED_COMMIT_LIMIT: usize = 1000;
 
@@ -313,9 +315,11 @@ async fn abort_operation_flow(
 }
 
 fn continue_cherry_pick(context: BranchContext, window: &mut Window, cx: &mut App) {
+    let saving = context.save_documents(cx);
     let progress = context.start_progress(CHERRY_PICK_CONTINUE_PROGRESS_TITLE, cx);
     window
         .spawn(cx, async move |cx| {
+            saving.await;
             if let Err(error) = continue_cherry_pick_flow(&context, cx).await {
                 integrate::notify_failure(&context, CHERRY_PICK_CONTINUE_FAILED_TITLE, &error, cx);
             }
@@ -333,6 +337,26 @@ pub(super) fn applied_commits_message(commits: &[(String, String)]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+async fn has_unstaged_tracked_changes(
+    context: &BranchContext,
+    cx: &mut AsyncWindowContext,
+) -> bool {
+    let status = context
+        .repository
+        .update(cx, |repository, _| repository.has_unstaged_changes());
+    match status.await {
+        Ok(Ok(has_unstaged)) => has_unstaged,
+        Ok(Err(error)) => {
+            log::warn!("could not check for unstaged changes: {error:#}");
+            false
+        }
+        Err(error) => {
+            log::warn!("could not check for unstaged changes: {error:#}");
+            false
+        }
+    }
 }
 
 async fn continue_cherry_pick_flow(
@@ -360,6 +384,16 @@ async fn continue_cherry_pick_flow(
                 integrate::notify(context, notice, cx);
                 return Ok(());
             }
+        }
+        // `git cherry-pick --continue` would commit only the staged text and
+        // leave a late edit behind without a word, so refuse while a file it
+        // would commit differs from the index. An unstaged change to a file
+        // that was never staged stays unstaged, as git leaves it.
+        if has_unstaged_tracked_changes(context, cx).await {
+            let notice = BranchNotice::warning(UNSTAGED_CHANGES_TEXT)
+                .title(CHERRY_PICK_CONTINUE_FAILED_TITLE);
+            integrate::notify(context, notice, cx);
+            return Ok(());
         }
         let receiver = context
             .repository
@@ -801,6 +835,13 @@ async fn advance_rebase(
     action: RebaseAction,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
+    // Continue commits the staged text, so saving first makes a late edit
+    // visible to git wherever this is reached from; Skip and Abort reset
+    // files and must not save.
+    if matches!(action, RebaseAction::Continue) {
+        let saving = cx.update(|_, app| context.save_documents(app))?;
+        saving.await;
+    }
     let report = &RebaseReport {
         stash: stash_of_current_operation(context, cx).await,
         ..report.clone()

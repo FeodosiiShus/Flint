@@ -13,6 +13,7 @@ mod parked_repositories;
 pub mod pending_op;
 mod recent_edits;
 mod remote_reset;
+mod tracked_changes;
 use console_content_type::{console_content_type_from_proto, console_content_type_to_proto};
 use local_repository::RepositoryLocation;
 use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
