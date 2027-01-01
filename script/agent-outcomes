@@ -10,7 +10,8 @@ the observation: what was merged or ran after it doesn't count. Times are UTC, s
 A pull request belongs to an attempt if it closes the issue and either its text names the run
 (script/agent-merge writes that) or its branch is the one that the run began. An issue counts as
 merged if such a pull request of one of its attempts was merged by --until, whoever merged it. An attempt
-that ended with a pull request which only a person may merge says so, also after somebody did.
+that ended with a pull request which only a person may merge says so, also after somebody did. Where no
+round passed, the reason is what the last of them said about itself.
 
 --timing adds where the time of the attempts went, from the times that GitHub has for jobs and steps.
 """
@@ -28,6 +29,10 @@ from datetime import datetime, timedelta
 MOST = 1000
 # What script/agent-merge says about a change that only a person may merge. Older runs said the second.
 FOR_A_PERSON = re.compile(r"Human review required: |The change isn't merged: .* Somebody has to read it\.")
+# What script/agent-publish says about a round that didn't pass. Its job is green, and the merge that fails after
+# it says nothing but the name of its step.
+ROUND_FAILED = "The round didn't pass: "
+NOTHING_PASSED = "Find the round that passed"
 
 
 def gh(*arguments):
@@ -128,6 +133,17 @@ def failures_of(attempt):
         yield job["name"].split(" / ", 1)[-1], messages
 
 
+def said_by_a_round(attempt):
+    """The job and the words of the last round that says why it didn't pass, or None."""
+    for job in sorted(attempt["jobs"], key=lambda job: job["started_at"], reverse=True):
+        if part_of(job)[2] != PUBLISHER:
+            continue
+        for note in notes_of(job["id"]):
+            if note["message"].startswith(ROUND_FAILED):
+                return job["name"].split(" / ", 1)[-1], note["message"].split("\n")[0]
+    return None
+
+
 def merge_ended(attempt, conclusion):
     return any(re.search("(^| / )Merge( again)?$", job["name"]) and job["conclusion"] == conclusion for job in attempt["jobs"])
 
@@ -140,6 +156,8 @@ def reason_for(attempt, until, merged):
         return ""
     handed_over, failed = [], []
     for title, messages in failures_of(attempt):
+        if messages == [NOTHING_PASSED] and (said := said_by_a_round(attempt)):
+            title, messages = said[0], [said[1]]
         handed_over += [f"waits for a person: {text}" for text in messages if FOR_A_PERSON.match(text)]
         others = [text for text in messages if not FOR_A_PERSON.match(text)]
         if others or not messages:
