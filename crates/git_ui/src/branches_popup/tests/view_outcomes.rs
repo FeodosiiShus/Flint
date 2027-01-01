@@ -192,14 +192,16 @@ async fn type_commit_message(fixture: &mut PopupFixture, message: &str) {
                     .active_repository
                     .as_ref()
                     .and_then(|repository| repository.read(cx).commit_message_buffer().cloned())
-                    .is_some_and(|buffer| buffer == panel.commit_message_buffer(cx))
+                    .is_some_and(|buffer| buffer == panel.commit_message.buffer().clone())
             })
         })
         .await;
     fixture.fixture.cx.run_until_parked();
     panel.update(&mut fixture.fixture.cx, |panel, cx| {
         panel
-            .commit_message_buffer(cx)
+            .commit_message
+            .buffer()
+            .clone()
             .update(cx, |buffer, cx| buffer.set_text(message, cx));
     });
     fixture.fixture.cx.run_until_parked();
@@ -413,7 +415,7 @@ async fn commit_from_the_popup_opens_the_commit_dialog_and_commits(cx: &mut Test
         fixture
             .fixture
             .wait_for("the changed files", |f| {
-                panel.read_with(&f.cx, |panel, _| panel.status_entries.len() == 1)
+                panel.read_with(&f.cx, |panel, _| panel.changes.entries().len() == 1)
             })
             .await;
     }
