@@ -193,19 +193,29 @@ async function main() {
     };
   }
 
+  function sameModuleChain(a, b) {
+    return a.length === b.length && a.every((segment, index) => segment === b[index]);
+  }
+
   // Whether this `impl` is for the type `name` declared in `declarationModule`:
   // its path resolves to that module. Where either file cannot be placed in
-  // the module graph at all, a bare name counts only when the crate declares
-  // that name once, so two types of the same name anywhere in the crate
-  // refute it. `impl_` is in the declaration's own file when the module is
-  // unavailable, so a sibling impl in that file still counts.
-  function implMatches(impl_, uses, name, declarationModule, declarationFile, implFile, fileModule, placed) {
+  // the module graph at all, a same-file bare impl counts only when it stands
+  // in the declaration's own inline-module chain, and any other impl counts
+  // only when the crate declares that name once, so two types of the same
+  // name anywhere in the crate refute those fallbacks.
+  function implMatches(impl_, uses, name, declarationModule, declarationLine, declarationFile, implFile, fileModule, placed) {
     if (declarationModule !== null && placed) {
       const placedImpl = { ...impl_, module: [...fileModule, ...impl_.module] };
       const placedUses = uses.map((entry) => ({ ...entry, module: [...fileModule, ...entry.module] }));
       return implMatchesDeclaration(placedImpl, declarationModule, placedUses);
     }
-    return implFile === declarationFile || typeResolver.declaredOnceInCrate(declarationFile, name);
+    if (impl_.path.length === 1 && implFile === declarationFile) {
+      const inline = typeResolver.inlineModuleOfDeclaration(declarationFile, name, declarationLine);
+      if (inline !== null && sameModuleChain(inline, impl_.module)) {
+        return true;
+      }
+    }
+    return typeResolver.declaredOnceInCrate(declarationFile, name);
   }
 
   // A changed file counts for this type only when it belongs to the same
@@ -255,6 +265,7 @@ async function main() {
             parsed.uses,
             name,
             declarationModule,
+            place.line,
             place.file,
             file,
             parsed.fileModule,

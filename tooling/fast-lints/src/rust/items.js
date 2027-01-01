@@ -366,6 +366,10 @@ function dedupePaths(paths) {
  * segment is tried from the current module, from the crate root, and through
  * an import of that name in `uses`.
  */
+function sameModule(a, b) {
+  return a.length === b.length && a.every((segment, index) => segment === b[index]);
+}
+
 export function modulePathCandidates(contextModule, segments, uses, seen = new Set()) {
   if (segments.length === 0) {
     return [contextModule];
@@ -392,6 +396,11 @@ export function modulePathCandidates(contextModule, segments, uses, seen = new S
     if (imported.glob || imported.local !== first || seen.has(imported)) {
       continue;
     }
+    // An import brings its name into the module it stands in only; resolving a
+    // path written in another module through it would name the wrong type.
+    if (!sameModule(imported.module, contextModule)) {
+      continue;
+    }
     const nextSeen = new Set(seen);
     nextSeen.add(imported);
     for (const base of modulePathCandidates(imported.module, imported.path, uses, nextSeen)) {
@@ -406,6 +415,9 @@ export function implTargetModules(impl_, uses) {
   if (impl_.path.length === 1) {
     const candidates = [[...impl_.module]];
     for (const imported of uses) {
+      if (!sameModule(imported.module, impl_.module)) {
+        continue;
+      }
       if (imported.glob) {
         candidates.push(...modulePathCandidates(imported.module, imported.path, uses, new Set([imported])));
       } else if (imported.local === impl_.name) {

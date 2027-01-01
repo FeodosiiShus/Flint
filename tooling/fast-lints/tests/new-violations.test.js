@@ -443,6 +443,103 @@ test("a same-named type in another crate does not make this one new", () => {
   );
 });
 
+test("a crate with a lib path resolves impls by module, not by name", () => {
+  const methods = (count) =>
+    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
+  const implFile = (path, count) => `impl ${path} {\n${methods(count)}}\n`;
+  inRepo(
+    {
+      "crates/a/Cargo.toml":
+        '[package]\nname = "a"\n\n[lib]\npath = "src/a.rs"\n',
+      "crates/a/src/a.rs": "pub mod x;\npub mod y;\n",
+      "crates/a/src/x.rs": "pub struct Many;\n",
+      "crates/a/src/y.rs": "pub struct Many;\nimpl Many {\n" + methods(20) + "}\n",
+    },
+    (repo, newViolations) => {
+      const finding_ = finding("crates/a/src/x.rs", 1, {
+        code: "too_many_methods",
+        message:
+          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
+      });
+      expect(newViolations([finding_]).status).toBe(0);
+      // The 21st method of y::Many does not make x::Many new.
+      repo.write("crates/a/src/y.rs", "pub struct Many;\nimpl Many {\n" + methods(21) + "}\n");
+      expect(newViolations([finding_]).status).toBe(0);
+      // A qualified impl for x::Many in y.rs does.
+      repo.write("crates/a/src/y.rs", "pub struct Many;\n" + implFile("crate::x::Many", 21));
+      expect(newViolations([finding_]).status).toBe(1);
+      // And a bare impl for x::Many's own sibling file does too.
+      repo.write("crates/a/src/x.rs", "pub struct Many;\n" + implFile("Many", 21));
+      expect(newViolations([finding_]).status).toBe(1);
+    },
+  );
+});
+
+test("an import in one module does not count a bare impl in a sibling module", () => {
+  const methods = (count) =>
+    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
+  inRepo(
+    {
+      "crates/a/src/lib.rs": "pub mod x;\npub mod y;\n",
+      "crates/a/src/x.rs": "pub struct Many;\n",
+      "crates/a/src/y.rs":
+        "use crate::x::Many;\npub struct Other;\nmod inner {\n    pub struct Many;\n    impl Many {\n" +
+        methods(20) +
+        "    }\n}\n",
+    },
+    (repo, newViolations) => {
+      const finding_ = finding("crates/a/src/x.rs", 1, {
+        code: "too_many_methods",
+        message:
+          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
+      });
+      expect(newViolations([finding_]).status).toBe(0);
+      repo.write(
+        "crates/a/src/y.rs",
+        "use crate::x::Many;\npub struct Other;\nmod inner {\n    pub struct Many;\n    impl Many {\n" +
+          methods(21) +
+          "    }\n}\n",
+      );
+      expect(newViolations([finding_]).status).toBe(0);
+    },
+  );
+});
+
+test("a bin-only module of a lib and bin crate resolves through the bin root", () => {
+  const methods = (count) =>
+    Array.from({ length: count }, (_, index) => `    fn m${String(index + 1).padStart(2, "0")}(&self) {}\n`).join("");
+  const implFile = (count) => `impl Many {\n${methods(count)}}\n`;
+  inRepo(
+    {
+      "crates/a/Cargo.toml":
+        '[package]\nname = "a"\n\n[lib]\npath = "src/a.rs"\n\n[[bin]]\nname = "a-bin"\npath = "src/main.rs"\n',
+      "crates/a/src/a.rs": "pub struct Many;\n",
+      "crates/a/src/main.rs": "mod completions;\n",
+      "crates/a/src/completions.rs": "pub struct Many;\n" + implFile(20),
+    },
+    (repo, newViolations) => {
+      const finding_ = finding("crates/a/src/completions.rs", 1, {
+        code: "too_many_methods",
+        message:
+          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
+      });
+      expect(newViolations([finding_]).status).toBe(0);
+      // The 21st method of the bin root's own Many counts, even though a
+      // second Many stands in the lib root: module resolution, not the name,
+      // decides, so the unique-name fallback must not be what finds it.
+      repo.write("crates/a/src/completions.rs", "pub struct Many;\n" + implFile(21));
+      expect(newViolations([finding_]).status).toBe(1);
+      // And the lib root's Many is untouched by it.
+      const libFinding = finding("crates/a/src/a.rs", 1, {
+        code: "too_many_methods",
+        message:
+          "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns",
+      });
+      expect(newViolations([libFinding]).status).toBe(0);
+    },
+  );
+});
+
 test("rule-arguments prints the force-warn arguments of the list", () => {
   inRepo({}, (repo) => {
     const clippy = spawnSync("node", [join(repo.root, "tooling/fast-lints/bin/rule-arguments.js"), "clippy"], {

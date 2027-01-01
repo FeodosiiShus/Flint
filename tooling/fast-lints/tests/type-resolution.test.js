@@ -53,6 +53,18 @@ test("a glob import brings the type of the globbed module into scope", () => {
   expect(implMatchesDeclaration(impl, ["b"], uses)).toBe(false);
 });
 
+test("an import elsewhere in the file does not bring a bare impl's name into scope", () => {
+  const { impl, uses } = implOf("use crate::a::Many;\nmod inner {\n    pub struct Many;\n    impl Many {}\n}\n");
+  expect(implMatchesDeclaration(impl, ["a"], uses)).toBe(false);
+  expect(implMatchesDeclaration(impl, ["inner"], uses)).toBe(true);
+});
+
+test("a glob import in another module does not bring a bare impl's name into scope", () => {
+  const { impl, uses } = implOf("mod g {\n    use crate::a::*;\n}\nmod inner {\n    impl Many {}\n}\n");
+  expect(implMatchesDeclaration(impl, ["a"], uses)).toBe(false);
+  expect(implMatchesDeclaration(impl, ["inner"], uses)).toBe(true);
+});
+
 test("implTargetModules resolves crate, self and super paths", () => {
   const cases = [
     ["impl crate::a::Many {}\n", ["x"], [["a"]]],

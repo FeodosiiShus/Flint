@@ -95,8 +95,8 @@ function declaredChildFile(context, parentAbs, declaration) {
   const parentBase = path.basename(parentAbs);
   const parentStem = parentBase.endsWith(".rs") ? parentBase.slice(0, -3) : parentBase;
   const isModuleFile = parentBase === "mod.rs";
-  const isCrateRootName = ["lib.rs", "main.rs", "build.rs"].includes(parentBase);
-  const base = isModuleFile || isCrateRootName ? parentDirectory : path.join(parentDirectory, parentStem);
+  const isCrateRoot = context.crateRoots.isCrateRootFile(parentAbs);
+  const base = isModuleFile || isCrateRoot ? parentDirectory : path.join(parentDirectory, parentStem);
   const inline = declaration.inlineNames ?? [];
   if (declaration.pathAttr !== null && declaration.pathAttr !== undefined) {
     return path.resolve(inline.length > 0 ? path.join(base, ...inline) : base, declaration.pathAttr);
@@ -110,18 +110,24 @@ function declaredChildFile(context, parentAbs, declaration) {
   return existsSync(nested) ? nested : direct;
 }
 
-/** The path from a crate root down to `absolutePath`, or null when no root reaches it. */
+/**
+ * The path from a crate root down to `absolutePath`, or null when this root
+ * does not reach it. A lib+bin crate has several roots, so the cache is
+ * keyed by the root as well as the target.
+ */
 function modulePathFromRoot(context, rootAbs, absolutePath) {
   const target = path.resolve(absolutePath);
-  if (path.resolve(rootAbs) === target) {
+  const root = path.resolve(rootAbs);
+  if (root === target) {
     return [];
   }
-  if (context.rootPathCache.has(target)) {
-    return context.rootPathCache.get(target);
+  const key = `${root}\0${target}`;
+  if (context.rootPathCache.has(key)) {
+    return context.rootPathCache.get(key);
   }
-  context.rootPathCache.set(target, null);
-  const result = searchFromRoot(context, rootAbs, target, new Set());
-  context.rootPathCache.set(target, result);
+  context.rootPathCache.set(key, null);
+  const result = searchFromRoot(context, root, target, new Set());
+  context.rootPathCache.set(key, result);
   return result;
 }
 
@@ -168,12 +174,19 @@ function searchFromRoot(context, rootAbs, target, visiting) {
 }
 
 /**
- * The crate root above `absolutePath`. A real crate root (`lib.rs`, `main.rs`,
- * …) found by walking up wins; a `mod.rs` is only a directory module, so it
- * is remembered as a fallback while the walk continues to the crate root.
+ * The crate root above `absolutePath`, for the recursion guard in
+ * `modulePathFromRoot`. A `lib.rs`/`main.rs`/`build.rs` found walking up wins;
+ * a `mod.rs` is only a directory module, remembered as a fallback while the
+ * walk continues to the crate root. A `[lib] path` root is not returned here:
+ * a lib+bin crate has two roots, and only the one that reaches the file places
+ * it — `moduleOfFile` tries each of the manifest's roots itself.
  */
 function findCrateRoot(context, absolutePath) {
-  let current = path.dirname(path.resolve(absolutePath));
+  const resolved = path.resolve(absolutePath);
+  if (context.crateRoots.isCrateRootFile(resolved)) {
+    return resolved;
+  }
+  let current = path.dirname(resolved);
   let fallback = null;
   for (;;) {
     for (const candidate of ["lib.rs", "main.rs", "build.rs"]) {
@@ -191,6 +204,35 @@ function findCrateRoot(context, absolutePath) {
     }
     current = path.dirname(current);
   }
+}
+
+/**
+ * Every crate root that can place `absolutePath`: the nearest manifest's
+ * roots in order — a `[lib] path = "src/<crate>.rs"` root included, which
+ * most crates use instead of `src/lib.rs` — then the walk-up root. The file
+ * itself stands in no module when it is one of these roots.
+ */
+function crateRootsForFile(context, absolutePath) {
+  const resolved = path.resolve(absolutePath);
+  const roots = [];
+  const add = (candidate) => {
+    const file = path.resolve(candidate);
+    if (file !== resolved && !roots.includes(file)) {
+      roots.push(file);
+    }
+  };
+  const manifest = context.crateRoots.nearestManifest(path.dirname(resolved));
+  if (manifest !== null) {
+    const lib = context.crateRoots.libRoot(manifest);
+    if (lib !== null) {
+      add(lib);
+    }
+  }
+  const walked = findCrateRoot(context, resolved);
+  if (walked !== null) {
+    add(walked);
+  }
+  return roots;
 }
 
 /**
@@ -218,14 +260,20 @@ export function createTypeResolver(root) {
       return context.fileModuleCache.get(absolute);
     }
     context.fileModuleCache.set(absolute, null);
-    const rootFile = findCrateRoot(context, absolute);
+    // A lib+bin crate has several roots; the file stands in the first one
+    // whose module graph reaches it, and in no module when it is a root.
     let result = null;
-    if (rootFile !== null) {
+    if (context.crateRoots.isCrateRootFile(absolute)) {
+      result = [];
+    }
+    for (const rootFile of result === null ? crateRootsForFile(context, absolute) : []) {
+      if (!existsSync(rootFile)) {
+        continue;
+      }
       const fromRoot = modulePathFromRoot(context, rootFile, absolute);
       if (fromRoot !== null) {
         result = fromRoot;
-      } else if (path.resolve(rootFile) === absolute) {
-        result = [];
+        break;
       }
     }
     context.fileModuleCache.set(absolute, result);
@@ -246,6 +294,19 @@ export function createTypeResolver(root) {
       return null;
     }
     return [...fileModule, ...declaration.module];
+  }
+
+  /**
+   * The inline-module chain of the declaration at `line` in `relativeFile`,
+   * without the file's own module. Null when it cannot be read there.
+   */
+  function inlineModuleOfDeclaration(relativeFile, name, line) {
+    const parsed = parsedFile(context, path.join(context.rootAbs, relativeFile));
+    if (parsed === null) {
+      return null;
+    }
+    const declaration = parsed.declarations.find((entry) => entry.name === name && entry.line === line);
+    return declaration === undefined ? null : declaration.module;
   }
 
   /** The module of the type `name` declared in `relativeFile`, wherever it stands there. */
@@ -336,6 +397,7 @@ export function createTypeResolver(root) {
     parsedFile,
     moduleOfFile,
     declarationModuleOf,
+    inlineModuleOfDeclaration,
     moduleOfDeclaration,
     crateDirectoryOf,
     crateFilesOf,
