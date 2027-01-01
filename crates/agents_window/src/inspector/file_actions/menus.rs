@@ -280,7 +280,9 @@ impl Inspector {
     }
 
     fn paths_for_target(&self, target: &Path) -> Vec<PathBuf> {
-        let selected = self.file_tree.selected_paths(self.fs.as_ref());
+        let selected = self.file_tree.selection.selected_present(&|path: &Path| {
+            self.file_tree.deleted.still_present(self.fs.as_ref(), path)
+        });
         if selected.iter().any(|path| path == target) {
             selected
         } else {

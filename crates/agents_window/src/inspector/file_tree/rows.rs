@@ -1,4 +1,4 @@
-use collections::{BTreeSet, HashSet};
+use collections::BTreeSet;
 
 use anyhow::Result;
 use fs::Fs;
@@ -6,6 +6,7 @@ use gpui::SharedString;
 use ui::Color;
 
 use super::*;
+use crate::inspector::file_actions::NameEdit;
 
 pub(crate) const MAX_WALK_ENTRIES: usize = 20_000;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target"];
@@ -116,451 +117,6 @@ impl TreeRow {
     }
 }
 
-struct EmptyState<'a> {
-    failed: &'a Option<SharedString>,
-    loading: bool,
-    depth: usize,
-}
-
-struct TailState<'a> {
-    start: usize,
-    edit_here: bool,
-    edit_placed: bool,
-    loading: bool,
-    depth: usize,
-    context: &'a CollectContext<'a>,
-}
-
-struct DirDepth<'a> {
-    path: &'a Path,
-    depth: usize,
-}
-
-struct CollectContext<'a> {
-    auto_fold: bool,
-    edit_directory: Option<&'a Path>,
-    edit_replaces: Option<&'a Path>,
-}
-
-struct ChangedCollect<'a> {
-    layout: &'a ChangedLayout<'a>,
-    context: &'a CollectContext<'a>,
-}
-
-struct ChangedLayout<'a> {
-    directories: &'a BTreeSet<PathBuf>,
-    files: &'a BTreeSet<PathBuf>,
-}
-
-impl Inspector {
-    pub(crate) fn tree_rows(&mut self) -> Rc<[TreeRow]> {
-        if let Some(rows) = self.file_tree.display.cached_rows() {
-            return rows;
-        }
-        let mut rows = Vec::new();
-        if self.file_tree.filter.has_query() {
-            self.collect_matches(&mut rows);
-        } else if self.file_tree.settings.is_changed_only() {
-            self.collect_changed_only_rows(&mut rows);
-        } else {
-            let auto_fold = self.file_tree.settings.auto_fold_dirs();
-            let edit_directory = self.name_edit().map(|edit| edit.directory.clone());
-            let edit_replaces = self.name_edit().and_then(|edit| edit.replaces.clone());
-            let context = CollectContext {
-                auto_fold,
-                edit_directory: edit_directory.as_deref(),
-                edit_replaces: edit_replaces.as_deref(),
-            };
-            self.collect_tree_rows(
-                DirDepth {
-                    path: &self.directory,
-                    depth: 0,
-                },
-                &context,
-                &mut rows,
-            );
-        }
-        let rows = Rc::<[TreeRow]>::from(rows);
-        self.file_tree.display.store_rows(rows.clone());
-        rows
-    }
-
-    fn collect_tree_rows(
-        &self,
-        at: DirDepth<'_>,
-        context: &CollectContext<'_>,
-        rows: &mut Vec<TreeRow>,
-    ) {
-        let directory = at.path;
-        let depth = at.depth;
-        let start = rows.len();
-        let edit_here = context.edit_directory == Some(directory);
-        let mut edit_placed = push_initial_edit(InitialEdit { edit_here, depth }, context, rows);
-
-        let (mut entries, failed, loading) = folder_listings::directory_entries(
-            &self.file_tree.listings,
-            &self.file_tree.deleted,
-            directory,
-        );
-        sort_entries(&mut entries);
-
-        if entries.is_empty()
-            && !edit_placed
-            && push_empty_state(
-                EmptyState {
-                    failed: &failed,
-                    loading,
-                    depth,
-                },
-                rows,
-            )
-        {
-            return;
-        }
-
-        for entry in entries {
-            match entry_row(
-                &self.file_tree,
-                EntryArgs {
-                    entry,
-                    depth,
-                    context,
-                },
-                rows,
-            ) {
-                EntryOutcome::EditPlaced => edit_placed = true,
-                EntryOutcome::Recurse(path) => {
-                    self.collect_tree_rows(
-                        DirDepth {
-                            path: &path,
-                            depth: depth + 1,
-                        },
-                        context,
-                        rows,
-                    );
-                }
-                EntryOutcome::Done => {}
-            }
-        }
-
-        finish_tree_rows(
-            TailState {
-                start,
-                edit_here,
-                edit_placed,
-                loading,
-                depth,
-                context,
-            },
-            rows,
-        );
-    }
-
-    pub(crate) fn visible_chain_folders(&mut self) -> HashSet<PathBuf> {
-        let rows = self.tree_rows();
-        let mut folders = HashSet::default();
-        for row in rows.iter() {
-            let TreeRow::Directory {
-                path, display_name, ..
-            } = row
-            else {
-                continue;
-            };
-            if !display_name.contains('/') {
-                continue;
-            }
-            folders.insert(path.clone());
-            for ancestor in path.ancestors().skip(1) {
-                if ancestor == self.directory || !ancestor.starts_with(&self.directory) {
-                    break;
-                }
-                if self.file_tree.listings.has_folder(ancestor) {
-                    folders.insert(ancestor.to_path_buf());
-                }
-            }
-        }
-        folders
-    }
-
-    fn collect_changed_only_rows(&self, rows: &mut Vec<TreeRow>) {
-        let edit_directory = self.name_edit().map(|edit| edit.directory.clone());
-        let edit_replaces = self.name_edit().and_then(|edit| edit.replaces.clone());
-        if self.changes.is_empty() {
-            if edit_directory.as_deref() == Some(self.directory.as_path())
-                && edit_replaces.is_none()
-            {
-                rows.push(TreeRow::NameEdit {
-                    path: None,
-                    depth: 0,
-                });
-                return;
-            }
-            rows.push(TreeRow::Message {
-                text: "No changed files".into(),
-                depth: 0,
-            });
-            return;
-        }
-        let mut directories = BTreeSet::new();
-        let mut files = BTreeSet::new();
-        for change in &self.changes {
-            let path = &change.diff.path;
-            files.insert(path.clone());
-            let mut ancestor = path.parent();
-            while let Some(directory) = ancestor {
-                if directory == self.directory || !directory.starts_with(&self.directory) {
-                    break;
-                }
-                directories.insert(directory.to_path_buf());
-                ancestor = directory.parent();
-            }
-        }
-        let context = CollectContext {
-            auto_fold: false,
-            edit_directory: edit_directory.as_deref(),
-            edit_replaces: edit_replaces.as_deref(),
-        };
-        let layout = ChangedLayout {
-            directories: &directories,
-            files: &files,
-        };
-        self.collect_changed_directory(
-            DirDepth {
-                path: &self.directory,
-                depth: 0,
-            },
-            ChangedCollect {
-                layout: &layout,
-                context: &context,
-            },
-            rows,
-        );
-    }
-
-    fn collect_changed_directory(
-        &self,
-        at: DirDepth<'_>,
-        collect: ChangedCollect<'_>,
-        rows: &mut Vec<TreeRow>,
-    ) {
-        let ChangedCollect { layout, context } = collect;
-        let directory = at.path;
-        let depth = at.depth;
-        let edit_here = context.edit_directory == Some(directory);
-        if edit_here && context.edit_replaces.is_none() {
-            rows.push(TreeRow::NameEdit { path: None, depth });
-        }
-        let mut child_dirs = layout
-            .directories
-            .iter()
-            .filter(|path| path.parent() == Some(directory))
-            .cloned()
-            .collect::<Vec<_>>();
-        child_dirs.sort_by_cached_key(|path| file_name(path).to_lowercase());
-        for child in child_dirs {
-            let changed_count = self.changed_count(&child);
-            let ignored = self.is_ignored(&child);
-            rows.push(TreeRow::Directory {
-                display_name: file_name(&child).into(),
-                path: child.clone(),
-                depth,
-                expanded: true,
-                changed: true,
-                changed_count,
-                ignored,
-            });
-            self.collect_changed_directory(
-                DirDepth {
-                    path: &child,
-                    depth: depth + 1,
-                },
-                ChangedCollect { layout, context },
-                rows,
-            );
-        }
-        let mut child_files = layout
-            .files
-            .iter()
-            .filter(|path| path.parent() == Some(directory))
-            .cloned()
-            .collect::<Vec<_>>();
-        child_files.sort_by_cached_key(|path| file_name(path).to_lowercase());
-        for path in child_files {
-            if context.edit_replaces == Some(path.as_path()) {
-                rows.push(TreeRow::NameEdit {
-                    path: Some(path),
-                    depth,
-                });
-                continue;
-            }
-            let deleted = self.file_tree.deleted.contains(&path);
-            let status = self.change_status(&path);
-            let ignored = self.is_ignored(&path);
-            let (added, removed) = self.change_counts(&path);
-            rows.push(TreeRow::File {
-                path,
-                depth,
-                status,
-                ignored,
-                deleted,
-                added,
-                removed,
-            });
-        }
-    }
-
-    pub(crate) fn change_status(&self, path: &Path) -> Option<Color> {
-        self.file_tree.change_status(path)
-    }
-
-    pub(crate) fn changed_count(&self, directory: &Path) -> usize {
-        self.file_tree.changed_count(directory)
-    }
-
-    pub(crate) fn change_counts(&self, path: &Path) -> (Option<usize>, Option<usize>) {
-        self.file_tree.change_counts(path)
-    }
-
-    pub(crate) fn total_line_counts(&self) -> Option<(usize, usize)> {
-        total_line_counts(&self.changes)
-    }
-
-    pub(crate) fn load_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
-        self.file_tree.listings.begin_loading(&directory);
-        if self.file_tree.listings.needs_reload(&directory) {
-            return;
-        }
-        let fs = self.fs.clone();
-        let listed = cx.background_spawn({
-            let directory = directory.clone();
-            async move { list_directory(fs.as_ref(), &directory).await }
-        });
-        let task = cx.spawn({
-            let directory = directory.clone();
-            async move |this, cx| {
-                let listing = match listed.await {
-                    Ok(entries) => Listing::Loaded(entries),
-                    Err(error) => Listing::Failed(format!("{error:#}").into()),
-                };
-                this.update(cx, |this, cx| {
-                    if this.file_tree.listings.finish_task(&directory) {
-                        this.load_directory(directory.clone(), cx);
-                    }
-                    if this.file_tree.listings.listing(&directory) == Some(&listing) {
-                        return;
-                    }
-                    let holds_one_folder = matches!(
-                        &listing,
-                        Listing::Loaded(entries)
-                            if matches!(entries.as_slice(), [only] if only.is_dir)
-                    );
-                    this.file_tree
-                        .listings
-                        .insert_folder(directory.clone(), listing);
-                    this.file_tree.display.invalidate_rows();
-                    this.load_visible_directory_children(&directory, cx);
-                    let pending_rows = this.tree_rows();
-                    this.file_tree.display.finish_pending_reveal(&pending_rows);
-                    if holds_one_folder {
-                        this.sync_disk_watch(cx);
-                    }
-                    cx.notify();
-                })
-                .log_err();
-            }
-        });
-        self.file_tree.listings.store_task(directory, task);
-    }
-
-    fn load_visible_directory_children(&mut self, directory: &Path, cx: &mut Context<Self>) {
-        if !self.file_tree.settings.auto_fold_dirs() {
-            return;
-        }
-        let entries = match self.file_tree.listings.listing(directory) {
-            Some(Listing::Loaded(entries)) => entries.clone(),
-            _ => return,
-        };
-        let edit_directory = self.name_edit().map(|edit| edit.directory.clone());
-        let root = self.directory.clone();
-        for child in folder_listings::visible_children_to_load(
-            &self.file_tree.listings,
-            VisibleChildren {
-                directory,
-                entries: &entries,
-                args: VisibleArgs {
-                    root: &root,
-                    edit_directory: edit_directory.as_deref(),
-                },
-            },
-        ) {
-            self.load_directory(child, cx);
-        }
-    }
-
-    pub(crate) fn show_folder(&mut self, folder: Folder, cx: &mut Context<Self>) {
-        let directory = self.directory.clone();
-        self.file_tree
-            .listings
-            .insert_folder(directory.clone(), Listing::Loaded(folder.0));
-        self.file_tree.display.invalidate_rows();
-        self.load_visible_directory_children(&directory, cx);
-    }
-
-    pub(crate) fn check_deleted_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let without_text = self
-            .changes
-            .iter()
-            .filter(|change| change.diff.old_text.is_some() && change.diff.new_text.is_empty())
-            .map(|change| change.diff.path.clone())
-            .collect::<Vec<_>>();
-        if without_text.is_empty() {
-            let (had_deleted, tree_changed) = self.file_tree.deleted.clear_after_empty_check();
-            if tree_changed {
-                self.file_tree.display.invalidate_rows();
-            }
-            if had_deleted {
-                let changes = self.changes.clone();
-                let deleted_files = self.file_tree.deleted.snapshot();
-                let changes_view = self.changes_view.clone();
-                changes_view.update(cx, |view, cx| {
-                    view.set_changes(&changes, &deleted_files, window, cx);
-                });
-            }
-            return;
-        }
-        let unchecked_files = self
-            .file_tree
-            .deleted
-            .unchecked_excluding_checked(&without_text);
-        if self.file_tree.deleted.set_unchecked(unchecked_files) {
-            self.file_tree.display.invalidate_rows();
-        }
-        let fs = self.fs.clone();
-        let check_task = cx.spawn_in(window, async move |this, cx| {
-            let deleted_files = collect_deleted(&fs, &without_text).await;
-            this.update_in(cx, |this, window, cx| {
-                let checked: HashSet<PathBuf> = without_text.iter().cloned().collect();
-                let changed = this
-                    .file_tree
-                    .deleted
-                    .apply_check_result(deleted_files, checked);
-                if changed {
-                    this.file_tree.display.invalidate_rows();
-                    let changes = this.changes.clone();
-                    let deleted_files = this.file_tree.deleted.snapshot();
-                    let changes_view = this.changes_view.clone();
-                    changes_view.update(cx, |view, cx| {
-                        view.set_changes(&changes, &deleted_files, window, cx);
-                    });
-                    cx.notify();
-                }
-            })
-            .log_err();
-        });
-        self.file_tree.deleted.store_check_task(check_task);
-    }
-}
-
 pub(crate) async fn list_directory(fs: &dyn Fs, directory: &Path) -> Result<Vec<TreeEntry>> {
     let mut paths = Vec::new();
     let mut listed = fs.read_dir(directory).await?;
@@ -621,84 +177,25 @@ pub(crate) fn total_line_counts(changes: &[ChangedFile]) -> Option<(usize, usize
     sum_of_counts(changes.iter().map(ChangedFile::counts))
 }
 
-async fn collect_deleted(fs: &std::sync::Arc<dyn Fs>, paths: &[PathBuf]) -> HashSet<PathBuf> {
-    let mut deleted_files = HashSet::default();
-    for path in paths {
-        if matches!(fs.metadata(path).await, Ok(None)) {
-            deleted_files.insert(path.clone());
-        }
-    }
-    deleted_files
-}
-
-fn push_empty_state(state: EmptyState<'_>, rows: &mut Vec<TreeRow>) -> bool {
-    let EmptyState {
-        failed,
-        loading,
-        depth,
-    } = state;
-    if let Some(error) = failed {
-        rows.push(TreeRow::Message {
-            text: error.clone(),
-            depth,
-        });
-        return true;
-    }
-    if loading {
-        rows.push(TreeRow::Loading {
-            text: "Loading…",
-            depth,
-        });
-        return true;
-    }
-    false
-}
-
-fn finish_tree_rows(tail: TailState<'_>, rows: &mut Vec<TreeRow>) {
-    let TailState {
-        start,
-        edit_here,
-        edit_placed,
-        loading,
-        depth,
-        context,
-    } = tail;
-    if edit_here && context.edit_replaces.is_some() && !edit_placed {
-        rows.insert(
-            start,
-            TreeRow::NameEdit {
-                path: context.edit_replaces.map(Path::to_path_buf),
-                depth,
-            },
-        );
-    }
-    if loading {
-        rows.push(TreeRow::Loading {
-            text: "Loading…",
-            depth,
-        });
-    }
-}
-
-struct EntryArgs<'a> {
-    entry: TreeEntry,
-    depth: usize,
-    context: &'a CollectContext<'a>,
-}
-
 enum EntryOutcome {
     EditPlaced,
     Recurse(PathBuf),
     Done,
 }
 
-fn entry_row(tree: &FileTree, args: EntryArgs<'_>, rows: &mut Vec<TreeRow>) -> EntryOutcome {
+struct EntryArgs {
+    entry: TreeEntry,
+    depth: usize,
+    context: Rc<CollectContext>,
+}
+
+fn entry_row(tree: &FileTree, args: EntryArgs, rows: &mut Vec<TreeRow>) -> EntryOutcome {
     let EntryArgs {
         entry,
         depth,
         context,
     } = args;
-    if context.edit_replaces == Some(entry.path.as_path()) {
+    if context.edit_replaces.as_deref() == Some(entry.path.as_path()) {
         rows.push(TreeRow::NameEdit {
             path: Some(entry.path),
             depth,
@@ -711,15 +208,16 @@ fn entry_row(tree: &FileTree, args: EntryArgs<'_>, rows: &mut Vec<TreeRow>) -> E
             FoldArgs {
                 path: &entry.path,
                 auto_fold: context.auto_fold,
-                edit_directory: context.edit_directory,
+                edit_directory: context.edit_directory.as_deref(),
             },
         );
         let path = chain.last().cloned().unwrap_or_else(|| entry.path.clone());
         let expanded = tree.listings.is_expanded(&path)
             || context
                 .edit_directory
+                .as_ref()
                 .is_some_and(|edit| edit.starts_with(&path));
-        let ignored = tree.listings.is_ignored(&path);
+        let ignored = tree.ignored.is_ignored(&path);
         let changed_count = tree.changed_count(&path);
         rows.push(TreeRow::Directory {
             path: path.clone(),
@@ -744,7 +242,7 @@ fn entry_row(tree: &FileTree, args: EntryArgs<'_>, rows: &mut Vec<TreeRow>) -> E
 
 fn row_for(tree: &FileTree, entry: TreeEntry, depth: usize) -> TreeRow {
     let status = tree.change_status(&entry.path);
-    let ignored = tree.listings.is_ignored(&entry.path);
+    let ignored = tree.ignored.is_ignored(&entry.path);
     let deleted = tree.deleted.contains(&entry.path);
     let (added, removed) = tree.change_counts(&entry.path);
     TreeRow::File {
@@ -778,9 +276,14 @@ fn folded_chain_for(tree: &FileTree, args: FoldArgs<'_>) -> (SharedString, Vec<P
                 break;
             }
             let current = &current;
-            let Some(only) =
-                folder_listings::only_folder_child(&tree.listings, &tree.deleted, current)
-            else {
+            let Some(only) = folder_listings::only_folder_child(
+                folder_listings::OnlyChild {
+                    listings: &tree.listings,
+                    deleted: &tree.deleted,
+                    ignored: &tree.ignored,
+                },
+                current,
+            ) else {
                 break;
             };
             display.push('/');
@@ -791,20 +294,310 @@ fn folded_chain_for(tree: &FileTree, args: FoldArgs<'_>) -> (SharedString, Vec<P
     (display.into(), chain)
 }
 
-struct InitialEdit {
-    edit_here: bool,
+pub(super) struct CollectContext {
+    pub(super) auto_fold: bool,
+    pub(super) edit_directory: Option<PathBuf>,
+    pub(super) edit_replaces: Option<PathBuf>,
+}
+
+pub(super) struct CollectArgs<'a> {
+    pub(super) tree: &'a FileTree,
+    pub(super) directory: &'a Path,
+    pub(super) depth: usize,
+    pub(super) context: Rc<CollectContext>,
+}
+
+pub(super) fn collect_tree_rows(args: CollectArgs<'_>, rows: &mut Vec<TreeRow>) {
+    let CollectArgs {
+        tree,
+        directory,
+        depth,
+        context,
+    } = args;
+    let context = &context;
+    let start = rows.len();
+    let edit_here = context.edit_directory.as_deref() == Some(directory);
+    let mut edit_placed = false;
+    if edit_here && context.edit_replaces.is_none() {
+        rows.push(TreeRow::NameEdit { path: None, depth });
+        edit_placed = true;
+    }
+    let (mut entries, failed, loading) =
+        folder_listings::directory_entries(&tree.listings, &tree.deleted, directory);
+    sort_entries(&mut entries);
+    if entries.is_empty()
+        && !edit_placed
+        && push_empty_row(
+            EmptyRow {
+                failed: &failed,
+                loading,
+                depth,
+            },
+            rows,
+        )
+    {
+        return;
+    }
+    edit_placed |= collect_entries(
+        EntriesArgs {
+            tree,
+            entries,
+            depth,
+            context: context.clone(),
+        },
+        rows,
+    );
+    finish_rows(
+        FinishArgs {
+            start,
+            edit_here,
+            edit_placed,
+            loading,
+            depth,
+            replaces: context.edit_replaces.clone(),
+        },
+        rows,
+    );
+}
+
+struct EmptyRow<'a> {
+    failed: &'a Option<SharedString>,
+    loading: bool,
     depth: usize,
 }
 
-fn push_initial_edit(
-    initial: InitialEdit,
-    context: &CollectContext<'_>,
-    rows: &mut Vec<TreeRow>,
-) -> bool {
-    let InitialEdit { edit_here, depth } = initial;
-    if edit_here && context.edit_replaces.is_none() {
-        rows.push(TreeRow::NameEdit { path: None, depth });
+struct EntriesArgs<'a> {
+    tree: &'a FileTree,
+    entries: Vec<TreeEntry>,
+    depth: usize,
+    context: Rc<CollectContext>,
+}
+
+fn collect_entries(args: EntriesArgs<'_>, rows: &mut Vec<TreeRow>) -> bool {
+    let EntriesArgs {
+        tree,
+        entries,
+        depth,
+        context,
+    } = args;
+    let mut edit_placed = false;
+    for entry in entries {
+        match entry_row(
+            tree,
+            EntryArgs {
+                entry,
+                depth,
+                context: context.clone(),
+            },
+            rows,
+        ) {
+            EntryOutcome::EditPlaced => edit_placed = true,
+            EntryOutcome::Recurse(path) => collect_tree_rows(
+                CollectArgs {
+                    tree,
+                    directory: &path,
+                    depth: depth + 1,
+                    context: context.clone(),
+                },
+                rows,
+            ),
+            EntryOutcome::Done => {}
+        }
+    }
+    edit_placed
+}
+
+fn push_empty_row(state: EmptyRow<'_>, rows: &mut Vec<TreeRow>) -> bool {
+    let EmptyRow {
+        failed,
+        loading,
+        depth,
+    } = state;
+    if let Some(error) = failed {
+        rows.push(TreeRow::Message {
+            text: error.clone(),
+            depth,
+        });
+        return true;
+    }
+    if loading {
+        rows.push(TreeRow::Loading {
+            text: "Loading\u{2026}",
+            depth,
+        });
         return true;
     }
     false
+}
+
+struct FinishArgs {
+    start: usize,
+    edit_here: bool,
+    edit_placed: bool,
+    loading: bool,
+    depth: usize,
+    replaces: Option<PathBuf>,
+}
+
+fn finish_rows(args: FinishArgs, rows: &mut Vec<TreeRow>) {
+    if args.edit_here && args.replaces.is_some() && !args.edit_placed {
+        rows.insert(
+            args.start,
+            TreeRow::NameEdit {
+                path: args.replaces,
+                depth: args.depth,
+            },
+        );
+    }
+    if args.loading {
+        rows.push(TreeRow::Loading {
+            text: "Loading\u{2026}",
+            depth: args.depth,
+        });
+    }
+}
+
+pub(super) struct ChangedOnlyArgs<'a> {
+    pub(super) tree: &'a FileTree,
+    pub(super) changes: &'a [ChangedFile],
+    pub(super) edit: Option<&'a NameEdit>,
+}
+
+pub(super) fn collect_changed_only_rows(args: ChangedOnlyArgs<'_>, rows: &mut Vec<TreeRow>) {
+    let ChangedOnlyArgs {
+        tree,
+        changes,
+        edit,
+    } = args;
+    let edit_directory = edit.map(|e| e.directory.clone());
+    let edit_replaces = edit.and_then(|e| e.replaces.clone());
+    let root = &tree.listings.root;
+    if changes.is_empty() {
+        if edit_directory.as_deref() == Some(root.as_path()) && edit_replaces.is_none() {
+            rows.push(TreeRow::NameEdit {
+                path: None,
+                depth: 0,
+            });
+            return;
+        }
+        rows.push(TreeRow::Message {
+            text: "No changed files".into(),
+            depth: 0,
+        });
+        return;
+    }
+    let mut directories = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    for change in changes {
+        let path = &change.diff.path;
+        files.insert(path.clone());
+        let mut ancestor = path.parent();
+        while let Some(directory) = ancestor {
+            if directory == root.as_path() || !directory.starts_with(root.as_path()) {
+                break;
+            }
+            directories.insert(directory.to_path_buf());
+            ancestor = directory.parent();
+        }
+    }
+    let context = CollectContext {
+        auto_fold: false,
+        edit_directory,
+        edit_replaces,
+    };
+    let layout = ChangedLayout {
+        directories: &directories,
+        files: &files,
+    };
+    collect_changed_directory(
+        ChangedDirArgs {
+            tree,
+            directory: root,
+            depth: 0,
+            layout: &layout,
+            context: Rc::new(context),
+        },
+        rows,
+    );
+}
+
+struct ChangedDirArgs<'a> {
+    tree: &'a FileTree,
+    directory: &'a Path,
+    depth: usize,
+    layout: &'a ChangedLayout<'a>,
+    context: Rc<CollectContext>,
+}
+
+fn collect_changed_directory(args: ChangedDirArgs<'_>, rows: &mut Vec<TreeRow>) {
+    let ChangedDirArgs {
+        tree,
+        directory,
+        depth,
+        layout,
+        context,
+    } = args;
+    let context = &context;
+    if context.edit_directory.as_deref() == Some(directory) && context.edit_replaces.is_none() {
+        rows.push(TreeRow::NameEdit { path: None, depth });
+    }
+    let mut child_dirs = layout
+        .directories
+        .iter()
+        .filter(|path| path.parent() == Some(directory))
+        .cloned()
+        .collect::<Vec<_>>();
+    child_dirs.sort_by_cached_key(|path| file_name(path).to_lowercase());
+    for child in child_dirs {
+        rows.push(TreeRow::Directory {
+            display_name: file_name(&child).into(),
+            path: child.clone(),
+            depth,
+            expanded: true,
+            changed: true,
+            changed_count: tree.changed_count(&child),
+            ignored: tree.ignored.is_ignored(&child),
+        });
+        collect_changed_directory(
+            ChangedDirArgs {
+                tree,
+                directory: &child,
+                depth: depth + 1,
+                layout,
+                context: context.clone(),
+            },
+            rows,
+        );
+    }
+    let mut child_files = layout
+        .files
+        .iter()
+        .filter(|path| path.parent() == Some(directory))
+        .cloned()
+        .collect::<Vec<_>>();
+    child_files.sort_by_cached_key(|path| file_name(path).to_lowercase());
+    for path in child_files {
+        if context.edit_replaces.as_deref() == Some(path.as_path()) {
+            rows.push(TreeRow::NameEdit {
+                path: Some(path),
+                depth,
+            });
+            continue;
+        }
+        let (added, removed) = tree.change_counts(&path);
+        rows.push(TreeRow::File {
+            path: path.clone(),
+            depth,
+            status: tree.change_status(&path),
+            ignored: tree.ignored.is_ignored(&path),
+            deleted: tree.deleted.contains(&path),
+            added,
+            removed,
+        });
+    }
+}
+
+struct ChangedLayout<'a> {
+    directories: &'a BTreeSet<PathBuf>,
+    files: &'a BTreeSet<PathBuf>,
 }

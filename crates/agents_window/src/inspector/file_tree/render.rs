@@ -41,7 +41,8 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = self.tree_rows();
+        let __edit = self.name_edit().cloned();
+        let rows = self.file_tree.tree_rows(&self.changes, __edit.as_ref());
         let header = self.render_tree_header(width, window, cx);
         let show_counts = width >= px(TREE_COUNTS_MIN_WIDTH);
         let show_indent_guides = self.file_tree.settings.show_indent_guides();
@@ -138,14 +139,19 @@ impl Inspector {
             && !self
                 .file_tree
                 .filter
-                .results()
+                .results
                 .iter()
                 .any(|result| result.path == path)
         {
-            self.file_tree.filter.editor().update(cx, |editor, cx| {
+            self.file_tree.filter.editor.update(cx, |editor, cx| {
                 editor.set_text("", window, cx);
             });
-            self.set_filter(String::new(), cx);
+            self.file_tree.set_filter(
+                String::new(),
+                self.file_tree
+                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                cx,
+            );
         }
         let Some(path) = self.active_file.clone() else {
             return;
@@ -154,12 +160,15 @@ impl Inspector {
             .file_tree
             .reveal_in_tree(&self.directory.clone(), &path)
         {
-            self.load_directory(directory, cx);
+            self.file_tree.listings.load(self.fs.clone(), directory, cx);
         }
-        let reveal_rows = self.tree_rows();
+        let __edit = self.name_edit().cloned();
+        let reveal_rows = self.file_tree.tree_rows(&self.changes, __edit.as_ref());
         self.file_tree.display.finish_pending_reveal(&reveal_rows);
-        let rows = self.tree_rows();
-        self.file_tree.select_path(&path, &rows);
+        let __edit = self.name_edit().cloned();
+        let rows = self.file_tree.tree_rows(&self.changes, __edit.as_ref());
+        self.file_tree.selection.select_only(&path);
+        self.file_tree.display.scroll_to_path(&rows, &path);
         cx.notify();
     }
 
@@ -210,14 +219,18 @@ impl Inspector {
         let clear = CloseButton::new("inspector-clear-filter", CloseButtonSize::Inline)
             .aria_label("Clear search")
             .tooltip(Tooltip::text("Clear Search"))
-            .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.file_tree
+                    .filter
+                    .clear(&mut this.file_tree.selection, window, cx)
+            }));
         let hide = CloseButton::new("inspector-hide-tree", CloseButtonSize::Inline)
             .aria_label("Hide Files")
             .tooltip(Tooltip::text("Hide Files"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.file_tree.hide_tree(&this.focus_handle, window, cx)
             }));
-        let filter = search_field(self.file_tree.filter.editor(), Some(clear), window, cx).w_full();
+        let filter = search_field(&self.file_tree.filter.editor, Some(clear), window, cx).w_full();
         let changed_only = self.file_tree.settings.is_changed_only();
         let has_opened = self.active_file.is_some();
         let narrow = width < px(TREE_HEADER_MIN_WIDTH);
@@ -339,7 +352,7 @@ impl Inspector {
                             MouseButton::Left,
                             cx.listener(|this, event: &MouseUpEvent, _, cx| {
                                 if event.click_count == 2 {
-                                    this.set_tree_width(None, cx);
+                                    this.file_tree.set_tree_width(None, cx);
                                     cx.stop_propagation();
                                 }
                             }),
@@ -360,7 +373,7 @@ impl Inspector {
             event.bounds.right() - event.event.position.x,
             panel_width,
         );
-        self.set_tree_width(Some(width), cx);
+        self.file_tree.set_tree_width(Some(width), cx);
     }
 
     fn render_tree_row(
@@ -424,7 +437,7 @@ impl Inspector {
         } else {
             "Folder"
         };
-        let counts = self.folder_totals(path);
+        let counts = self.file_tree.change_stats.folder_totals(path);
         let meta = tooltip_meta(status, (None, None), counts);
         let content = ListItem::dense(ElementId::Name(path.to_string_lossy().into_owned().into()))
             .toggle_state(appearance.focused || appearance.marked)
@@ -681,40 +694,13 @@ impl Inspector {
             is_directory,
         } = finish;
         let drag_paths = self.drag_paths(path, appearance.marked);
-        let content = self.row_with_menu(path, is_directory, content, tooltip, cx);
-        wrap_tree_row(
-            content,
-            WrapRow {
-                path,
-                appearance,
-                drag_paths,
-            },
-        )
-    }
-
-    fn drag_paths(&self, path: &Path, is_marked: bool) -> Vec<PathBuf> {
-        if is_marked {
-            self.file_tree.selected_paths(self.fs.as_ref())
-        } else {
-            vec![path.to_path_buf()]
-        }
-    }
-
-    fn row_with_menu(
-        &self,
-        path: &Path,
-        is_directory: bool,
-        content: ListItem,
-        tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
         let inspector = cx.weak_entity();
         let menu_path = path.to_path_buf();
         let show_tooltip = self
             .open_tree_menu
             .as_ref()
             .is_none_or(|menu| !menu.is_upgradable());
-        right_click_menu::<ContextMenu>(SharedString::from(format!(
+        let content = right_click_menu::<ContextMenu>(SharedString::from(format!(
             "inspector-tree-row-menu-{}",
             path.display()
         )))
@@ -747,11 +733,25 @@ impl Inspector {
                 })
                 .log_err()
         })
-        .into_any_element()
+        .into_any_element();
+        wrap_tree_row(
+            content,
+            WrapRow {
+                path,
+                appearance,
+                drag_paths,
+            },
+        )
     }
 
-    fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
-        self.file_tree.folder_totals(directory)
+    fn drag_paths(&self, path: &Path, is_marked: bool) -> Vec<PathBuf> {
+        if is_marked {
+            self.file_tree.selection.selected_present(&|path: &Path| {
+                self.file_tree.deleted.still_present(self.fs.as_ref(), path)
+            })
+        } else {
+            vec![path.to_path_buf()]
+        }
     }
 }
 

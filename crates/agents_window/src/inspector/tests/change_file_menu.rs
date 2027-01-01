@@ -86,7 +86,11 @@ async fn a_file_that_may_be_deleted_has_no_row_until_the_disk_answers(cx: &mut T
     cx.run_until_parked();
     let listed = |inspector: &mut Inspector| {
         inspector
-            .tree_rows()
+            .file_tree
+            .tree_rows(
+                &inspector.changes.clone(),
+                inspector.name_edit().cloned().as_ref(),
+            )
             .iter()
             .any(|row| matches!(row, TreeRow::File { path, .. } if path.ends_with("b.txt")))
     };
@@ -97,7 +101,13 @@ async fn a_file_that_may_be_deleted_has_no_row_until_the_disk_answers(cx: &mut T
             .changes
             .push(changed_file("b.txt", Some("text\n"), ""));
         inspector.sync_changes();
-        inspector.check_deleted_files(window, cx);
+        inspector.file_tree.check_deleted_files(
+            &inspector.changes.clone(),
+            inspector.fs.clone(),
+            inspector.changes_view.clone(),
+            window,
+            cx,
+        );
         assert!(!listed(inspector), "it would show as modified");
     });
     cx.run_until_parked();

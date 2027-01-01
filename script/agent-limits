@@ -42,8 +42,9 @@ git read-tree HEAD
 git add --all
 # One line for each changed place: "file<tab>first line<tab>last line". Where lines only went away, the one above.
 changed="$(git diff --cached --find-renames --diff-filter=d --unified=0 --no-color --no-ext-diff "$1" -- '*.rs' ':!tooling/lints/ui' ':!tooling/lints/test_fixture' | awk '
-    /^\+\+\+ / { file = substr($0, 7); next }
+    /^\+\+\+ / { file = substr($0, 7); if (substr($0, 5) == "/dev/null") file = ""; next }
     /^@@ / {
+        if (file == "") next
         split(substr($3, 2), at, ",")
         count = at[2] == "" ? 1 : at[2]
         print file "\t" at[1] "\t" at[1] + (count ? count - 1 : 0)

@@ -71,6 +71,15 @@ class AgentLimitsTest(unittest.TestCase):
         self.git("mv", "crates/one/src/one.rs", "crates/one/src/moved.rs")
         self.assertEqual(self.limits("HEAD"), [])
 
+    def test_a_deleted_file_is_not_scanned(self):
+        self.file.unlink()
+        result = subprocess.run(
+            [str(SCRIPT_DIRECTORY / "agent-limits"), "HEAD"], cwd=self.repository, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("ev/null", result.stderr)
+
     def test_a_deleted_file_is_no_finding(self):
         other = self.file.parent / "other.rs"
         other.write_text("fn other() {}\n")

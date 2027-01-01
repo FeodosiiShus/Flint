@@ -3,8 +3,7 @@ use std::sync::Arc;
 use fs::Fs;
 use gpui::Task;
 
-use super::ignore::ignored_paths;
-use super::rows::TreeEntry;
+use super::rows::{TreeEntry, list_directory};
 use super::*;
 
 pub(crate) struct FolderListings {
@@ -12,19 +11,23 @@ pub(crate) struct FolderListings {
     tasks: HashMap<PathBuf, Task<()>>,
     outdated: HashSet<PathBuf>,
     expanded: HashSet<PathBuf>,
-    ignored: HashSet<PathBuf>,
-    ignored_task: Option<Task<()>>,
+    pub(super) root: PathBuf,
+}
+
+/// What loading the visible children needs from the panel.
+pub(crate) struct LoadContext {
+    pub(crate) fs: Arc<dyn Fs>,
+    pub(crate) edit_directory: Option<PathBuf>,
 }
 
 impl FolderListings {
-    pub(in crate::inspector) fn new() -> Self {
+    pub(in crate::inspector) fn new(root: PathBuf) -> Self {
         Self {
             folders: HashMap::default(),
             tasks: HashMap::default(),
             outdated: HashSet::default(),
             expanded: HashSet::default(),
-            ignored: HashSet::default(),
-            ignored_task: None,
+            root,
         }
     }
 
@@ -88,46 +91,18 @@ impl FolderListings {
         self.expanded.clear();
     }
 
-    pub(in crate::inspector) fn is_ignored(&self, path: &Path) -> bool {
-        !self.ignored.is_empty() && path.ancestors().any(|part| self.ignored.contains(part))
-    }
-
     pub(in crate::inspector) fn any_loading(&self) -> bool {
         self.folders
             .values()
             .any(|listing| matches!(listing, Listing::Loading))
     }
 
-    pub(in crate::inspector) fn reset(&mut self) {
+    pub(in crate::inspector) fn reset(&mut self, root: PathBuf) {
+        self.root = root;
         self.folders.clear();
         self.tasks.clear();
         self.outdated.clear();
         self.expanded.clear();
-        self.ignored.clear();
-        self.ignored_task = None;
-    }
-
-    pub(in crate::inspector) fn refresh_ignored(
-        &mut self,
-        fs: Arc<dyn Fs>,
-        root: PathBuf,
-        cx: &mut Context<Inspector>,
-    ) {
-        self.ignored_task = Some(cx.spawn(async move |this, cx| {
-            let Some(ignored) = cx
-                .background_spawn(async move { ignored_paths(&fs, &root).await })
-                .await
-            else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.file_tree.listings.set_ignored(ignored) {
-                    this.file_tree.display.invalidate_rows();
-                    cx.notify();
-                }
-            })
-            .log_err();
-        }));
     }
 
     pub(in crate::inspector) fn contains_directory_entry(&self, path: &Path) -> bool {
@@ -139,10 +114,64 @@ impl FolderListings {
         })
     }
 
-    pub(in crate::inspector) fn set_ignored(&mut self, ignored: HashSet<PathBuf>) -> bool {
-        let changed = self.ignored != ignored;
-        self.ignored = ignored;
-        changed
+    pub(in crate::inspector) fn load(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        directory: PathBuf,
+        cx: &mut Context<Inspector>,
+    ) {
+        self.begin_loading(&directory);
+        if self.needs_reload(&directory) {
+            return;
+        }
+        let listed = cx.background_spawn({
+            let directory = directory.clone();
+            let fs = fs.clone();
+            async move { list_directory(fs.as_ref(), &directory).await }
+        });
+        let task = cx.spawn({
+            let directory = directory.clone();
+            async move |this, cx| {
+                let listing = match listed.await {
+                    Ok(entries) => Listing::Loaded(entries),
+                    Err(error) => Listing::Failed(format!("{error:#}").into()),
+                };
+                this.update(cx, |this, cx| {
+                    if this.file_tree.listings.finish_task(&directory) {
+                        this.file_tree
+                            .listings
+                            .load(fs.clone(), directory.clone(), cx);
+                    }
+                    if this.file_tree.listings.listing(&directory) == Some(&listing) {
+                        return;
+                    }
+                    let holds_one_folder = matches!(
+                        &listing,
+                        Listing::Loaded(entries)
+                            if matches!(entries.as_slice(), [only] if only.is_dir)
+                    );
+                    this.file_tree
+                        .listings
+                        .insert_folder(directory.clone(), listing);
+                    this.file_tree.display.invalidate_rows();
+                    let load_context = LoadContext {
+                        fs: fs.clone(),
+                        edit_directory: this.name_edit().map(|edit| edit.directory.clone()),
+                    };
+                    this.file_tree
+                        .load_visible_children(&load_context, &directory, cx);
+                    let __edit = this.name_edit().cloned();
+                    let pending_rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
+                    this.file_tree.display.finish_pending_reveal(&pending_rows);
+                    if holds_one_folder {
+                        this.sync_disk_watch(cx);
+                    }
+                    cx.notify();
+                })
+                .log_err();
+            }
+        });
+        self.store_task(directory, task);
     }
 
     pub(in crate::inspector) fn rename_paths(&mut self, moved: &dyn Fn(&Path) -> Option<PathBuf>) {
@@ -217,11 +246,21 @@ pub(in crate::inspector) fn directory_entries(
     (entries, failed, loading)
 }
 
+pub(in crate::inspector) struct OnlyChild<'a> {
+    pub(in crate::inspector) listings: &'a FolderListings,
+    pub(in crate::inspector) deleted: &'a DeletedFiles,
+    pub(in crate::inspector) ignored: &'a IgnoredFiles,
+}
+
 pub(in crate::inspector) fn only_folder_child(
-    listings: &FolderListings,
-    deleted: &DeletedFiles,
+    parts: OnlyChild<'_>,
     current: &Path,
 ) -> Option<TreeEntry> {
+    let OnlyChild {
+        listings,
+        deleted,
+        ignored,
+    } = parts;
     let (deleted_files, deleted_dirs) = deleted.children_in(current);
     if !deleted_files.is_empty() || !deleted_dirs.is_empty() {
         return None;
@@ -232,7 +271,7 @@ pub(in crate::inspector) fn only_folder_child(
     let [only] = entries.as_slice() else {
         return None;
     };
-    if only.is_dir && !listings.is_ignored(&only.path) {
+    if only.is_dir && !ignored.is_ignored(&only.path) {
         Some(only.clone())
     } else {
         None
