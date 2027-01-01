@@ -9,8 +9,7 @@ from script_loader import SCRIPT_DIRECTORY
 ROOT = SCRIPT_DIRECTORY.parent
 
 # Crates that still have a `src/lib.rs` instead of `[lib] path = "src/<crate>.rs"`.
-# There are nine of them today, more than a few, so this list is documentation
-# rather than a check: it records the violations without failing on them.
+# This list may only get shorter: the test fails on a new crate with `src/lib.rs`.
 LIB_RS_CRATES = {
     "gpui_util",
     "languages",

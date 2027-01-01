@@ -7,6 +7,7 @@
 
 mod activity;
 mod agent_text;
+mod message_rail;
 pub(super) use activity::activity_line;
 use std::{
     cell::{Cell, RefCell},
@@ -1898,6 +1899,7 @@ impl Render for Timeline {
                         .child(render_empty(harness)),
                 )
             })
+            .child(self.render_message_rail_row(window, cx))
             .child(self.render_scrollbar("thread-scrollbar", self.list.clone(), window, cx))
     }
 }

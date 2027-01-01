@@ -16,6 +16,18 @@ pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// How far the effort button moves over the empty end of the model button beside it.
 pub(crate) const EFFORT_PULL: Pixels = px(-6.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
+/// The rail at the right of the conversation, one mark for each of your messages.
+pub(crate) const MESSAGE_RAIL_WIDTH: Pixels = px(24.);
+pub(crate) const MESSAGE_MARK_WIDTH: Pixels = px(10.);
+pub(crate) const MESSAGE_MARK_ACTIVE_WIDTH: Pixels = px(16.);
+pub(crate) const MESSAGE_MARK_HEIGHT: Pixels = px(2.);
+pub(crate) const MESSAGE_MARK_ACTIVE_HEIGHT: Pixels = px(3.);
+/// How much room one mark takes when there are more messages than the rail can space out.
+pub(crate) const MESSAGE_MARK_MIN_SLOT: Pixels = px(4.);
+/// How far apart the marks stand when the rail is not full.
+pub(crate) const MESSAGE_MARK_STEP: Pixels = px(12.);
+/// Between the rail and the conversation, and between the rail and the scrollbar.
+pub(crate) const MESSAGE_RAIL_GAP: Pixels = px(8.);
 pub(crate) const PLAN_ROW_HEIGHT: Pixels = px(28.);
 pub(crate) const SESSION_ROW_HEIGHT: Pixels = px(32.);
 const QUESTION_PADDING: Pixels = px(15.);

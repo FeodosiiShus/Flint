@@ -100,4 +100,7 @@ A change is proven when "Checks result" is green for the final commit. Reading t
 
 # Changing these instructions
 
+- `AGENTS.md` is the source for every agent, so don't write into `CLAUDE.md`.
+- Instructions for one part of the code go into an `AGENTS.md` in that folder.
+- Steps for one kind of task go into a skill in `.agents/skills`.
 - Don't edit the instructions as part of a feature or fix. If you hit a trap that isn't obvious, came up more than once and can be stated as a concrete instruction, propose it under "Suggested AGENTS.md additions" in the PR description.
