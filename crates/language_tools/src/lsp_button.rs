@@ -542,10 +542,8 @@ impl LanguageServerState {
             // even while buffers of other languages are open.
             buffers = project.read(cx).buffer_store().read(cx).buffers().collect();
         }
-        if buffers.is_empty() {
-            return;
-        }
-
+        // With no buffers open, still clear the stopped/exit suppression for
+        // this server, so opening one of its files later can start it.
         self.lsp_store
             .update(cx, |lsp_store, cx| {
                 lsp_store.restart_language_servers_for_buffers(

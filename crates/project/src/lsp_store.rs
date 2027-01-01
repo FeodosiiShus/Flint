@@ -398,6 +398,10 @@ pub struct LocalLspStore {
     paused_server_ids: HashMap<LanguageServerSeed, LanguageServerId>,
     stopped_language_servers: HashSet<LanguageServerName>,
     unexpected_exits: HashMap<LanguageServerName, exited_server::UnexpectedExits>,
+    /// Servers waiting out their restart backoff after an unexpected exit,
+    /// keyed by the dead server's id, so a user stop during the wait can
+    /// still be recorded by name once the seeds and statuses are gone.
+    pending_restart_names: HashMap<LanguageServerId, LanguageServerName>,
 
     buffers_to_refresh_hash_set: HashSet<BufferId>,
     buffers_to_refresh_queue: VecDeque<BufferId>,
@@ -410,35 +414,6 @@ pub struct LocalLspStore {
 }
 
 impl LocalLspStore {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn seed_unexpected_exit_for_test(
-        &mut self,
-        name: LanguageServerName,
-        at: std::time::Instant,
-    ) {
-        self.unexpected_exits
-            .entry(name)
-            .or_default()
-            .seed_for_test(at);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn unexpected_exit_count(&self, name: &LanguageServerName) -> usize {
-        self.unexpected_exits
-            .get(name)
-            .map_or(0, |exits| exits.len())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn stop_language_server_for_test(&mut self, name: LanguageServerName) {
-        self.stopped_language_servers.insert(name);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn is_language_server_stopped(&self, name: &LanguageServerName) -> bool {
-        self.stopped_language_servers.contains(name)
-    }
-
     /// Returns the running language server for the given ID. Note if the language server is starting, it will not be returned.
     pub fn running_language_server_for_id(
         &self,
@@ -5349,6 +5324,7 @@ impl LspStore {
                 paused_server_ids: HashMap::default(),
                 stopped_language_servers: HashSet::default(),
                 unexpected_exits: HashMap::default(),
+                pending_restart_names: HashMap::default(),
                 watched_manifest_filenames: ManifestProvidersStore::global(cx)
                     .manifest_file_names(),
             },
@@ -13818,13 +13794,14 @@ impl LspStore {
                             } else {
                                 for name in &stopped_names {
                                     local.stopped_language_servers.remove(name);
+                                    local.unexpected_exits.remove(name);
                                 }
                                 for selector in &only_restart_servers {
                                     if let LanguageServerSelector::Name(name) = selector {
                                         local.stopped_language_servers.remove(name);
+                                        local.unexpected_exits.remove(name);
                                     }
                                 }
-                                local.unexpected_exits.clear();
                             }
                         }
                     }
@@ -13934,25 +13911,52 @@ impl LspStore {
                 }
             });
         }
-        for name in language_server_names_to_stop {
+        let mut stopped_names: HashSet<LanguageServerName> =
+            language_server_names_to_stop.iter().cloned().collect();
+        // A stop during an auto-restart backoff names no live seed or status:
+        // the exit handler already removed both. The pending record kept for
+        // the dead id is the name — and removing it is what cancels the
+        // restart. For a buffer stop no id arrives at all, so a pending
+        // restart in one of its worktrees counts as its server too.
+        let buffers_given = !buffers.is_empty();
+        let mut unresolved_ids: Vec<LanguageServerId> = Vec::new();
+        {
+            let local = local;
+            for id in &language_servers_to_stop {
+                if let Some(name) = local.pending_restart_names.remove(id) {
+                    stopped_names.insert(name);
+                } else if let Some((seed, _)) = local
+                    .language_server_ids
+                    .iter()
+                    .find(|(_, state)| state.id == *id)
+                {
+                    stopped_names.insert(seed.name.clone());
+                } else {
+                    unresolved_ids.push(*id);
+                }
+            }
+            if buffers_given {
+                stopped_names.extend(local.pending_restart_names.values().cloned());
+                local.pending_restart_names.clear();
+            }
+        }
+        for id in unresolved_ids {
+            if let Some(status) = self.language_server_statuses.get(&id) {
+                stopped_names.insert(status.name.clone());
+            }
+        }
+        let Some(local) = self.as_local_mut() else {
+            return (stopped_names, Task::ready(()));
+        };
+
+        for name in &language_server_names_to_stop {
             language_servers_to_stop.extend(
                 local
                     .language_server_ids
                     .iter()
-                    .filter_map(|(seed, v)| seed.name.eq(&name).then(|| v.id)),
+                    .filter_map(|(seed, v)| seed.name.eq(name).then(|| v.id)),
             );
         }
-
-        let stopped_names: HashSet<LanguageServerName> = language_servers_to_stop
-            .iter()
-            .filter_map(|id| {
-                local
-                    .language_server_ids
-                    .iter()
-                    .find(|(_, state)| state.id == *id)
-                    .map(|(seed, _)| seed.name.clone())
-            })
-            .collect();
 
         local.lsp_tree.remove_nodes(&language_servers_to_stop);
         let tasks = language_servers_to_stop

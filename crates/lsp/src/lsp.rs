@@ -2064,6 +2064,18 @@ mod tests {
         zlog::init_test();
     }
 
+    /// The child half of the real-process exit test below: when this test
+    /// binary is re-run as the server's process with `--child-exit-test-child
+    /// <code>`, just exit with that code, before the test harness starts.
+    #[ctor::ctor(unsafe)]
+    fn exit_as_child_process() {
+        let mut args = std::env::args();
+        if args.nth(1).as_deref() == Some("--child-exit-test-child") {
+            let code: i32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(42);
+            std::process::exit(code);
+        }
+    }
+
     #[gpui::test]
     async fn test_fake(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -2150,146 +2162,71 @@ mod tests {
         fake.receive_notification::<notification::Exit>().await;
     }
 
-    /// Regression test for the reported bug: a started server whose process
-    /// exits by itself must be reaped (its handle dropped), instead of staying
-    /// a zombie. This polls the same `poll_exit_once` step the spawned watcher
-    /// calls (see `spawn_exit_watcher`) instead of spawning a real server:
-    /// `smol::process::Child` runs its own `async-process`/`async-io` threads,
-    /// which the `#[gpui::test]` scheduler reports as activity on a foreign
-    /// thread, so a deterministically scheduled test cannot own a real child.
-    /// The plain watcher test below covers the reporting half.
-    #[test]
-    fn test_started_server_reaps_its_process_when_it_exits() {
-        let mut command = util::command::new_command("sleep");
-        command
-            .arg("30")
-            .stdin(util::command::Stdio::piped())
-            .stdout(util::command::Stdio::piped())
-            .stderr(util::command::Stdio::piped())
-            .kill_on_drop(true);
-        let child = command.spawn().expect("sleep must spawn");
-        let pid = child.id();
-        let child = Arc::new(parking_lot::Mutex::new(Some(child)));
-        let exit_reason = Arc::new(parking_lot::Mutex::new(None));
-        let watchers: Arc<parking_lot::Mutex<Vec<async_channel::Sender<String>>>> =
-            Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let name = LanguageServerName::from("exits-at-startup");
-
-        child
-            .lock()
-            .as_mut()
-            .expect("the running server keeps its process")
-            .kill()
-            .expect("the test process must be killable");
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if LanguageServer::poll_exit_once(
-                &child,
-                &exit_reason,
-                &watchers,
-                &name,
+    /// Regression test for the reported bug: a server started through
+    /// [`LanguageServer::new`] whose process exits by itself must be reaped by
+    /// the watcher [`LanguageServer::new`] spawns (its handle dropped, so it
+    /// does not stay a zombie), and that watcher must deliver the reason to
+    /// `on_exit()` subscribers. Nothing here calls `poll_exit_once` by hand:
+    /// if `LanguageServer::new` stopped spawning the watcher, this would hang
+    /// until the timeout instead of passing.
+    #[gpui::test]
+    async fn test_started_server_is_reaped_and_reports_when_its_process_exits(
+        cx: &mut TestAppContext,
+    ) {
+        // The child and its I/O run on `async-process` threads, so the test
+        // scheduler must let the executor park and wake on real work.
+        cx.executor().allow_parking();
+        let server = cx.update(|cx| {
+            LanguageServer::new(
+                Arc::new(Mutex::new(None)),
                 LanguageServerId(0),
+                LanguageServerName::from("exits-at-startup"),
+                LanguageServerBinary {
+                    // Exits at once with a nonzero status, like tsgo did.
+                    path: std::env::current_exe().expect("the test binary is the child"),
+                    arguments: vec![
+                        OsString::from("--child-exit-test-child"),
+                        OsString::from("42"),
+                    ],
+                    env: None,
+                },
+                Path::new("/"),
+                None,
+                None,
+                &mut cx.to_async(),
             )
-            .is_some()
-            {
-                break;
+            .expect("the child must start")
+        });
+        let pid = server.process_id().expect("the child has a process id");
+        let on_exit = server.on_exit();
+
+        let exit = Box::pin(on_exit.recv());
+        let timeout = Box::pin(cx.executor().timer(Duration::from_secs(20)));
+        let received = futures::future::select(exit, timeout).await;
+        let reason = match received {
+            futures::future::Either::Left((Ok(reason), _)) => reason,
+            futures::future::Either::Left((Err(_), _)) => {
+                panic!("the exit watcher channel closed without a reason")
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the watcher must notice the exited process {pid}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        assert!(
-            child.lock().is_none(),
-            "an exited server process must be reaped and its handle dropped, \
-             not left as a zombie of Flint (pid {pid})"
-        );
-    }
-
-    #[test]
-    fn test_exit_watcher_reports_and_reaps_a_process_that_exits() {
-        let mut command = util::command::new_command("sleep");
-        command
-            .arg("30")
-            .stdin(util::command::Stdio::piped())
-            .stdout(util::command::Stdio::piped())
-            .stderr(util::command::Stdio::piped())
-            .kill_on_drop(true);
-        let child = command.spawn().expect("sleep must spawn");
-        let child = Arc::new(parking_lot::Mutex::new(Some(child)));
-        let watchers: Arc<parking_lot::Mutex<Vec<async_channel::Sender<String>>>> =
-            Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let (tx, rx) = async_channel::bounded(1);
-        watchers.lock().push(tx);
-        let exit_reason = Arc::new(parking_lot::Mutex::new(None));
-        let name = LanguageServerName::from("exits-at-startup");
-
-        assert!(
-            LanguageServer::poll_exit_once(
-                &child,
-                &exit_reason,
-                &watchers,
-                &name,
-                LanguageServerId(0)
-            )
-            .is_none(),
-            "a running server must not report an exit"
-        );
-        assert!(child.lock().is_some(), "a running server keeps its process");
-
-        child
-            .lock()
-            .as_mut()
-            .expect("the running server keeps its process")
-            .kill()
-            .expect("the test process must be killable");
-
-        let message = {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Some(message) = LanguageServer::poll_exit_once(
-                    &child,
-                    &exit_reason,
-                    &watchers,
-                    &name,
-                    LanguageServerId(0),
-                ) {
-                    break message;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the watcher must notice the exited process"
-                );
-                std::thread::sleep(Duration::from_millis(20));
+            futures::future::Either::Right(_) => {
+                panic!(
+                    "the watcher spawned by LanguageServer::new never reported the exit of {pid}"
+                )
             }
         };
         assert!(
-            message.contains("signal") || message.contains("terminated"),
-            "the reason names how it ended, got: {message}"
+            reason.contains("42"),
+            "the reason names how it ended, got: {reason}"
         );
+        // The watcher reaps before it reports, so by the time the reason
+        // arrives the handle is already gone.
         assert_eq!(
-            rx.try_recv().expect("the watcher must be told"),
-            message,
-            "watchers get the same one-line reason that was logged"
+            server.process_id(),
+            None,
+            "an exited server process must be reaped and its handle dropped, \
+             not left as a zombie of Flint (pid {pid})"
         );
-        assert!(
-            child.lock().is_none(),
-            "the exited process must be reaped and its handle dropped, not left as a zombie"
-        );
-        assert!(
-            LanguageServer::poll_exit_once(
-                &child,
-                &exit_reason,
-                &watchers,
-                &name,
-                LanguageServerId(0)
-            )
-            .is_none(),
-            "the exit is reported once, not on every poll"
-        );
+        server.kill_process();
     }
 
     #[gpui::test]

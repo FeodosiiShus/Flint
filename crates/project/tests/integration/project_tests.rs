@@ -25,7 +25,7 @@ mod search_history;
 mod shared_starting_server;
 mod signature_help;
 mod trusted_worktrees;
-mod user_restart_clears_exits;
+mod unexpected_exit_restarts_server;
 mod worktree_removal;
 mod yarn;
 

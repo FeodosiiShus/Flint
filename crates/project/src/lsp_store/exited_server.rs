@@ -36,16 +36,6 @@ impl UnexpectedExits {
         let shift = (self.at.len() - 1).min(3) as u32;
         RestartDecision::RestartAfter(Duration::from_secs(1_u64 << shift))
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn seed_for_test(&mut self, at: std::time::Instant) {
-        self.at.push(at);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn len(&self) -> usize {
-        self.at.len()
-    }
 }
 
 impl LocalLspStore {
@@ -113,6 +103,9 @@ impl LspStore {
         // Forget the dead server first, so nothing writes to it while it restarts.
         // The stop task reports `Stopped` when it finishes, so the status below is
         // set in the task that follows it, not here.
+        let mut ids = BTreeSet::default();
+        ids.insert(server_id);
+        local.lsp_tree.remove_nodes(&ids);
         let stop_task = self.stop_local_language_server(server_id, cx);
 
         match decision {
@@ -123,6 +116,9 @@ impl LspStore {
                     "language server {name} (id {server_id}) {reason}; restarting it in {delay:?}"
                 );
                 let name = name.clone();
+                if let Some(local) = self.as_local_mut() {
+                    local.pending_restart_names.insert(server_id, name.clone());
+                }
                 cx.spawn(async move |lsp_store, cx| {
                     stop_task.await;
                     lsp_store
@@ -139,9 +135,16 @@ impl LspStore {
                     // walk that starts the new server for them.
                     lsp_store
                         .update(cx, |lsp_store, cx| {
-                            if let Some(local) = lsp_store.as_local_mut()
+                            // Taking the pending record is also the cleanup:
+                            // a user stop during the wait already removed it.
+                            let still_pending = lsp_store.as_local_mut().is_some_and(|local| {
+                                local.pending_restart_names.remove(&server_id).is_some()
+                            });
+                            if still_pending
+                                && let Some(local) = lsp_store.as_local_mut()
                                 && !local.all_language_servers_stopped
                                 && !local.language_servers_paused
+                                && !local.stopped_language_servers.contains(&name)
                             {
                                 let buffers: Vec<_> =
                                     lsp_store.buffer_store.read(cx).buffers().collect();
@@ -226,42 +229,6 @@ mod tests {
         assert_eq!(
             exits.record(later),
             RestartDecision::RestartAfter(std::time::Duration::from_secs(1))
-        );
-    }
-
-    /// A user restart goes through `restart_language_servers_for_buffers`, which
-    /// clears the exit record for the server's name. That clearing is the code
-    /// under test here: drop the record the way that function does, then an exit
-    /// must be treated as the first one again.
-    #[test]
-    fn a_user_restart_clears_the_count() {
-        use std::collections::HashMap;
-
-        use lsp::LanguageServerName;
-
-        let name = LanguageServerName::from("tsgo");
-        let mut records: HashMap<LanguageServerName, UnexpectedExits> = HashMap::default();
-        let now = Instant::now();
-        for _ in 0..=MAX_UNEXPECTED_EXITS {
-            records.entry(name.clone()).or_default().record(now);
-        }
-        assert_eq!(
-            records
-                .get_mut(&name)
-                .expect("the record exists")
-                .record(now),
-            RestartDecision::StayStopped,
-            "with the tries spent, another exit stays stopped"
-        );
-
-        // What `restart_language_servers_for_buffers` does for a user restart
-        // (`clear_stopped`): forget the exits recorded for restarted servers.
-        records.clear();
-
-        assert_eq!(
-            records.entry(name).or_default().record(now),
-            RestartDecision::RestartAfter(std::time::Duration::from_secs(1)),
-            "after a user restart the next exit is the first one again"
         );
     }
 }
