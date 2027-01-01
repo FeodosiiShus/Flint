@@ -172,19 +172,18 @@ test("an item rule sees a pub(crate) function in an impl, and a deletion after a
 });
 
 test("deleting the blank line above an untouched item does not count as a change in it", () => {
-  const base = "fn h() {}\n\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n";
+  const base = "fn h() {}\n\n// note\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n";
   inRepo({ "crates/a/src/a.rs": base }, (repo, newViolations) => {
     addItemRule(repo);
-    repo.write("crates/a/src/a.rs", "fn h() {}\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n");
-    expect(newViolations([finding("crates/a/src/a.rs", 2, { code: "clippy::cognitive_complexity" })]).status).toBe(0);
+    repo.write("crates/a/src/a.rs", "fn h() {}\n// note\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n");
+    expect(newViolations([finding("crates/a/src/a.rs", 3, { code: "clippy::cognitive_complexity" })]).status).toBe(0);
     // Deleting a line inside the item still counts.
-    repo.write("crates/a/src/a.rs", "fn h() {}\n\nfn f(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
-    expect(newViolations([finding("crates/a/src/a.rs", 3, { code: "clippy::cognitive_complexity" })]).status).toBe(1);
-    // Deleting two lines above the item does not count, deleting two inside it does.
-    repo.write("crates/a/src/a.rs", "fn h() {}\n// note\n\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n");
-    expect(newViolations([finding("crates/a/src/a.rs", 4, { code: "clippy::cognitive_complexity" })]).status).toBe(0);
+    repo.write("crates/a/src/a.rs", "fn h() {}\n\n// note\nfn f(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
+    expect(newViolations([finding("crates/a/src/a.rs", 4, { code: "clippy::cognitive_complexity" })]).status).toBe(1);
+    // Deleting both lines above the item (the blank line and // note, from the committed base) does not count.
     repo.write("crates/a/src/a.rs", "fn h() {}\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n");
     expect(newViolations([finding("crates/a/src/a.rs", 2, { code: "clippy::cognitive_complexity" })]).status).toBe(0);
+    // Deleting two lines inside the item does.
     repo.write("crates/a/src/a.rs", "fn h() {}\n\n// note\nfn f(a: Option<u8>) -> u8 {\n}\n");
     expect(newViolations([finding("crates/a/src/a.rs", 4, { code: "clippy::cognitive_complexity" })]).status).toBe(1);
   });
