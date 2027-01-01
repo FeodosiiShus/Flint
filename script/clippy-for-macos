@@ -76,4 +76,4 @@ export PATH="${tools}/bin:${tools}/python/bin:${PATH}"
 export CARGO_ZIGBUILD_PYTHON_PATH="${python}"
 export CFLAGS_aarch64_apple_darwin=-UNDEBUG CXXFLAGS_aarch64_apple_darwin=-UNDEBUG
 cargo-zigbuild clippy --target "${TARGET}" --locked --workspace --all-targets -- --deny warnings
-script/find-new-panics cargo-zigbuild check --target "${TARGET}" --workspace
+script/check-code-rules cargo-zigbuild check --target "${TARGET}" --workspace
