@@ -1,5 +1,5 @@
 use crate::diff::FairDiff;
-use crate::range::MergeRange;
+use crate::range::{DiffRange, MergeRange};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrueEquality<'a> {
@@ -34,26 +34,24 @@ impl MergeBuilder<'_> {
     ) {
         let count = end[1] - start[1];
         debug_assert!(end[0] - start[0] == count && end[2] - start[2] == count);
-        let mut first_ignored_count: Option<usize> = None;
-        for offset in 0..count {
-            let base_content = true_equality.base[start[1] + offset];
-            let equal = base_content == true_equality.left[start[0] + offset]
-                && base_content == true_equality.right[start[2] + offset];
-            let is_ignored = !equal;
-            if is_ignored && first_ignored_count.is_none() {
-                first_ignored_count = Some(offset);
+        let base_lines = true_equality.base.get(start[1]..end[1]);
+        let left_lines = true_equality.left.get(start[0]..end[0]);
+        let right_lines = true_equality.right.get(start[2]..end[2]);
+        let segments = match (base_lines, left_lines, right_lines) {
+            (Some(base), Some(left), Some(right))
+                if base.len() == count && base.len() == left.len() && base.len() == right.len() =>
+            {
+                ignored_segments(base, left, right)
             }
-            if !is_ignored && let Some(first) = first_ignored_count.take() {
-                self.add_change(
-                    [start[0] + first, start[1] + first, start[2] + first],
-                    [start[0] + offset, start[1] + offset, start[2] + offset],
-                );
+            _ => {
+                self.add_change(start, end);
+                return;
             }
-        }
-        if let Some(first) = first_ignored_count {
+        };
+        for (first, last) in segments {
             self.add_change(
                 [start[0] + first, start[1] + first, start[2] + first],
-                [start[0] + count, start[1] + count, start[2] + count],
+                [start[0] + last, start[1] + last, start[2] + last],
             );
         }
     }
@@ -76,6 +74,61 @@ impl MergeBuilder<'_> {
         self.process_change(self.index, start);
         self.index = end;
     }
+
+    fn process_overlaps(&mut self, unchanged1: &[DiffRange], unchanged2: &[DiffRange]) {
+        let mut position1 = 0;
+        let mut position2 = 0;
+        while position1 < unchanged1.len() && position2 < unchanged2.len() {
+            let Some(range1) = unchanged1.get(position1).copied() else {
+                break;
+            };
+            let Some(range2) = unchanged2.get(position2).copied() else {
+                break;
+            };
+            if range1.end1 <= range2.start1 {
+                position1 += 1;
+                continue;
+            }
+            if range2.end1 <= range1.start1 {
+                position2 += 1;
+                continue;
+            }
+            let start_base = range1.start1.max(range2.start1);
+            let end_base = range1.end1.min(range2.end1);
+            let count = end_base - start_base;
+            let start_left = range1.start2 + start_base - range1.start1;
+            let start_right = range2.start2 + start_base - range2.start1;
+            self.mark_equal(
+                [start_left, start_base, start_right],
+                [start_left + count, end_base, start_right + count],
+            );
+            if range1.end1 <= range2.end1 {
+                position1 += 1;
+            } else {
+                position2 += 1;
+            }
+        }
+    }
+}
+
+fn ignored_segments(base: &[&str], left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
+    let mut segments = Vec::new();
+    let mut first_ignored_count: Option<usize> = None;
+    for (offset, ((base_content, left_content), right_content)) in
+        base.iter().zip(left).zip(right).enumerate()
+    {
+        let is_ignored = !(*base_content == *left_content && *base_content == *right_content);
+        if is_ignored && first_ignored_count.is_none() {
+            first_ignored_count = Some(offset);
+        }
+        if !is_ignored && let Some(first) = first_ignored_count.take() {
+            segments.push((first, offset));
+        }
+    }
+    if let Some(first) = first_ignored_count {
+        segments.push((first, base.len()));
+    }
+    segments
 }
 
 pub(crate) fn build_merge(
@@ -91,34 +144,7 @@ pub(crate) fn build_merge(
         index: [0, 0, 0],
         changes: Vec::new(),
     };
-    let mut position1 = 0;
-    let mut position2 = 0;
-    while position1 < unchanged1.len() && position2 < unchanged2.len() {
-        let range1 = unchanged1[position1];
-        let range2 = unchanged2[position2];
-        if range1.end1 <= range2.start1 {
-            position1 += 1;
-            continue;
-        }
-        if range2.end1 <= range1.start1 {
-            position2 += 1;
-            continue;
-        }
-        let start_base = range1.start1.max(range2.start1);
-        let end_base = range1.end1.min(range2.end1);
-        let count = end_base - start_base;
-        let start_left = range1.start2 + start_base - range1.start1;
-        let start_right = range2.start2 + start_base - range2.start1;
-        builder.mark_equal(
-            [start_left, start_base, start_right],
-            [start_left + count, end_base, start_right + count],
-        );
-        if range1.end1 <= range2.end1 {
-            position1 += 1;
-        } else {
-            position2 += 1;
-        }
-    }
+    builder.process_overlaps(&unchanged1, &unchanged2);
     debug_assert!(
         builder.index[0] <= base_to_left.length2
             && builder.index[1] <= base_to_left.length1
