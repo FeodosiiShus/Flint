@@ -10,10 +10,12 @@ use search::{
 };
 use workspace::ToolbarItemView as _;
 
+use super::commit_button::CommitButton;
 use super::*;
 
 pub(super) struct PanelToolbar {
     pub(super) search_bar: Entity<BufferSearchBar>,
+    pub(super) commit_button: CommitButton,
     shown_editor: Option<EntityId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -27,6 +29,14 @@ fn search_bar_of<'a, 'b>(
 }
 
 impl PanelToolbar {
+    pub(super) fn commit_button(
+        &self,
+        inspector: &Inspector,
+        cx: &mut Context<Inspector>,
+    ) -> AnyElement {
+        self.commit_button.render(inspector, cx)
+    }
+
     pub(super) fn new(
         language_registry: Option<Arc<LanguageRegistry>>,
         window: &mut Window,
@@ -51,6 +61,7 @@ impl PanelToolbar {
         });
         Self {
             search_bar,
+            commit_button: CommitButton,
             shown_editor: None,
             _subscriptions: subscriptions,
         }

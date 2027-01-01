@@ -140,6 +140,7 @@ impl Inspector {
         } else {
             None
         };
+        let commit_button = self.toolbar.commit_button(self, cx);
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -177,6 +178,7 @@ impl Inspector {
                 ))
             })
             .child(div().flex_1().min_w_0())
+            .child(div().flex_none().child(commit_button))
             .when(!self.changes.is_empty(), |header| {
                 header
                     .child(div().flex_none().child(self.change_controls(&editor, cx)))
