@@ -41,7 +41,7 @@ trap 'rm -f "$GIT_INDEX_FILE"' EXIT
 git read-tree HEAD
 git add --all
 # One line for each changed place: "file<tab>first line<tab>last line". Where lines only went away, the one above.
-changed="$(git diff --cached --find-renames --unified=0 --no-color --no-ext-diff "$1" -- '*.rs' ':!tooling/lints/ui' ':!tooling/lints/test_fixture' | awk '
+changed="$(git diff --cached --find-renames --diff-filter=d --unified=0 --no-color --no-ext-diff "$1" -- '*.rs' ':!tooling/lints/ui' ':!tooling/lints/test_fixture' | awk '
     /^\+\+\+ / { file = substr($0, 7); if (substr($0, 5) == "/dev/null") file = ""; next }
     /^@@ / {
         if (file == "") next
