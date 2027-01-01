@@ -43,6 +43,10 @@ on:
         default: high
         type: choice
         options: [low, medium, high, xhigh, max]
+      harness:
+        description: 'Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)'
+        default: omp
+        type: string
       pickup:
         description: Take the issues that are approved with the label agent-ready. Leave issue, task, label and ref alone
         default: false
@@ -234,5 +238,6 @@ jobs:
       review_model: ${{ inputs.review_model || '' }}
       effort: ${{ inputs.effort || 'medium' }}
       review_effort: ${{ inputs.review_effort || 'high' }}
+      harness: ${{ inputs.harness || 'omp' }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
