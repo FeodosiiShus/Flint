@@ -1,22 +1,30 @@
 use std::collections::BTreeSet;
-use std::sync::{Arc, atomic::AtomicBool};
 
-use gpui::{FocusHandle, Subscription, Task, UniformListScrollHandle, WeakEntity};
-use settings::{SettingsStore, ShowIndentGuides};
+use gpui::{FocusHandle, WeakEntity};
 use ui::Color;
 
-use crate::thread_view::ComposerArea;
-
 use crate::thread::mentions;
+use crate::thread_view::ComposerArea;
 
 use super::*;
 
+mod deleted_files;
+pub(super) mod folder_listings;
 mod ignore;
 mod keys;
 mod render;
 mod rows;
 mod search;
 mod size;
+mod tree_display;
+mod tree_filter;
+mod tree_settings;
+
+use deleted_files::DeletedFiles;
+pub(super) use folder_listings::{FolderListings, VisibleArgs, VisibleChildren, expanded_folders};
+use tree_display::TreeDisplay;
+use tree_filter::{FinishedSearch, TreeFilter};
+use tree_settings::TreeSettings;
 
 use search::FilterMatch;
 
@@ -78,6 +86,24 @@ impl ChangeStats {
         }
         stats
     }
+
+    pub(super) fn status(&self, path: &Path) -> Option<Color> {
+        self.paths.get(path).map(|entry| entry.status)
+    }
+
+    pub(super) fn counts(&self, path: &Path) -> (Option<usize>, Option<usize>) {
+        self.paths
+            .get(path)
+            .map_or((None, None), |entry| (entry.added, entry.removed))
+    }
+
+    pub(super) fn folder_count(&self, directory: &Path) -> usize {
+        self.folders.get(directory).map_or(0, |folder| folder.count)
+    }
+
+    pub(super) fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
+        self.folders.get(directory).and_then(|folder| folder.totals)
+    }
 }
 
 #[derive(Default)]
@@ -86,43 +112,70 @@ pub(super) struct TreeSelection {
     pub(super) marked: BTreeSet<PathBuf>,
 }
 
+impl TreeSelection {
+    pub(super) fn clear(&mut self) {
+        self.focused = None;
+        self.marked.clear();
+    }
+
+    pub(super) fn next_plain_row(&self, rows: &[TreeRow], index: usize) -> Option<usize> {
+        rows.get(index + 1)
+            .filter(|row| !row.is_name_edit())
+            .map(|_| index + 1)
+    }
+
+    pub(super) fn is_focused(&self, path: &Path) -> bool {
+        self.focused.as_deref() == Some(path)
+    }
+
+    pub(super) fn is_marked(&self, path: &Path) -> bool {
+        self.marked.contains(path)
+    }
+
+    pub(super) fn rename_focused(&mut self, from: &Path, to: &Path) {
+        if self.focused.as_deref() == Some(from) {
+            self.focused = Some(to.to_path_buf());
+        }
+    }
+
+    pub(super) fn toggle_mark(&mut self, path: &Path) -> bool {
+        if self.marked.is_empty() {
+            self.marked.extend(self.focused.clone());
+        }
+        if self.marked.remove(path) {
+            false
+        } else {
+            self.marked.insert(path.to_path_buf());
+            true
+        }
+    }
+
+    pub(super) fn mark_range(&mut self, paths: &[PathBuf], target: &Path) {
+        let Some(target_index) = paths.iter().position(|candidate| candidate == target) else {
+            return;
+        };
+        let anchor = self
+            .focused
+            .as_ref()
+            .and_then(|focused| paths.iter().position(|candidate| candidate == focused))
+            .unwrap_or(target_index);
+        let range = paths.get(anchor.min(target_index)..=anchor.max(target_index));
+        for candidate in range.into_iter().flatten() {
+            self.marked.insert(candidate.clone());
+        }
+    }
+}
+
 pub(super) struct FileTree {
     pub(super) change_stats: ChangeStats,
-    pub(super) listings: HashMap<PathBuf, Listing>,
-    pub(super) listing_tasks: HashMap<PathBuf, Task<()>>,
-    pub(super) outdated_listings: HashSet<PathBuf>,
-    pub(super) expanded: HashSet<PathBuf>,
-    pub(super) filter_editor: Entity<Editor>,
-    pub(super) filter_query: String,
-    pub(super) filter_results: Vec<FilterMatch>,
-    pub(super) filter_candidates: Option<(
-        Arc<mentions::FileIndex>,
-        Arc<[fuzzy_nucleo::StringMatchCandidate]>,
-    )>,
-    pub(super) filter_searching: bool,
-    pub(super) filter_task: Option<Task<()>>,
-    pub(super) filter_outdated: bool,
-    pub(super) filter_cancel: Arc<AtomicBool>,
-    pub(super) file_index: Option<Arc<mentions::FileIndex>>,
+    pub(super) listings: FolderListings,
+    pub(super) filter: TreeFilter,
     pub(super) composer: Option<WeakEntity<ComposerArea>>,
     pub(super) selection: TreeSelection,
-    pub(super) deleted_files: HashSet<PathBuf>,
-    pub(super) unchecked_files: HashSet<PathBuf>,
-    pub(super) checked_files: HashSet<PathBuf>,
-    pub(super) deleted_files_check: Task<()>,
-    pub(super) tree_scroll: UniformListScrollHandle,
-    pub(super) tree_requested: bool,
-    pub(super) opened_by_browse_files: bool,
-    pub(super) tree_rows: Option<Rc<[TreeRow]>>,
-    pub(super) changed_only: bool,
-    pub(super) auto_fold_dirs: bool,
-    pub(super) auto_reveal_entries: bool,
-    pub(super) show_indent_guides: bool,
-    pub(super) ignored: HashSet<PathBuf>,
-    pub(super) ignored_task: Option<Task<()>>,
-    pub(super) pending_reveal: Option<PathBuf>,
+    pub(super) deleted: DeletedFiles,
+    pub(super) display: TreeDisplay,
+    pub(super) settings: TreeSettings,
     pub(super) focus_handle: FocusHandle,
-    pub(super) _filter_subscription: Subscription,
 }
 
 impl FileTree {
@@ -135,70 +188,41 @@ impl FileTree {
         });
         let subscription = cx.observe(&filter_editor, |this, editor, cx| {
             let query = editor.read(cx).text(cx);
-            if query != this.file_tree.filter_query {
+            if query != this.file_tree.filter.query() {
                 this.set_filter(query, cx);
             }
         });
         let mut file_tree = Self {
             change_stats: ChangeStats::default(),
-            listings: HashMap::default(),
-            listing_tasks: HashMap::default(),
-            outdated_listings: HashSet::default(),
-            expanded: HashSet::default(),
-            filter_editor,
-            filter_query: String::new(),
-            filter_results: Vec::new(),
-            filter_candidates: None,
-            filter_searching: false,
-            filter_task: None,
-            filter_outdated: false,
-            filter_cancel: Arc::new(AtomicBool::new(false)),
-            file_index: None,
+            listings: FolderListings::new(),
+            filter: TreeFilter::new(filter_editor, subscription),
             composer: None,
             selection: TreeSelection::default(),
-            deleted_files: HashSet::default(),
-            unchecked_files: HashSet::default(),
-            checked_files: HashSet::default(),
-            deleted_files_check: Task::ready(()),
-            tree_scroll: UniformListScrollHandle::new(),
-            tree_requested: false,
-            opened_by_browse_files: false,
-            tree_rows: None,
-            changed_only: false,
-            auto_fold_dirs: true,
-            auto_reveal_entries: false,
-            show_indent_guides: false,
-            ignored: HashSet::default(),
-            ignored_task: None,
-            pending_reveal: None,
+            deleted: DeletedFiles::new(),
+            display: TreeDisplay::new(),
+            settings: TreeSettings::new(),
             focus_handle: cx.focus_handle(),
-            _filter_subscription: subscription,
         };
-        file_tree.sync_settings(cx);
+        file_tree.settings.sync_settings(cx);
         file_tree
     }
 
-    pub(crate) fn sync_settings(&mut self, cx: &App) -> bool {
-        let Some(store) = cx.try_global::<SettingsStore>() else {
-            return false;
-        };
-        let project_panel = store.merged_settings().project_panel.as_ref();
-        let auto_fold_dirs = project_panel
-            .and_then(|panel| panel.auto_fold_dirs)
-            .unwrap_or(true);
-        let auto_reveal_entries = project_panel
-            .and_then(|panel| panel.auto_reveal_entries)
-            .unwrap_or(false);
-        let show_indent_guides = project_panel
-            .and_then(|panel| panel.indent_guides.as_ref())
-            .and_then(|guides| guides.show)
-            .is_some_and(|show| show == ShowIndentGuides::Always);
-        let changed = self.auto_fold_dirs != auto_fold_dirs
-            || self.auto_reveal_entries != auto_reveal_entries
-            || self.show_indent_guides != show_indent_guides;
-        self.auto_fold_dirs = auto_fold_dirs;
-        self.auto_reveal_entries = auto_reveal_entries;
-        self.show_indent_guides = show_indent_guides;
-        changed
+    pub(super) fn change_status(&self, path: &Path) -> Option<Color> {
+        if self.deleted.contains(path) {
+            return Some(Color::Deleted);
+        }
+        self.change_stats.status(path)
+    }
+
+    pub(super) fn changed_count(&self, directory: &Path) -> usize {
+        self.change_stats.folder_count(directory)
+    }
+
+    pub(super) fn change_counts(&self, path: &Path) -> (Option<usize>, Option<usize>) {
+        self.change_stats.counts(path)
+    }
+
+    pub(super) fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
+        self.change_stats.folder_totals(directory)
     }
 }

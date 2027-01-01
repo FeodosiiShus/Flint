@@ -25,6 +25,13 @@ const TREE_HEADER_MIN_WIDTH: f32 = 128.;
 #[derive(Clone)]
 struct DraggedTreeEdge;
 
+#[derive(Clone, Copy)]
+struct RowFlags {
+    active: bool,
+    ignored: bool,
+    deleted: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct RowAppearance {
     focused: bool,
@@ -50,7 +57,7 @@ impl Inspector {
         let rows = self.tree_rows();
         let header = self.render_tree_header(width, window, cx);
         let show_counts = width >= px(TREE_COUNTS_MIN_WIDTH);
-        let show_indent_guides = self.file_tree.show_indent_guides;
+        let show_indent_guides = self.file_tree.settings.show_indent_guides();
         let rows_for_indent = rows.clone();
         let rows_for_list = rows;
         let panel = div()
@@ -115,7 +122,7 @@ impl Inspector {
                                             .collect::<Vec<_>>()
                                     }),
                                 )
-                                .track_scroll(&self.file_tree.tree_scroll)
+                                .track_scroll(&self.file_tree.display.scroll_handle())
                                 .size_full()
                                 .pt(px(8.))
                                 .pb(px(8.));
@@ -155,14 +162,15 @@ impl Inspector {
 
     fn select_opened_file_from_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.active_file.clone()
-            && !self.file_tree.filter_query.trim().is_empty()
+            && self.file_tree.filter.has_query()
             && !self
                 .file_tree
-                .filter_results
+                .filter
+                .results()
                 .iter()
                 .any(|result| result.path == path)
         {
-            self.file_tree.filter_editor.update(cx, |editor, cx| {
+            self.file_tree.filter.editor().update(cx, |editor, cx| {
                 editor.set_text("", window, cx);
             });
             self.set_filter(String::new(), cx);
@@ -171,7 +179,7 @@ impl Inspector {
     }
 
     fn tree_header_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ContextMenu> {
-        let changed_only = self.file_tree.changed_only;
+        let changed_only = self.file_tree.settings.is_changed_only();
         let has_opened = self.active_file.is_some();
         let inspector = cx.weak_entity();
         let toggle = inspector.clone();
@@ -222,8 +230,8 @@ impl Inspector {
             .aria_label("Hide Files")
             .tooltip(Tooltip::text("Hide Files"))
             .on_click(cx.listener(|this, _, window, cx| this.forget_tree_request(window, cx)));
-        let filter = search_field(&self.file_tree.filter_editor, Some(clear), window, cx).w_full();
-        let changed_only = self.file_tree.changed_only;
+        let filter = search_field(self.file_tree.filter.editor(), Some(clear), window, cx).w_full();
+        let changed_only = self.file_tree.settings.is_changed_only();
         let has_opened = self.active_file.is_some();
         let narrow = width < px(TREE_HEADER_MIN_WIDTH);
         let mut buttons = h_flex()
@@ -414,7 +422,14 @@ impl Inspector {
         else {
             unreachable!()
         };
-        let appearance = self.row_appearance(path, false, *ignored, false);
+        let appearance = self.row_appearance(
+            path,
+            RowFlags {
+                active: false,
+                ignored: *ignored,
+                deleted: false,
+            },
+        );
         let title = relative_path(path, &self.directory);
         let status = if *ignored {
             "Ignored"
@@ -497,7 +512,14 @@ impl Inspector {
         else {
             unreachable!()
         };
-        let appearance = self.row_appearance(path, true, *ignored, *deleted);
+        let appearance = self.row_appearance(
+            path,
+            RowFlags {
+                active: true,
+                ignored: *ignored,
+                deleted: *deleted,
+            },
+        );
         let title = relative_path(path, &self.directory);
         let text_color = if *ignored {
             Color::Ignored
@@ -573,7 +595,14 @@ impl Inspector {
         else {
             unreachable!()
         };
-        let appearance = self.row_appearance(path, true, *ignored, false);
+        let appearance = self.row_appearance(
+            path,
+            RowFlags {
+                active: true,
+                ignored: *ignored,
+                deleted: false,
+            },
+        );
         let title = relative_path(path, &self.directory);
         let meta = tooltip_meta(
             status_word(*status, *ignored, false),
@@ -633,19 +662,13 @@ impl Inspector {
         )
     }
 
-    fn row_appearance(
-        &self,
-        path: &Path,
-        active: bool,
-        ignored: bool,
-        deleted: bool,
-    ) -> RowAppearance {
+    fn row_appearance(&self, path: &Path, flags: RowFlags) -> RowAppearance {
         RowAppearance {
-            focused: self.file_tree.selection.focused.as_deref() == Some(path),
-            marked: self.file_tree.selection.marked.contains(path),
-            active: active && self.active_file.as_deref() == Some(path),
-            ignored,
-            deleted,
+            focused: self.file_tree.selection.is_focused(path),
+            marked: self.file_tree.selection.is_marked(path),
+            active: flags.active && self.active_file.as_deref() == Some(path),
+            ignored: flags.ignored,
+            deleted: flags.deleted,
         }
     }
 
@@ -726,11 +749,7 @@ impl Inspector {
     }
 
     fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
-        self.file_tree
-            .change_stats
-            .folders
-            .get(directory)
-            .and_then(|folder| folder.totals)
+        self.file_tree.folder_totals(directory)
     }
 }
 

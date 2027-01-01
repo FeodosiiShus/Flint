@@ -82,18 +82,15 @@ impl Inspector {
         let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        for shown in [
-            Some(&mut self.active_file),
-            self.shown_before.as_mut(),
-            Some(&mut self.file_tree.selection.focused),
-        ]
-        .into_iter()
-        .flatten()
+        for shown in [Some(&mut self.active_file), self.shown_before.as_mut()]
+            .into_iter()
+            .flatten()
         {
             if shown.as_deref() == Some(path) {
                 *shown = Some(moved_to.to_path_buf());
             }
         }
+        self.file_tree.selection.rename_focused(path, moved_to);
         if self.tabs.iter().any(|tab| tab.path == moved_to) {
             let closed = self.tabs.remove(index);
             self.keep_focus_of_content(&closed.content, window, cx);

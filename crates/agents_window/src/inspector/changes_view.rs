@@ -172,9 +172,11 @@ impl ChangesView {
                     editor,
                     window,
                     cx,
-                    view.clone(),
-                    editor_inspector.clone(),
-                    true,
+                    editor_setup::EditorSetup {
+                        view: view.clone(),
+                        inspector: editor_inspector.clone(),
+                        is_new_version: true,
+                    },
                 );
                 editor.register_addon(editor_setup::ChangesAddon {
                     changes_view: view.clone(),
@@ -219,9 +221,11 @@ impl ChangesView {
                             editor,
                             window,
                             cx,
-                            view.clone(),
-                            inspector.clone(),
-                            false,
+                            editor_setup::EditorSetup {
+                                view: view.clone(),
+                                inspector: inspector.clone(),
+                                is_new_version: false,
+                            },
                         );
                         editor.register_addon(editor_setup::ChangesAddon {
                             changes_view: view,
@@ -980,6 +984,6 @@ mod desired;
 mod directory;
 mod editor_setup;
 mod path_menu;
-pub(super) use path_menu::extend_inspector_path_menu;
+pub(super) use path_menu::{InspectorPathMenu, extend_inspector_path_menu};
 #[cfg(test)]
 mod tests;

@@ -200,40 +200,14 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
-        let deleted = self.file_tree.deleted_files.contains(path) || !self.fs.path_exists(path);
+        let deleted = self.file_tree.deleted.contains(path) || !self.fs.path_exists(path);
         let target_paths = self.paths_for_target(path);
-        let copy_path_text = target_paths
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let copy_relative_text = target_paths
-            .iter()
-            .map(|path| relative_path(path, &self.directory))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let inspector = cx.weak_entity();
-        let open_inspector = inspector.clone();
-        let open: PathMenuAction = Rc::new(move |path, window, cx| {
-            inspector
-                .update(cx, |this, cx| this.open_file(path, window, cx))
-                .ok();
-        });
-        let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
-            open_inspector
-                .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path, None)))
-                .ok();
-        });
-        let fs = self.fs.clone();
-        let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
-            Rc::new(move |path, is_directory, window, cx| {
-                let missing = if is_directory {
-                    open_in_editor::FOLDER_IS_MISSING
-                } else {
-                    open_in_editor::FILE_IS_MISSING
-                };
-                reveal_in_file_manager(fs.clone(), path, missing, window, cx);
-            });
+        let (copy_path_text, copy_relative_text) = copy_texts(&target_paths, &self.directory);
+        let PathMenuActions {
+            open,
+            open_in_flint,
+            reveal,
+        } = path_menu_actions_for(cx.weak_entity(), self.fs.clone());
         let open_path = path.to_path_buf();
         let open_in_flint_path = path.to_path_buf();
         let reveal_path = path.to_path_buf();
@@ -412,4 +386,49 @@ fn open_terminal_at(directory: PathBuf, window: &Window, cx: &mut App) {
             }
         })
         .detach();
+}
+
+fn copy_texts(paths: &[PathBuf], directory: &Path) -> (String, String) {
+    let copy_path_text = paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let copy_relative_text = paths
+        .iter()
+        .map(|path| relative_path(path, directory))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (copy_path_text, copy_relative_text)
+}
+
+fn path_menu_actions_for(
+    inspector: gpui::WeakEntity<Inspector>,
+    fs: std::sync::Arc<dyn fs::Fs>,
+) -> PathMenuActions {
+    let open_inspector = inspector.clone();
+    let open: PathMenuAction = Rc::new(move |path, window, cx| {
+        inspector
+            .update(cx, |this, cx| this.open_file(path, window, cx))
+            .ok();
+    });
+    let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
+        open_inspector
+            .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path, None)))
+            .ok();
+    });
+    let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
+        Rc::new(move |path, is_directory, window, cx| {
+            let missing = if is_directory {
+                open_in_editor::FOLDER_IS_MISSING
+            } else {
+                open_in_editor::FILE_IS_MISSING
+            };
+            reveal_in_file_manager(fs.clone(), path, missing, window, cx);
+        });
+    PathMenuActions {
+        open,
+        open_in_flint,
+        reveal,
+    }
 }

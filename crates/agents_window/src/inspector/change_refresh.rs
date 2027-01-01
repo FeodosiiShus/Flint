@@ -6,7 +6,7 @@ impl Inspector {
         let change_stats = ChangeStats::build(&self.changes);
         if self.file_tree.change_stats != change_stats {
             self.file_tree.change_stats = change_stats;
-            self.file_tree.tree_rows = None;
+            self.file_tree.display.invalidate_rows();
         }
     }
 
@@ -39,35 +39,12 @@ impl Inspector {
         }
         let changes = self.read_changes(cx);
         self.changes_revision = revision;
-        let mut previous_by_path: HashMap<&Path, &ChangedFile> = HashMap::default();
-        for previous in &self.changes {
-            previous_by_path
-                .entry(previous.diff.path.as_path())
-                .or_insert(previous);
-        }
-        let mut written_files = Vec::new();
-        let mut edited_files = Vec::new();
-        for change in &changes {
-            let previous = previous_by_path.get(change.diff.path.as_path()).copied();
-            match previous {
-                Some(previous) if previous.version == change.version => {
-                    if !Arc::ptr_eq(&previous.diff, &change.diff)
-                        && previous.diff.new_text != change.diff.new_text
-                    {
-                        edited_files.push(change.diff.path.clone());
-                    }
-                }
-                Some(_) | None => {
-                    written_files.push(change.diff.path.clone());
-                    edited_files.push(change.diff.path.clone());
-                }
-            }
-        }
+        let (written_files, edited_files) = changed_file_sets(&self.changes, &changes);
         let has_other_files = !written_files.is_empty() || changes.len() < self.changes.len();
         self.changes = changes;
         self.sync_changes();
         let changes = self.changes.clone();
-        let deleted_files = self.file_tree.deleted_files.clone();
+        let deleted_files = self.file_tree.deleted.snapshot();
         let changes_view = self.changes_view.clone();
         changes_view.update(cx, |view, cx| {
             view.set_changes(&changes, &deleted_files, window, cx);
@@ -79,7 +56,7 @@ impl Inspector {
             .filter_map(|path| {
                 path.ancestors()
                     .skip(1)
-                    .find(|ancestor| self.file_tree.listings.contains_key(*ancestor))
+                    .find(|ancestor| self.file_tree.listings.has_folder(ancestor))
             })
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
@@ -138,4 +115,35 @@ pub(super) fn editing_agent() -> Arc<FakeLauncher> {
             }
         },
     ))
+}
+
+fn changed_file_sets(
+    previous: &[ChangedFile],
+    changes: &[ChangedFile],
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut previous_by_path: HashMap<&Path, &ChangedFile> = HashMap::default();
+    for previous_change in previous {
+        previous_by_path
+            .entry(previous_change.diff.path.as_path())
+            .or_insert(previous_change);
+    }
+    let mut written_files = Vec::new();
+    let mut edited_files = Vec::new();
+    for change in changes {
+        let old = previous_by_path.get(change.diff.path.as_path()).copied();
+        match old {
+            Some(old) if old.version == change.version => {
+                if !Arc::ptr_eq(&old.diff, &change.diff)
+                    && old.diff.new_text != change.diff.new_text
+                {
+                    edited_files.push(change.diff.path.clone());
+                }
+            }
+            Some(_) | None => {
+                written_files.push(change.diff.path.clone());
+                edited_files.push(change.diff.path.clone());
+            }
+        }
+    }
+    (written_files, edited_files)
 }

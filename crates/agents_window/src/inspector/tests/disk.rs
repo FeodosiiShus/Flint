@@ -457,7 +457,8 @@ async fn a_removed_file_leaves_an_open_search(cx: &mut TestAppContext) {
         inspector.read_with(&window.cx, |inspector, _| {
             inspector
                 .file_tree
-                .filter_results
+                .filter
+                .results()
                 .iter()
                 .any(|result| result.path == path("a.rs"))
         }),
@@ -469,7 +470,8 @@ async fn a_removed_file_leaves_an_open_search(cx: &mut TestAppContext) {
         !inspector.read_with(&window.cx, |inspector, _| {
             inspector
                 .file_tree
-                .filter_results
+                .filter
+                .results()
                 .iter()
                 .any(|result| result.path == path("a.rs"))
         }),

@@ -31,8 +31,7 @@ impl Inspector {
     }
 
     pub(crate) fn invalidate_filter_index(&mut self, cx: &mut Context<Self>) {
-        self.file_tree.file_index = None;
-        self.file_tree.filter_candidates = None;
+        self.file_tree.filter.invalidate_index();
         if let Some(composer) = self
             .file_tree
             .composer
@@ -46,76 +45,43 @@ impl Inspector {
     }
 
     pub(crate) fn set_filter(&mut self, query: String, cx: &mut Context<Self>) {
-        self.file_tree.filter_query = query;
-        self.file_tree.tree_rows = None;
-        let query = self.file_tree.filter_query.trim().to_string();
+        self.file_tree.filter.set_query(query);
+        self.file_tree.display.invalidate_rows();
+        let query = self.file_tree.filter.trimmed_query();
         if query.is_empty() {
-            self.cancel_running_filter();
-            self.file_tree.filter_results.clear();
-            self.file_tree.filter_searching = false;
-            self.file_tree.filter_task = None;
-            self.file_tree.selection.focused = None;
-            self.file_tree.selection.marked.clear();
+            self.file_tree.filter.cancel_running();
+            self.file_tree.filter.finish_empty_search();
+            self.file_tree.selection.clear();
             cx.notify();
             return;
         }
-        self.file_tree.filter_results.clear();
-        self.file_tree.filter_searching = true;
+        self.file_tree.filter.begin_search();
         self.start_filter_search(query, false, cx);
         cx.notify();
     }
 
-    fn cancel_running_filter(&mut self) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let previous = std::mem::replace(&mut self.file_tree.filter_cancel, cancel);
-        previous.store(true, Ordering::Relaxed);
-    }
-
     fn start_filter_search(&mut self, query: String, keep_selection: bool, cx: &mut Context<Self>) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let previous = std::mem::replace(&mut self.file_tree.filter_cancel, cancel.clone());
-        previous.store(true, Ordering::Relaxed);
+        let cancel = self.file_tree.filter.start_new_cancel();
         let shared = self
             .file_tree
             .composer
             .as_ref()
             .and_then(|composer| composer.upgrade())
             .and_then(|composer| composer.read(cx).completion().mention_index.clone());
-        let index = self.file_tree.file_index.clone().or(shared);
-        let cached_candidates = index.as_ref().and_then(|index| {
-            self.file_tree
-                .filter_candidates
-                .as_ref()
-                .filter(|(cached, _)| Arc::ptr_eq(cached, index))
-                .map(|(_, candidates)| candidates.clone())
-        });
+        let (index, cached_candidates) = self.file_tree.filter.index_and_candidates(shared);
         let fs = self.fs.clone();
         let root = self.directory.clone();
         let executor = cx.background_executor().clone();
-        self.file_tree.filter_outdated = false;
-        self.file_tree.filter_task = Some(cx.spawn(async move |this, cx| {
-            let building = index.is_none();
-            let index = match index {
-                Some(index) => index,
-                None => {
-                    Arc::new(FileIndex::build(fs, root.clone(), mentions::MAX_INDEXED_FILES).await)
-                }
-            };
-            let candidates = match cached_candidates {
-                Some(candidates) => candidates,
-                None => {
-                    let all = index
-                        .search("", mentions::MAX_INDEXED_FILES, &cancel, executor.clone())
-                        .await;
-                    Arc::from(
-                        all.into_iter()
-                            .map(|found| {
-                                StringMatchCandidate::new(found.candidate_id, found.string)
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                }
-            };
+        let task = cx.spawn(async move |this, cx| {
+            let (building, index, candidates) = filter_candidates(FilterIndexArgs {
+                index,
+                cached_candidates,
+                fs,
+                root: root.clone(),
+                cancel: cancel.clone(),
+                executor: executor.clone(),
+            })
+            .await;
             let mut found = fuzzy_nucleo::match_strings_async(
                 &candidates[..],
                 &query,
@@ -141,10 +107,6 @@ impl Inspector {
                 .collect::<Vec<_>>();
             this.update(cx, |this, cx| {
                 results.retain(|result| !this.is_ignored(&result.path));
-                this.file_tree.filter_candidates = Some((index.clone(), candidates.clone()));
-                if building && this.file_tree.file_index.is_none() {
-                    this.file_tree.file_index = Some(index.clone());
-                }
                 if building {
                     if let Some(composer) = this
                         .file_tree
@@ -168,33 +130,28 @@ impl Inspector {
                 this.file_tree.selection.focused = selected;
                 if !keep_selection {
                     this.file_tree.selection.marked.clear();
-                    this.file_tree
-                        .tree_scroll
-                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    this.file_tree.display.scroll_to_top();
                 }
-                this.file_tree.filter_results = results;
-                this.file_tree.filter_searching = false;
-                this.file_tree.filter_task = None;
-                this.file_tree.tree_rows = None;
-                if this.file_tree.filter_outdated {
-                    this.file_tree.filter_outdated = false;
+                this.file_tree.filter.finish_search(FinishedSearch {
+                    results,
+                    index: index.clone(),
+                    candidates: candidates.clone(),
+                    building,
+                });
+                this.file_tree.display.invalidate_rows();
+                if this.file_tree.filter.take_outdated() {
                     this.rerun_filter(cx);
                 }
                 cx.notify();
             })
             .log_err();
-        }));
+        });
+        self.file_tree.filter.store_task(task);
     }
 
     pub(crate) fn rerun_filter(&mut self, cx: &mut Context<Self>) {
-        if self.file_tree.filter_task.is_some() {
-            self.file_tree.filter_outdated = true;
-            return;
-        }
-        let query = self.file_tree.filter_query.trim().to_string();
-        if !query.is_empty() {
-            self.file_tree.filter_searching = true;
-            self.file_tree.tree_rows = None;
+        if let Some(query) = self.file_tree.filter.rerun() {
+            self.file_tree.display.invalidate_rows();
             self.start_filter_search(query, true, cx);
         }
     }
@@ -202,11 +159,10 @@ impl Inspector {
     pub(crate) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_tree.selection.focused = None;
         self.file_tree.selection.marked.clear();
-        self.file_tree.filter_editor.update(cx, |editor, cx| {
-            editor.set_text("", window, cx);
-        });
+        self.file_tree.filter.clear_editor(window, cx);
         self.file_tree
-            .filter_editor
+            .filter
+            .editor()
             .focus_handle(cx)
             .focus(window, cx);
         cx.notify();
@@ -218,7 +174,7 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_tree.filter_query.is_empty() && self.file_tree.selection.focused.is_none() {
+        if self.file_tree.filter.query().is_empty() && self.file_tree.selection.focused.is_none() {
             cx.propagate();
         } else {
             self.clear_filter(window, cx);
@@ -226,8 +182,8 @@ impl Inspector {
     }
 
     pub(crate) fn collect_matches(&self, rows: &mut Vec<TreeRow>) {
-        if self.file_tree.filter_results.is_empty() {
-            rows.push(if self.file_tree.filter_searching {
+        if self.file_tree.filter.results().is_empty() {
+            rows.push(if self.file_tree.filter.is_searching() {
                 TreeRow::Loading {
                     text: "Searching…",
                     depth: 0,
@@ -240,7 +196,7 @@ impl Inspector {
             });
             return;
         }
-        rows.extend(self.file_tree.filter_results.iter().map(|found| {
+        rows.extend(self.file_tree.filter.results().iter().map(|found| {
             let status = self.change_status(&found.path);
             let ignored = self.is_ignored(&found.path);
             let (added, removed) = self.change_counts(&found.path);
@@ -285,4 +241,45 @@ fn filter_match(found: StringMatch, root: &Path) -> Option<FilterMatch> {
         name_highlights,
         parent_highlights,
     })
+}
+
+struct FilterIndexArgs {
+    index: Option<Arc<FileIndex>>,
+    cached_candidates: Option<Arc<[StringMatchCandidate]>>,
+    fs: Arc<dyn fs::Fs>,
+    root: PathBuf,
+    cancel: Arc<AtomicBool>,
+    executor: gpui::BackgroundExecutor,
+}
+
+async fn filter_candidates(
+    args: FilterIndexArgs,
+) -> (bool, Arc<FileIndex>, Arc<[StringMatchCandidate]>) {
+    let FilterIndexArgs {
+        index,
+        cached_candidates,
+        fs,
+        root,
+        cancel,
+        executor,
+    } = args;
+    let building = index.is_none();
+    let index = match index {
+        Some(index) => index,
+        None => Arc::new(FileIndex::build(fs, root, mentions::MAX_INDEXED_FILES).await),
+    };
+    let candidates = match cached_candidates {
+        Some(candidates) => candidates,
+        None => {
+            let all = index
+                .search("", mentions::MAX_INDEXED_FILES, &cancel, executor)
+                .await;
+            Arc::from(
+                all.into_iter()
+                    .map(|found| StringMatchCandidate::new(found.candidate_id, found.string))
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    (building, index, candidates)
 }

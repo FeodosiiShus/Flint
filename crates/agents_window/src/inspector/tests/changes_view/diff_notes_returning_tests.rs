@@ -137,7 +137,7 @@ pub(super) async fn a_note_comes_back_after_the_working_folder_switches_away_and
     let switch = |window: &mut TestWindow, directory: PathBuf| {
         let changes = inspector.update(&mut window.cx, |inspector, cx| inspector.read_changes(cx));
         let deleted = inspector.read_with(&window.cx, |inspector, _| {
-            inspector.file_tree.deleted_files.clone()
+            inspector.file_tree.deleted.snapshot()
         });
         changes_view.update_in(&mut window.cx, |view, win, cx| {
             view.set_directory(directory, &changes, &deleted, win, cx);
