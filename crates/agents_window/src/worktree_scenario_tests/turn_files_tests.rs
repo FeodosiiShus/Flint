@@ -251,6 +251,42 @@ async fn a_stopped_turn_remembers_the_files_it_changed(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn a_turn_ended_by_a_second_stop_remembers_the_files_it_changed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let app = &fixture.app;
+    let file = app.join("stopped-twice.ts");
+    let new_text = "stopped twice\n";
+    let mut test = AgentsTest::open(app, cx).await;
+    test.with_global_app_state();
+    test.write_task("edit a file and stop twice");
+    test.start().await;
+    test.wait_for_turn().await;
+    std::fs::write(&file, new_text).expect("the file is written");
+    test.report_edit("edit-stopped-twice", &file, "", new_text);
+
+    // The agent ignores the first stop; only the second one ends it, through
+    // the closing of the thread over the same turn.
+    let thread = test.view.read_with(&test.cx, |this, _cx| {
+        this.active_session()
+            .expect("a session is active")
+            .thread
+            .clone()
+    });
+    thread.update(&mut test.cx, |thread, cx| thread.cancel(cx));
+    test.cx.run_until_parked();
+    test.cx.executor().advance_clock(Duration::from_secs(10));
+    test.cx.run_until_parked();
+    thread.update(&mut test.cx, |thread, cx| thread.cancel(cx));
+    test.cx.run_until_parked();
+
+    let turns = test.wait_for_turn_files(1).await;
+    let rows = described(&turns[0], app);
+    assert_eq!(rows.len(), 1, "rows: {rows:?}");
+    assert!(rows[0].0.ends_with("stopped-twice.ts"));
+    assert_eq!(rows[0].2, new_text);
+}
+
+#[gpui::test]
 async fn a_failed_turn_remembers_the_files_it_changed(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let app = &fixture.app;

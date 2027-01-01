@@ -303,6 +303,10 @@ impl RunningTurn {
         self.unprompted.is_some() && !self.is_stopping()
     }
 
+    pub(super) fn is_unprompted(&self) -> bool {
+        self.unprompted.is_some()
+    }
+
     pub(super) fn is_stopping(&self) -> bool {
         !matches!(self.stop, StopRequest::None)
     }
@@ -601,6 +605,8 @@ impl AgentThread {
         }
         if let Some(prompt) = self.opening_prompt.take() {
             self.run_opening_prompt(prompt, cx);
+        } else if let Some(message) = self.turn_files_deferred_turn.take() {
+            self.run_turn(message, cx);
         } else if let Some(message) = self.queue.pop()
             && !self.run_queued_kiro_command(&message, cx)
         {

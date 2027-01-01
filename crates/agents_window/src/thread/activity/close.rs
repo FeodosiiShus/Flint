@@ -28,7 +28,11 @@ impl AgentThread {
         } else {
             self.cut_off_at
         };
-        if was_working {
+        // A turn still there when the thread closes gets its files whatever
+        // stopped it, including a stop the agent ignored until this closing
+        // ended it; the stamp guard in `finish_turn_files` keeps a turn that
+        // already finished its files from having them worked out again.
+        if self.turn.is_some() {
             self.finish_turn_files(self.gone_turn_files_prompt(), cx);
         }
         if let Some(turn) = self.turn.take() {
@@ -51,6 +55,8 @@ impl AgentThread {
             self.note_elicitation_update(&elicitation);
         }
         self.opening_prompt = None;
+        self.turn_files_deferred_turn = None;
+        self.turn_files_deferred_switch = None;
         self.queue.pause_for_agent();
         self.pending_images.clear();
         self.end_compacting_notices();

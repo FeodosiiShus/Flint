@@ -3006,7 +3006,7 @@ impl AgentThread {
     /// `/rewind`: copies the session up to and including the turn of
     /// `entry_index`, then shows the copy, as the terminal does.
     pub fn rewind_kiro(&mut self, entry_index: usize, cx: &mut Context<Self>) {
-        if self.status.is_running() || !self.can_resume() {
+        if self.status.is_running() || self.turn_files_snapshot_pending || !self.can_resume() {
             return;
         }
         let Some(message_id) = self
@@ -3040,6 +3040,14 @@ impl AgentThread {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
+        // Showing the copy empties the transcript, which cancels the closing
+        // checkpoint of the turn that just ended and loses its files. Refuse
+        // before the fork is asked for, so no follow-up a caller stored for
+        // the copy is left behind for the next switch either.
+        if self.turn_files_snapshot_pending {
+            self.push_notice("Stop the running turn before switching sessions.", true);
+            return;
+        }
         let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             return;
         };
@@ -3095,6 +3103,7 @@ impl AgentThread {
             .as_ref()
             .is_some_and(|kiro| kiro.can_rewind && kiro.message_id(entry_index).is_some())
             && !self.status.is_running()
+            && !self.turn_files_snapshot_pending
     }
 
     /// The commands Kiro lists that its terminal shows: prompts and skills,

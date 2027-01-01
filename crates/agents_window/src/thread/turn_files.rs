@@ -204,8 +204,7 @@ impl AgentThread {
                         // of this turn's diff.
                         this.update(cx, |this, cx| {
                             this.turn_files_snapshot_pending = false;
-                            cx.notify();
-                            this.run_waiting_work(cx);
+                            this.release_deferred_switch(cx);
                         })
                         .log_err();
                         match start.diff(end_checkpoint).await {
@@ -220,8 +219,7 @@ impl AgentThread {
                         log::warn!("the closing checkpoint of a turn failed: {error:#}");
                         this.update(cx, |this, cx| {
                             this.turn_files_snapshot_pending = false;
-                            cx.notify();
-                            this.run_waiting_work(cx);
+                            this.release_deferred_switch(cx);
                         })
                         .log_err();
                         combine(reported)
@@ -230,8 +228,7 @@ impl AgentThread {
                 None => {
                     this.update(cx, |this, cx| {
                         this.turn_files_snapshot_pending = false;
-                        cx.notify();
-                        this.run_waiting_work(cx);
+                        this.release_deferred_switch(cx);
                     })
                     .log_err();
                     combine(reported)
@@ -243,6 +240,18 @@ impl AgentThread {
             .log_err();
         });
         self.turn_files_tasks.push(task);
+    }
+
+    /// The closing checkpoint has landed: a session switch that waited for
+    /// it goes on now (its stored follow-up with it), and otherwise the
+    /// waiting work runs, as it did when the turn ended above.
+    fn release_deferred_switch(&mut self, cx: &mut Context<Self>) {
+        if self.turn_files_deferred_switch.is_some() {
+            self.run_deferred_switch(cx);
+        } else {
+            self.run_waiting_work(cx);
+        }
+        cx.notify();
     }
 
     /// Stores `rows` under `end`, still the entry of the same turn in the

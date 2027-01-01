@@ -53,6 +53,18 @@ pub(crate) use sign_in_command::{is_auth_error, shell_quote};
 
 /// How many pages of `session/list` the picker reads at most.
 const MAX_LIST_PAGES: usize = 10;
+
+/// A session switch asked for while the closing checkpoint of the last turn
+/// was still being taken, to go on once it lands. It carries no follow-up of
+/// its own: Kiro's `follow_up` is stored by the caller before asking, as it
+/// always was, and the switch takes it when it goes on.
+#[derive(Clone)]
+pub(super) enum DeferredSwitch {
+    /// Show the stored session `id` under `title`.
+    Resume { session: PastSession },
+    /// Start a fresh conversation.
+    New,
+}
 /// What a stored session says of [`YOLO`] beside the agent's own options.
 const APPROVALS: &str = "flint_approvals";
 const ASKS: &str = "ask";
@@ -389,6 +401,23 @@ impl AgentThread {
             cx.notify();
             return;
         }
+        // The closing checkpoint of the turn that just ended is still being
+        // taken: switching now would cancel its snapshot and lose that
+        // turn's files. The switch waits for it, as a new turn does, and
+        // goes on when it lands; a follow-up the caller stored for it waits
+        // with it.
+        if self.turn_files_snapshot_pending {
+            if self.turn_files_deferred_switch.is_none() {
+                let session = PastSession {
+                    id: session.id,
+                    cwd: session.cwd,
+                    title: session.title,
+                    updated_at: session.updated_at,
+                };
+                self.turn_files_deferred_switch = Some(DeferredSwitch::Resume { session });
+            }
+            return;
+        }
         if !self.can_resume() || self.shows_running_session(&session.id, cx) {
             return;
         }
@@ -538,6 +567,14 @@ impl AgentThread {
             cx.notify();
             return;
         }
+        // As in [`Self::resume_session`]: the switch waits for the closing
+        // checkpoint of the turn that just ended instead of cancelling it.
+        if self.turn_files_snapshot_pending {
+            if self.turn_files_deferred_switch.is_none() {
+                self.turn_files_deferred_switch = Some(DeferredSwitch::New);
+            }
+            return;
+        }
         let Some(connection) = &self.connection else {
             return;
         };
@@ -564,6 +601,19 @@ impl AgentThread {
             |_, _| {},
             cx,
         );
+    }
+
+    /// Goes on with a session switch that waited for the closing checkpoint
+    /// of the last turn, now that it has landed. A switch that was already
+    /// superseded, refused, or lost to a transcript change is gone by then:
+    /// [`Self::reset_transcript`] drops it with the transcript it belonged
+    /// to, and the close of the thread drops it with the turn.
+    pub(super) fn run_deferred_switch(&mut self, cx: &mut Context<Self>) {
+        match self.turn_files_deferred_switch.take() {
+            Some(DeferredSwitch::Resume { session }) => self.resume_session(session, cx),
+            Some(DeferredSwitch::New) => self.new_conversation(cx),
+            None => {}
+        }
     }
 
     /// Empties the thread for another session.

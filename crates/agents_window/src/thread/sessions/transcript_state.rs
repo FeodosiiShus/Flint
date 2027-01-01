@@ -11,6 +11,10 @@ impl AgentThread {
         self.turn_files_tasks.clear();
         self.turn_files_pending_task = None;
         self.turn_files_snapshot_pending = false;
+        // A prompt deferred for a closing snapshot belongs to this
+        // transcript; it must not be sent into the next session.
+        self.turn_files_deferred_turn = None;
+        self.turn_files_deferred_switch = None;
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();

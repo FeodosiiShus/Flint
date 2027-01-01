@@ -1656,6 +1656,13 @@ pub struct AgentThread {
     /// Whether the closing checkpoint of the turn that just ended is still
     /// being taken: no next turn starts until it is.
     turn_files_snapshot_pending: bool,
+    /// A turn that was asked to start while such a checkpoint was still being
+    /// taken, and starts when it lands the snapshot.
+    turn_files_deferred_turn: Option<UserMessage>,
+    /// A session switch asked for while such a checkpoint was still being
+    /// taken, and goes on when it lands the snapshot, with the follow-up its
+    /// asking stored. Taken out before the switch starts, never after.
+    turn_files_deferred_switch: Option<sessions::DeferredSwitch>,
     /// The stamp of the last entry whose files were last worked out, so a
     /// turn that ends twice over (an agent gone, then the thread closing
     /// over the same turn) is not worked out twice. A stamp names its entry
@@ -1960,6 +1967,8 @@ impl AgentThread {
             turn_files_pending_task: None,
             turn_files_start: 0,
             turn_files_snapshot_pending: false,
+            turn_files_deferred_turn: None,
+            turn_files_deferred_switch: None,
             turn_files_finished_for: None,
             turn_files_generation: 0,
             turn: None,
@@ -2547,6 +2556,17 @@ impl AgentThread {
         else {
             return;
         };
+        // This turn must not take its opening checkpoint while the closing
+        // checkpoint of the turn before it is still being taken, or the work
+        // of that turn would be folded into this one and counted nowhere.
+        // The prompt waits: the snapshot task starts it when the checkpoint
+        // lands, as it starts the queued messages.
+        if self.turn_files_snapshot_pending {
+            if self.turn_files_deferred_turn.is_none() {
+                self.turn_files_deferred_turn = Some(message);
+            }
+            return;
+        }
         self.cut_off_at = None;
         self.unread_message = None;
         self.last_turn_failed = false;
@@ -2556,7 +2576,25 @@ impl AgentThread {
         turn.generation.begin(cx.background_executor().now());
         match self.turn.take() {
             Some(previous) => {
+                let was_unprompted = previous.is_unprompted();
                 previous.generation.finish();
+                if was_unprompted {
+                    // Work the agent took up without a prompt gives way to
+                    // this prompt. Its files are worked out first — the
+                    // closing checkpoint they need is taken by the task
+                    // `finish_turn_files` spawns — and this prompt waits for
+                    // it, so the work is not folded into this turn's opening
+                    // checkpoint and counted nowhere.
+                    self.finish_turn_files(Some(self.turn_files_start), cx);
+                    // The unprompted turn is gone, so the status it left
+                    // behind (`Working` with no turn) would keep
+                    // `can_start_turn` false and strand the waiting prompt.
+                    self.settle_status(cx);
+                    if self.turn_files_snapshot_pending {
+                        self.turn_files_deferred_turn = Some(message);
+                        return;
+                    }
+                }
             }
             None => self.assistant_message_id = None,
         }
@@ -2565,7 +2603,6 @@ impl AgentThread {
         // The opening checkpoint runs in the background and is never awaited
         // before the prompt goes out: a slow checkpoint must not hold up
         // sending the message. It is awaited only when the turn ends.
-        self.turn_files_snapshot_pending = false;
         self.turn_files_pending_task = self.begin_turn_files(cx);
         self.note_sent_message(&message.text);
         if let Some(entry) = self.sent_messages.last().and_then(|sent| sent.entry)

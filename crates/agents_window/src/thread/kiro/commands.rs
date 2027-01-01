@@ -1433,7 +1433,7 @@ impl AgentThread {
             );
             return;
         }
-        if self.status.is_running() {
+        if self.status.is_running() || self.turn_files_snapshot_pending {
             self.push_notice("Stop the running turn before switching sessions.", true);
             return;
         }
