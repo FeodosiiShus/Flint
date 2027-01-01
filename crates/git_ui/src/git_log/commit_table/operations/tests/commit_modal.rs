@@ -244,3 +244,18 @@ async fn batch_later_conflict_commit_failure_preserves_prior_success_and_stops(
         assert!(notices[0].message.contains("01010101 Change"));
     });
 }
+
+pub(super) fn commit_message(
+    workspace: &gpui::Entity<workspace::Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Entity<language::Buffer> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .panel::<GitPanel>(cx)
+            .expect("git panel")
+            .read(cx)
+            .commit_message
+            .buffer()
+            .clone()
+    })
+}

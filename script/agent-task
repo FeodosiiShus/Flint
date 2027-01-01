@@ -75,7 +75,7 @@ writer=""
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
 # The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
-export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
 
 # What the job log shows of a session: what the model says, the tools it calls, the start and
 # the end of what they answer, and at the end how long it took and how many tokens.
@@ -531,13 +531,18 @@ no_proof() {
 
 # Gives the change in the index to CI.
 offered=0
+offered_code=""
 offer() {
-    local commit folder="${AGENT_TASK_WORK}/candidate"
+    local code commit folder="${AGENT_TASK_WORK}/candidate"
     if [ ! -e "${AGENT_TASK_WORK}/start" ]; then return; fi
     # Nothing is new since the last run of CI.
     if git diff --cached --quiet "$(cat "${AGENT_TASK_WORK}/start")"; then return; fi
+    code="$(git write-tree)"
+    # After a fix that changed nothing, what CI says about this code still counts.
+    if [ "$code" = "$offered_code" ]; then return; fi
+    offered_code="$code"
     mkdir -p "${folder}/new"
-    commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(git write-tree)" -p "$base" -m "$title")"
+    commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$code" -p "$base" -m "$title")"
     git format-patch --binary --stdout "${base}..${commit}" > "${folder}/new/agent-task.patch"
     cp "${AGENT_TASK_WORK}/start" "${folder}/new/"
     if [ -e "${AGENT_TASK_WORK}/merged" ]; then cp "${AGENT_TASK_WORK}/merged" "${folder}/new/"; fi
@@ -611,6 +616,10 @@ The whole change, \`git diff --cached ${AGENT_TASK_SINCE}\`, is in ${change}."
 
 Lines in the whole change that you have to judge one by one: do they hide an error or get around a check?
 $(suspicious)"
+    # A change passed although the writer had left out the main part of the task and said so here.
+    if [ -s "$summary" ]; then
+        changes+=$'\n\nWhat the writer says about the change. It proves nothing. Look only for a part of the task that it calls missing, switched off or not ready:\n'"$(head -c 20000 "$summary")"
+    fi
     if [ -z "$1" ]; then
         if [ -s "$cause" ]; then changes+=$'\n\nWhat the writer says about the cause:\n'"$(cat "$cause")"; fi
         changes+=$'\n\nNew tests that never failed while the change was written:\n'"$(never_red)"

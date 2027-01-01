@@ -10,6 +10,7 @@ use workspace::{Toast, notifications::NotificationId};
 
 mod blame_ui;
 pub mod clone;
+mod git_ui_actions;
 
 use git::{
     repository::{Branch, CommitDetails, Upstream, UpstreamTracking, UpstreamTrackingStatus},
@@ -107,7 +108,6 @@ pub mod stash_picker;
 pub mod text_diff_view;
 pub mod unstaged_diff;
 
-#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);
@@ -196,180 +196,7 @@ pub fn init(cx: &mut App) {
             },
         );
 
-        let project = workspace.project().read(cx);
-        if project.is_read_only(cx) {
-            return;
-        }
-        if !project.is_via_collab() {
-            register_branch_operation_actions(workspace);
-            workspace.register_action(
-                |workspace, action: &zed_actions::git::CreatePullRequest, window, cx| {
-                    if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
-                        panel.update(cx, |panel, cx| {
-                            panel.create_pull_request(action, window, cx);
-                        });
-                    }
-                },
-            );
-            workspace.register_action(|workspace, _: &git::Fetch, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.fetch(true, window, cx);
-                });
-            });
-            workspace.register_action(|workspace, _: &git::FetchFrom, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.fetch(false, window, cx);
-                });
-            });
-            workspace.register_action(|workspace, _: &git::Push, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, false, window, cx);
-                });
-            });
-            workspace.register_action(|workspace, _: &git::PushTo, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, true, window, cx);
-                });
-            });
-            workspace.register_action(force_push);
-            workspace.register_action(|workspace, _: &git::Pull, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.pull(false, window, cx);
-                });
-            });
-            workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.pull(true, window, cx);
-                });
-            });
-        }
-        workspace.register_action(|workspace, action: &git::StashAll, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.stash_all(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, action: &git::StashStaged, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.stash_staged(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, action: &git::StashTracked, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.stash_tracked(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, action: &git::StashPop, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.stash_pop(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, action: &git::StashApply, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.stash_apply(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, action: &git::StageAll, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.stage_all(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, action: &git::UnstageAll, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.unstage_all(action, window, cx);
-            });
-        });
-        workspace.register_action(|workspace, _: &git::Uncommit, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.uncommit(window, cx);
-            })
-        });
-        workspace.register_action(|workspace, _action: &git::Init, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-            panel.update(cx, |panel, cx| {
-                panel.git_init(window, cx);
-            });
-        });
-        workspace.register_action(|workspace, _action: &git::Clone, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                return;
-            };
-
-            workspace.toggle_modal(window, cx, |window, cx| {
-                GitCloneModal::show(panel, window, cx)
-            });
-        });
-        workspace.register_action(|workspace, _: &git::OpenModifiedFiles, window, cx| {
-            open_modified_files(workspace, window, cx);
-        });
-        workspace.register_action_renderer(|div, workspace, _window, cx| {
-            div.when_some(
-                file_diff_entry(workspace, cx),
-                |div, (entry, repository)| {
-                    let workspace = workspace.weak_handle();
-                    div.on_action(move |_: &git::OpenFileDiff, window, cx| {
-                        open_file_diff(
-                            entry.clone(),
-                            repository.clone(),
-                            workspace.clone(),
-                            window,
-                            cx,
-                        );
-                    })
-                },
-            )
-        });
-        workspace.register_action(|workspace, _: &git::RenameBranch, window, cx| {
-            rename_current_branch(workspace, window, cx);
-        });
-        workspace.register_action(|workspace, _: &git::CopyBranchName, _, cx| {
-            copy_branch_name(workspace, cx);
-        });
-        workspace.register_action(show_ref_picker);
-        text_diff_view::register(workspace);
+        git_ui_actions::register_git_actions(workspace, cx);
     })
     .detach();
 }
@@ -782,7 +609,7 @@ impl Render for RefPickerModal {
     }
 }
 
-fn show_ref_picker(
+pub(crate) fn show_ref_picker(
     workspace: &mut Workspace,
     _: &git::ViewCommit,
     window: &mut Window,
@@ -1298,8 +1125,9 @@ impl GitCloneModal {
             return;
         }
         let repo = self.input.read(cx).text(cx);
-        self.panel
-            .update(cx, |panel, cx| panel.git_clone(repo, window, cx));
+        self.panel.update(cx, |panel, cx| {
+            git_panel::RemoteOperations.git_clone(panel, repo, window, cx)
+        });
         cx.emit(DismissEvent);
     }
 }

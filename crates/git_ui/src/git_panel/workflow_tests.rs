@@ -32,6 +32,7 @@ mod commit_dialog;
 mod commit_message;
 mod commit_view;
 mod partial_staging;
+mod restoring_hunks;
 
 const TICK: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -354,7 +355,7 @@ impl Harness {
                 .active_repository
                 .as_ref()
                 .and_then(|repository| repository.read(cx).commit_message_buffer().cloned())
-                .is_some_and(|buffer| buffer == panel.commit_message_buffer(cx))
+                .is_some_and(|buffer| buffer == panel.commit_message.buffer().clone())
         })
     }
 
@@ -376,9 +377,9 @@ impl Harness {
 
     async fn wait_for_changes(&mut self, count: usize) {
         self.wait_for("the changed files", |harness| {
-            harness
-                .panel
-                .read_with(&harness.cx, |panel, _| panel.status_entries.len() == count)
+            harness.panel.read_with(&harness.cx, |panel, _| {
+                panel.changes.entries().len() == count
+            })
         })
         .await;
     }
@@ -393,7 +394,7 @@ impl Harness {
     async fn wait_for_idle(&mut self) {
         self.wait_for("the running git operation", |harness| {
             harness.panel.read_with(&harness.cx, |panel, _| {
-                panel.pending_commit.is_none() && panel.pending_remote_operation.is_none()
+                !panel.pending.commit_running() && panel.pending.remote_operation().is_none()
             })
         })
         .await;
@@ -431,7 +432,9 @@ impl Harness {
     fn set_message(&mut self, message: &str) {
         self.panel.update(&mut self.cx, |panel, cx| {
             panel
-                .commit_message_buffer(cx)
+                .commit_message
+                .buffer()
+                .clone()
                 .update(cx, |buffer, cx| buffer.set_text(message, cx));
         });
         self.cx.run_until_parked();
@@ -439,7 +442,7 @@ impl Harness {
 
     fn message(&mut self) -> String {
         self.panel.read_with(&self.cx, |panel, cx| {
-            panel.commit_message_buffer(cx).read(cx).text()
+            panel.commit_message.buffer().clone().read(cx).text()
         })
     }
     async fn open_commit_modal(&mut self) {
@@ -613,7 +616,8 @@ async fn the_file_checkbox_stages_the_rest_of_a_partially_staged_file_then_unsta
         .wait_for("the panel to see the file staged", |harness| {
             harness.panel.read_with(&harness.cx, |panel, _| {
                 panel
-                    .status_entries
+                    .changes
+                    .entries()
                     .first()
                     .is_some_and(|entry| entry.staging == StageStatus::Staged)
             })
@@ -685,13 +689,14 @@ async fn open_diff_of_inactive_repository(
     harness
         .panel
         .update_in(&mut harness.cx, |panel, window, cx| {
-            panel.schedule_update(window, cx)
+            panel_lifecycle::schedule_update(panel, window, cx)
         });
     harness
         .wait_for("the second repository to be shown", |harness| {
             harness.panel.read_with(&harness.cx, |panel, _| {
                 panel
-                    .status_entries
+                    .changes
+                    .entries()
                     .iter()
                     .any(|entry| entry.repo_path.as_unix_str() == "other.txt")
             })
@@ -793,7 +798,8 @@ async fn committing_from_a_diff_commits_the_repository_the_diff_shows(cx: &mut T
             harness.commit_buffer_is_loaded()
                 && harness.panel.read_with(&harness.cx, |panel, _| {
                     panel
-                        .status_entries
+                        .changes
+                        .entries()
                         .iter()
                         .any(|entry| entry.repo_path.as_unix_str() == "file.txt")
                 })
@@ -844,7 +850,7 @@ async fn staging_a_resolved_conflict_and_committing_creates_a_merge_commit(
     harness
         .wait_for("the conflict to be resolved", |harness| {
             harness.panel.read_with(&harness.cx, |panel, _| {
-                !panel.has_unstaged_conflicts() && panel.has_staged_changes()
+                !panel.changes.has_unstaged_conflicts() && panel.changes.has_staged_changes()
             })
         })
         .await;
@@ -1005,7 +1011,7 @@ async fn sign_off_adds_the_trailer_to_the_commit(cx: &mut TestAppContext) {
     harness
         .panel
         .update_in(&mut harness.cx, |panel, window, cx| {
-            panel.toggle_signoff_enabled(&Signoff, window, cx)
+            AmendAndToggles::toggle_signoff_enabled(panel, &Signoff, window, cx)
         });
 
     harness.commit().await;
@@ -1187,9 +1193,9 @@ async fn uncommitting_during_an_amend_keeps_the_uncommitted_message(cx: &mut Tes
     harness.wait_for_idle().await;
     harness
         .wait_for("amend mode to end", |harness| {
-            !harness
-                .panel
-                .read_with(&harness.cx, |panel, _| panel.amend_pending())
+            !harness.panel.read_with(&harness.cx, |panel, _| {
+                AmendAndToggles::amend_pending(panel)
+            })
         })
         .await;
 
@@ -1301,7 +1307,7 @@ async fn commit_and_push_publishes_the_first_commit_of_an_unborn_repository(
         .wait_for("the staged file", |harness| {
             harness
                 .panel
-                .read_with(&harness.cx, |panel, _| panel.has_staged_changes())
+                .read_with(&harness.cx, |panel, _| panel.changes.has_staged_changes())
         })
         .await;
     harness.set_message("First commit");
@@ -2057,52 +2063,4 @@ async fn restore_first_hunk(harness: &mut Harness, expected: &str) -> Entity<Buf
         })
         .await;
     buffer
-}
-
-#[gpui::test]
-async fn restoring_a_hunk_in_the_unstaged_diff_keeps_what_is_staged(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    commit_file(&root, "file.txt", "committed\n", "base");
-    write(&root, "file.txt", "staged\n");
-    git(&root, &["add", "file.txt"]);
-    write(&root, "file.txt", "unstaged\n");
-    let mut harness = Harness::open(cx, directory).await;
-    harness.wait_for_changes(1).await;
-    harness
-        .show(zed_actions::git::ViewUnstagedChanges, &["file.txt"])
-        .await;
-
-    let buffer = restore_first_hunk(&mut harness, "staged\n").await;
-    let saved = harness.project.update(&mut harness.cx, |project, cx| {
-        project.save_buffer(buffer, cx)
-    });
-    saved.await.expect("the file is saved");
-
-    assert_eq!(read(&root, "file.txt"), "staged\n");
-    assert_eq!(status(&root), ["M  file.txt"]);
-}
-
-#[gpui::test]
-async fn restoring_a_hunk_in_the_uncommitted_diff_leaves_the_other_hunk(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    let lines = (1..=30)
-        .map(|line| format!("line {line}\n"))
-        .collect::<String>();
-    commit_file(&root, "file.txt", &lines, "base");
-    let changed = lines
-        .replace("line 1\n", "first change\n")
-        .replace("line 30\n", "last change\n");
-    write(&root, "file.txt", &changed);
-    let mut harness = Harness::open(cx, directory).await;
-    harness.wait_for_changes(1).await;
-    harness.show_uncommitted_changes(&["file.txt"]).await;
-    let expected = lines.replace("line 30\n", "last change\n");
-
-    let buffer = restore_first_hunk(&mut harness, &expected).await;
-    let saved = harness.project.update(&mut harness.cx, |project, cx| {
-        project.save_buffer(buffer, cx)
-    });
-    saved.await.expect("the file is saved");
-
-    assert_eq!(read(&root, "file.txt"), expected);
 }

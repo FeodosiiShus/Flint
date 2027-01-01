@@ -197,7 +197,7 @@ impl StagedDiff {
             unstage,
             prev_next,
             selection,
-            unstage_all: diff.can_unstage_all(cx),
+            unstage_all: crate::diff_multibuffer::staging::can_unstage_all(&diff, cx),
         }
     }
 

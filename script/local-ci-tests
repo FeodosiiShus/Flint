@@ -75,6 +75,9 @@ if [[ -n "${AGENT_TASK_BASE:-}" ]]; then
         tr ' ' '\n' <<< "${AGENT_TASK_CRATES:-}"
     } | sed -nE 's|^crates/([^/]+)/.*\.rs$|\1|p; /^[a-z0-9_-]+$/p' | sort -u)
     while IFS= read -r crate; do
+        if [[ -z "$crate" ]]; then
+            continue
+        fi
         incremental+=(--config "profile.dev.package.${crate}.incremental=true"
             --config "profile.dev.package.${crate}.codegen-units=256")
     done < <(with_dependents "${written[@]}")

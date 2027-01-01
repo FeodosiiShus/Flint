@@ -6,9 +6,11 @@ mod empty_state;
 pub(crate) mod hunk_controls;
 pub(crate) use no_text_changes::WholeFileStageAction;
 mod no_text_changes;
+mod render;
 mod retained;
 mod scroll_reset;
 mod sorting;
+pub(crate) mod staging;
 
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
@@ -226,53 +228,6 @@ impl DiffMultibuffer {
         self.branch_diff.update(cx, |branch_diff, cx| {
             branch_diff.set_repo(repo, cx);
         });
-    }
-
-    pub(crate) fn can_stage_all(&self, cx: &App) -> bool {
-        self.repo(cx)
-            .is_some_and(|repository| GitPanel::repository_can_stage_all(repository.read(cx)))
-    }
-
-    pub(crate) fn can_unstage_all(&self, cx: &App) -> bool {
-        self.repo(cx)
-            .is_some_and(|repository| GitPanel::repository_can_unstage_all(repository.read(cx)))
-    }
-
-    pub(crate) fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
-        let Some(repository) = self.repo(cx) else {
-            return;
-        };
-        self.workspace
-            .update(cx, |workspace, cx| {
-                if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-                    panel.update(cx, |panel, cx| {
-                        panel.change_repository_stage(repository, stage, cx)
-                    });
-                }
-            })
-            .log_err();
-    }
-
-    fn commit_in_shown_repository(
-        &mut self,
-        force_mode: ForceMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let panel = self
-            .workspace
-            .upgrade()
-            .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx));
-        if let Some((panel, repository)) = panel.zip(self.repo(cx))
-            && (panel.read(cx).active_repository.as_ref() != Some(&repository)
-                || panel.read(cx).pending_commit_modal.is_some())
-        {
-            panel.update(cx, |panel, cx| {
-                panel.open_commit_modal_for_repository(repository, force_mode, window, cx);
-            });
-        } else {
-            cx.propagate();
-        }
     }
 
     pub(crate) fn is_dirty(&self, cx: &App) -> bool {
@@ -936,123 +891,6 @@ impl Focusable for DiffMultibuffer {
 
 impl Render for DiffMultibuffer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_empty = self.multibuffer.read(cx).is_empty();
-        let is_loading = self.branch_diff.read(cx).is_tree_base_loading()
-            || (!self.loaded && !self._task.is_ready());
-        let tree_diff_error = self.branch_diff.read(cx).tree_diff_error().is_some();
-        let empty_label = if tree_diff_error {
-            SharedString::from("Could not load diff")
-        } else {
-            self.empty_label.clone()
-        };
-        div()
-            .track_focus(&self.focus_handle)
-            // Keep the GitDiff context even when empty, so cmd-z still
-            // reaches the retained-buffer undo below when the editor (and
-            // its Editor context) is not rendered.
-            .key_context(if is_empty {
-                "GitDiff EmptyPane"
-            } else {
-                "GitDiff"
-            })
-            .on_action(cx.listener(|this, _: &StageAll, _, cx| {
-                this.change_all_files_stage(true, cx);
-            }))
-            .on_action(cx.listener(|this, _: &UnstageAll, _, cx| {
-                this.change_all_files_stage(false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Commit, window, cx| {
-                this.commit_in_shown_repository(ForceMode::Commit, window, cx);
-            }))
-            // A file without hunks has no hunk for the editor's Toggle Staged
-            // or Restore to act on; those actions stage or restore the whole
-            // file instead, from the view's own base. For a file with hunks
-            // they bubble to the editor, which stages the hunk at the cursor
-            // as before.
-            .capture_action(cx.listener(|this, _: &ToggleStaged, window, cx| {
-                if this.toggle_staged_file_at_cursor(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            // The toolbar's Stage and Unstage buttons dispatch these; on a
-            // row without hunks the editor would find nothing to stage, so
-            // take the whole file here, as Toggle Staged does. With hunks
-            // they bubble to the editor, which stages and moves on.
-            .capture_action(cx.listener(|this, _: &StageAndNext, window, cx| {
-                if this.whole_file_stage_matches(true, cx) {
-                    this.stage_or_unstage_selected_hunks(true, true, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &UnstageAndNext, window, cx| {
-                if this.whole_file_stage_matches(false, cx) {
-                    this.stage_or_unstage_selected_hunks(false, true, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &Restore, window, cx| {
-                if this.restore_file_at_cursor(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Amend, window, cx| {
-                this.commit_in_shown_repository(ForceMode::Amend, window, cx);
-            }))
-            // Only the retained case is intercepted: a blocked transaction
-            // is readmitted and undone here (or swallowed rather than
-            // undoing an older edit). Everything else bubbles to the editor,
-            // whose BufferEdited event starts the usual delayed autosave.
-            .capture_action(cx.listener(|this, _: &Undo, window, cx| {
-                if this.undo_or_redo_retained(false, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &Redo, window, cx| {
-                if this.undo_or_redo_retained(true, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .bg(cx.theme().colors().editor_background)
-            .child(ui::background_image_layer(
-                ui::BackgroundImageTarget::EditorAndTools,
-                ui::BackgroundImageArea::Window,
-                cx.theme().colors().editor_background,
-                true,
-                gpui::Corners::default(),
-            ))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size_full()
-            .when(is_empty && is_loading, |el| {
-                el.child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(Spinner::new("diff-multibuffer-loading"))
-                        .child(Label::new("Loading…").color(Color::Muted)),
-                )
-            })
-            .when(is_empty && !is_loading, |el| {
-                let remote_button = if let Some(panel) = self
-                    .workspace
-                    .upgrade()
-                    .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx))
-                {
-                    panel.read(cx).render_remote_button(cx)
-                } else {
-                    None
-                };
-                let keybinding_focus_handle = self.focus_handle(cx);
-                el.child(empty_state::empty_state(
-                    empty_label,
-                    &self.not_shown,
-                    tree_diff_error,
-                    self.diff_base(cx),
-                    remote_button,
-                    keybinding_focus_handle,
-                    cx,
-                ))
-            })
-            .when(!is_empty, |el| el.child(self.editor.clone()))
+        render::render_view(self, cx)
     }
 }
