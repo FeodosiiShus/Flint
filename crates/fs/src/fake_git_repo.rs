@@ -15,15 +15,15 @@ use git::{
     Oid, RunHook,
     blame::Blame,
     repository::{
-        AskPassDelegate, Branch, CherryPickOutcome, CommitData, CommitDataReader, CommitDetails,
-        CommitOptions, CommitSummary, ConflictSide, CreateWorktreeTarget, FetchOptions,
-        FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE, GitFailure, GitFailureKind, GitRepository,
-        GitRepositoryCheckpoint, GitUser, InitialGraphCommitData, LogFilter, LogOrder, LogSource,
-        MergeOutcome, PushOptions, RebaseAction, RebaseOutcome, RefEdit, Remote,
-        RemoteCommandOutput, RemoteProgressSender, RemoteTagTarget, RepoPath, RepositoryOperation,
-        ResetMode, RevertOutcome, SearchCommitArgs, Tag, UnmergedEntry, UnmergedStagePresence,
-        Upstream, UpstreamTracking, UpstreamTrackingStatus, Worktree, commit_hash_search_query,
-        slashed_remote, visible_graph_commits,
+        AskPassDelegate, Branch, CheckpointFile, CherryPickOutcome, CommitData, CommitDataReader,
+        CommitDetails, CommitOptions, CommitSummary, ConflictSide, CreateWorktreeTarget,
+        FetchOptions, FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE, GitFailure, GitFailureKind,
+        GitRepository, GitRepositoryCheckpoint, GitUser, InitialGraphCommitData, LogFilter,
+        LogOrder, LogSource, MergeOutcome, PushOptions, RebaseAction, RebaseOutcome, RefEdit,
+        Remote, RemoteCommandOutput, RemoteProgressSender, RemoteTagTarget, RepoPath,
+        RepositoryOperation, ResetMode, RevertOutcome, SearchCommitArgs, Tag, UnmergedEntry,
+        UnmergedStagePresence, Upstream, UpstreamTracking, UpstreamTrackingStatus, Worktree,
+        commit_hash_search_query, slashed_remote, visible_graph_commits,
     },
     stash::GitStash,
     status::{
@@ -41,6 +41,7 @@ use std::{
 };
 use text::LineEnding;
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
+mod checkpoint_diff;
 mod default_branch;
 mod forced_checkout;
 
@@ -3970,56 +3971,16 @@ impl GitRepository for FakeGitRepository {
         self.line_stats(diff, path_prefixes)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn checkpoint(&self) -> BoxFuture<'static, Result<GitRepositoryCheckpoint>> {
-        let executor = self.executor.clone();
-        let fs = self.fs.clone();
-        let checkpoints = self.checkpoints.clone();
-        let repository_dir_path = self.repository_dir_path.parent().unwrap().to_path_buf();
-        async move {
-            executor.simulate_random_delay().await;
-            let oid = git::Oid::random(&mut *executor.rng().lock());
-            let entry = fs.entry(&repository_dir_path)?;
-            checkpoints.lock().insert(oid, entry);
-            Ok(GitRepositoryCheckpoint { commit_sha: oid })
-        }
-        .boxed()
+        FakeGitRepository::checkpoint(self)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restore_checkpoint(&self, checkpoint: GitRepositoryCheckpoint) -> BoxFuture<'_, Result<()>> {
-        let executor = self.executor.clone();
-        let fs = self.fs.clone();
-        let checkpoints = self.checkpoints.clone();
-        let repository_dir_path = self.repository_dir_path.parent().unwrap().to_path_buf();
-        async move {
-            executor.simulate_random_delay().await;
-            let checkpoints = checkpoints.lock();
-            let entry = checkpoints
-                .get(&checkpoint.commit_sha)
-                .context(format!("invalid checkpoint: {}", checkpoint.commit_sha))?;
-            fs.insert_entry(&repository_dir_path, entry.clone())?;
-            Ok(())
-        }
-        .boxed()
+        FakeGitRepository::restore_checkpoint(self, checkpoint)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_archive_checkpoint(&self) -> BoxFuture<'_, Result<(String, String)>> {
-        let executor = self.executor.clone();
-        let fs = self.fs.clone();
-        let checkpoints = self.checkpoints.clone();
-        let repository_dir_path = self.repository_dir_path.parent().unwrap().to_path_buf();
-        async move {
-            executor.simulate_random_delay().await;
-            let staged_oid = git::Oid::random(&mut *executor.rng().lock());
-            let unstaged_oid = git::Oid::random(&mut *executor.rng().lock());
-            let entry = fs.entry(&repository_dir_path)?;
-            checkpoints.lock().insert(staged_oid, entry.clone());
-            checkpoints.lock().insert(unstaged_oid, entry);
-            Ok((staged_oid.to_string(), unstaged_oid.to_string()))
-        }
-        .boxed()
+        FakeGitRepository::create_archive_checkpoint(self)
     }
 
     fn restore_archive_checkpoint(
@@ -4029,13 +3990,7 @@ impl GitRepository for FakeGitRepository {
         _staged_sha: String,
         unstaged_sha: String,
     ) -> BoxFuture<'_, Result<()>> {
-        match unstaged_sha.parse() {
-            Ok(commit_sha) => self.restore_checkpoint(GitRepositoryCheckpoint { commit_sha }),
-            Err(error) => async move {
-                Err(anyhow::anyhow!(error).context("failed to parse unstaged SHA as Oid"))
-            }
-            .boxed(),
-        }
+        FakeGitRepository::restore_archive_checkpoint(self, _staged_sha, unstaged_sha)
     }
 
     fn compare_checkpoints(
@@ -4043,21 +3998,7 @@ impl GitRepository for FakeGitRepository {
         left: GitRepositoryCheckpoint,
         right: GitRepositoryCheckpoint,
     ) -> BoxFuture<'_, Result<bool>> {
-        let executor = self.executor.clone();
-        let checkpoints = self.checkpoints.clone();
-        async move {
-            executor.simulate_random_delay().await;
-            let checkpoints = checkpoints.lock();
-            let left = checkpoints
-                .get(&left.commit_sha)
-                .context(format!("invalid left checkpoint: {}", left.commit_sha))?;
-            let right = checkpoints
-                .get(&right.commit_sha)
-                .context(format!("invalid right checkpoint: {}", right.commit_sha))?;
-
-            Ok(left == right)
-        }
-        .boxed()
+        FakeGitRepository::compare_checkpoints(self, left, right)
     }
 
     fn diff_checkpoints(
@@ -4065,85 +4006,15 @@ impl GitRepository for FakeGitRepository {
         base_checkpoint: GitRepositoryCheckpoint,
         target_checkpoint: GitRepositoryCheckpoint,
     ) -> BoxFuture<'_, Result<String>> {
-        let executor = self.executor.clone();
-        let checkpoints = self.checkpoints.clone();
-        async move {
-            executor.simulate_random_delay().await;
-            let checkpoints = checkpoints.lock();
-            let base = checkpoints
-                .get(&base_checkpoint.commit_sha)
-                .context(format!(
-                    "invalid base checkpoint: {}",
-                    base_checkpoint.commit_sha
-                ))?;
-            let target = checkpoints
-                .get(&target_checkpoint.commit_sha)
-                .context(format!(
-                    "invalid target checkpoint: {}",
-                    target_checkpoint.commit_sha
-                ))?;
+        FakeGitRepository::diff_checkpoints(self, base_checkpoint, target_checkpoint)
+    }
 
-            fn collect_files(
-                entry: &FakeFsEntry,
-                prefix: String,
-                out: &mut std::collections::BTreeMap<String, String>,
-            ) {
-                match entry {
-                    FakeFsEntry::File { content, .. } => {
-                        out.insert(prefix, String::from_utf8_lossy(content).into_owned());
-                    }
-                    FakeFsEntry::Dir { entries, .. } => {
-                        for (name, child) in entries {
-                            let path = if prefix.is_empty() {
-                                name.clone()
-                            } else {
-                                format!("{prefix}/{name}")
-                            };
-                            collect_files(child, path, out);
-                        }
-                    }
-                    FakeFsEntry::Symlink { .. } => {}
-                }
-            }
-
-            let mut base_files = std::collections::BTreeMap::new();
-            let mut target_files = std::collections::BTreeMap::new();
-            collect_files(base, String::new(), &mut base_files);
-            collect_files(target, String::new(), &mut target_files);
-
-            let all_paths: std::collections::BTreeSet<&String> =
-                base_files.keys().chain(target_files.keys()).collect();
-
-            let mut diff = String::new();
-            for path in all_paths {
-                match (base_files.get(path), target_files.get(path)) {
-                    (Some(base_content), Some(target_content))
-                        if base_content != target_content =>
-                    {
-                        diff.push_str(&format!("diff --git a/{path} b/{path}\n"));
-                        diff.push_str(&format!("--- a/{path}\n"));
-                        diff.push_str(&format!("+++ b/{path}\n"));
-                        for line in base_content.lines() {
-                            diff.push_str(&format!("-{line}\n"));
-                        }
-                        for line in target_content.lines() {
-                            diff.push_str(&format!("+{line}\n"));
-                        }
-                    }
-                    (Some(_), None) => {
-                        diff.push_str(&format!("diff --git a/{path} /dev/null\n"));
-                        diff.push_str("deleted file\n");
-                    }
-                    (None, Some(_)) => {
-                        diff.push_str(&format!("diff --git /dev/null b/{path}\n"));
-                        diff.push_str("new file\n");
-                    }
-                    _ => {}
-                }
-            }
-            Ok(diff)
-        }
-        .boxed()
+    fn checkpoint_diff(
+        &self,
+        base: GitRepositoryCheckpoint,
+        target: GitRepositoryCheckpoint,
+    ) -> BoxFuture<'_, Result<Vec<CheckpointFile>>> {
+        FakeGitRepository::checkpoint_diff(self, base, target)
     }
 
     fn default_branch(

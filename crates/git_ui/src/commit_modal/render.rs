@@ -189,20 +189,27 @@ impl CommitModal {
                         commit_contents::render(&self.git_panel, self.batch_commit, cx),
                         |this, contents| this.child(contents),
                     )
-                    .when_some(
-                        self.git_panel.read(cx).commit_buffer_error().cloned(),
-                        |this, error| {
-                            this.child(
-                                div()
-                                    .debug_selector(|| "commit-modal-buffer-error-banner".into())
-                                    .child(
-                                        Banner::new().severity(Severity::Error).child(
-                                            h_flex()
-                                                .min_w_0()
-                                                .gap(px(8.))
-                                                .child(Label::new(error).truncate()),
-                                        ),
-                                    ),
+                    .when(
+                        self.git_panel.read(cx).commit_blocked_by_buffer_error(),
+                        |this| {
+                            this.when_some(
+                                self.git_panel.read(cx).commit_buffer_error().cloned(),
+                                |this, error| {
+                                    this.child(
+                                        div()
+                                            .debug_selector(|| {
+                                                "commit-modal-buffer-error-banner".into()
+                                            })
+                                            .child(
+                                                Banner::new().severity(Severity::Error).child(
+                                                    h_flex()
+                                                        .min_w_0()
+                                                        .gap(px(8.))
+                                                        .child(Label::new(error).truncate()),
+                                                ),
+                                            ),
+                                    )
+                                },
                             )
                         },
                     )

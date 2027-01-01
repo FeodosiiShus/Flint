@@ -189,13 +189,22 @@ impl GitPanel {
         })
     }
 
-    /// Whether the editor doesn't show the active repository's commit message yet:
-    /// it is still loading, or loading failed and only the stand-in buffer is
-    /// shown, so nothing may commit from it.
+    /// Whether the editor doesn't show the active repository's commit message yet.
+    /// A detached panel additionally cannot commit from its stand-in after a
+    /// failed load: the stand-in holds only what was typed in the dialog, never
+    /// the repository's restored draft, so its commits stay blocked (and its
+    /// typed draft is stashed on cancel) until the real buffer loads. The
+    /// editor's own panel keeps the older fallback of committing from it.
     pub fn is_loading_commit_message(&self) -> bool {
         self.active_repository.is_some()
             && (self._commit_message_buffer_subscription.is_none()
-                || self.commit_buffer_error.is_some())
+                || (self.detached_repository.is_some() && self.commit_buffer_error.is_some()))
+    }
+
+    /// Whether the stand-in buffer is shown after a failed load, so nothing
+    /// may commit from it: a detached panel, whose stand-in has no draft.
+    pub(crate) fn commit_blocked_by_buffer_error(&self) -> bool {
+        self.detached_repository.is_some() && self.commit_buffer_error.is_some()
     }
 
     pub(super) fn message_has_template_or_merge_comment_lines(

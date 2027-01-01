@@ -17,8 +17,8 @@ use gpui::SharedString;
 use serde_json::Value;
 
 use super::{
-    AgentFile, AgentImage, NamedImage, PendingPermission, ThreadEntry, ThreadEvent, ToolEntry,
-    ToolFailure,
+    AgentFile, AgentImage, ComputedDiff, NamedImage, PendingPermission, ThreadEntry, ThreadEvent,
+    ToolEntry, ToolFailure,
 };
 
 mod marks;
@@ -48,8 +48,15 @@ pub struct Transcript {
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     answer_files: HashMap<usize, Vec<AgentFile>>,
+    /// The files a turn changed, by the entry the turn ended at.
+    turn_files: HashMap<usize, Vec<ComputedDiff>>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
+    /// A stamp for every entry: a new one on every push, and carried with
+    /// the entry when entries before it are removed or one is inserted, so
+    /// work started for an entry can tell it from whatever took its place.
+    stamps: Vec<u64>,
+    next_stamp: u64,
     updated: BTreeSet<usize>,
     removed: Vec<Range<usize>>,
     was_replaced: bool,
@@ -85,7 +92,16 @@ impl Extend<ThreadEntry> for Transcript {
 impl Transcript {
     pub fn push(&mut self, entry: ThreadEntry) {
         self.index(self.entries.len(), &entry);
+        self.next_stamp += 1;
+        let stamp = self.next_stamp;
+        self.stamps.push(stamp);
         self.entries.push(entry);
+    }
+
+    /// The stamp of the entry at `index`, said by [`Self::push`] and carried
+    /// with the entry through removals and insertions before it.
+    pub fn turn_stamp(&self, index: usize) -> Option<u64> {
+        self.stamps.get(index).copied()
     }
 
     #[cfg(test)]
@@ -169,11 +185,37 @@ impl Transcript {
             .unwrap_or_default()
     }
 
+    /// Keeps the files a turn changed under the entry the turn ended at.
+    pub fn set_turn_files(&mut self, end: usize, files: Vec<ComputedDiff>) {
+        if files.is_empty() {
+            self.turn_files.remove(&end);
+        } else {
+            self.turn_files.insert(end, files);
+        }
+        self.note_update(end);
+    }
+
+    /// The files the turn that ended at `end` changed.
+    pub fn turn_files(&self, end: usize) -> &[ComputedDiff] {
+        self.turn_files
+            .get(&end)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     /// Whether the last entry is an answer that ends in a picture or a file.
     pub fn ends_with_attachment(&self) -> bool {
         self.entries.len().checked_sub(1).is_some_and(|last| {
             self.answer_images.contains_key(&last) || self.answer_files.contains_key(&last)
         })
+    }
+
+    pub fn take_turn_files(&mut self) -> HashMap<usize, Vec<ComputedDiff>> {
+        std::mem::take(&mut self.turn_files)
+    }
+
+    pub fn replace_turn_files(&mut self, files: HashMap<usize, Vec<ComputedDiff>>) {
+        self.turn_files = files;
     }
 
     pub fn take_attachments(&mut self) -> AnswerAttachments {
@@ -309,12 +351,16 @@ impl Transcript {
             return;
         }
         self.entries.remove(index);
+        if index < self.stamps.len() {
+            self.stamps.remove(index);
+        }
         self.index_all();
         self.user_images = without_entry(std::mem::take(&mut self.user_images), index);
         self.user_image_numbers =
             without_entry(std::mem::take(&mut self.user_image_numbers), index);
         self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
         self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
+        self.turn_files = without_entry(std::mem::take(&mut self.turn_files), index);
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -351,6 +397,15 @@ impl Transcript {
     }
 
     pub fn replace(&mut self, entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
+        // One fresh stamp per entry, so `stamps` always lines up with
+        // `entries` exactly, as [`Self::push`] keeps it.
+        self.stamps = entries
+            .iter()
+            .map(|_| {
+                self.next_stamp += 1;
+                self.next_stamp
+            })
+            .collect();
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
         self.notices_held = false;
@@ -359,6 +414,7 @@ impl Transcript {
         self.user_image_numbers.clear();
         self.answer_images.clear();
         self.answer_files.clear();
+        self.turn_files.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();

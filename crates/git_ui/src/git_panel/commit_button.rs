@@ -14,7 +14,7 @@ impl GitPanel {
     ) -> (bool, &'static str) {
         if self.has_unstaged_conflicts() {
             (false, "You must resolve conflicts before committing")
-        } else if self.commit_buffer_error.is_some() {
+        } else if self.commit_blocked_by_buffer_error() {
             (false, "The commit message could not be loaded")
         } else if self.is_loading_commit_message() || !self.status_read {
             (false, "Loading the commit message")

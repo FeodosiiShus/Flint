@@ -133,10 +133,6 @@ pub struct Timings {
 
 impl Timings {
     /// How many iterations does this test seem to do per second?
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "We only care about a couple sig figs anyways"
-    )]
     #[must_use]
     pub fn iters_per_sec(&self, total_iters: NonZero<usize>) -> f64 {
         (1000. / self.mean.as_millis() as f64) * total_iters.get() as f64
@@ -247,9 +243,7 @@ impl Output {
     /// as the comparison point, i.e. a positive resulting `PerfReport` means that
     /// `self` performed better.
     ///
-    /// # Panics
-    /// `self` and `baseline` are assumed to have the iterations field on all
-    /// `TestMdata`s set to `Some(_)` if the `TestMdata` is present itself.
+    /// Tests without an iteration count are skipped.
     #[must_use]
     pub fn compare_perf(self, baseline: Self) -> PerfReport {
         let self_categories = self.collapse();
@@ -301,26 +295,24 @@ impl Output {
 
     /// Collapses the `PerfReport` into a `HashMap` over `Importance`, with
     /// each importance category having its tests contained.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn collapse(self) -> HashMap<Importance, CategoryInfo> {
         let mut categories = HashMap::<Importance, HashMap<String, _>>::default();
-        for entry in self.tests {
-            if let Some(mdata) = entry.1
-                && let Ok(timings) = entry.2
+        for (name, mdata, timings) in self.tests {
+            if let Some(mdata) = mdata
+                && let Ok(timings) = timings
+                && let Some(iterations) = mdata.iterations
             {
                 categories
-                    .entry(mdata.importance.clone())
+                    .entry(mdata.importance)
                     .or_default()
-                    .insert(entry.0, (timings, mdata.iterations.unwrap(), mdata.weight));
+                    .insert(name, (timings, iterations, mdata.weight));
             }
         }
-
         categories
     }
 }
 
 impl std::fmt::Display for Output {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Don't print the header for an empty run.
         if self.tests.is_empty() {
@@ -341,12 +333,19 @@ impl std::fmt::Display for Output {
                 Some(metadata) => match timings {
                     // Happy path.
                     Ok(timings) => {
-                        // If the test succeeded, then metadata.iterations is Some(_).
+                        let Some(iterations) = metadata.iterations else {
+                            writeln!(
+                                f,
+                                "| (error: missing iterations) {} | N/A | N/A | N/A | N/A | {} ({}) |",
+                                name, metadata.importance, metadata.weight
+                            )?;
+                            continue;
+                        };
                         writeln!(
                             f,
                             "| {} | {:.2} | {} | {:.2} | {} | {} ({}) |",
                             name,
-                            timings.iters_per_sec(metadata.iterations.unwrap()),
+                            timings.iters_per_sec(iterations),
                             {
                                 // Very small mean runtimes will give inaccurate
                                 // results. Should probably also penalise weight.
@@ -358,7 +357,7 @@ impl std::fmt::Display for Output {
                                 }
                             },
                             timings.stddev.as_secs_f64() * 1000.,
-                            metadata.iterations.unwrap(),
+                            iterations,
                             metadata.importance,
                             metadata.weight,
                         )?;
@@ -380,7 +379,10 @@ impl std::fmt::Display for Output {
                 None => writeln!(
                     f,
                     "| ({}) {} | N/A | N/A | N/A | N/A | N/A |",
-                    timings.as_ref().unwrap_err(),
+                    timings
+                        .as_ref()
+                        .err()
+                        .map_or_else(|| "unknown error".to_owned(), |err| err.to_string()),
                     name
                 )?,
             }
@@ -445,5 +447,48 @@ impl std::fmt::Display for PerfReport {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mdata(iterations: Option<NonZero<usize>>) -> TestMdata {
+        TestMdata {
+            version: consts::MDATA_VER,
+            iterations,
+            importance: Importance::Average,
+            weight: 50,
+        }
+    }
+
+    fn timings() -> Timings {
+        Timings {
+            mean: Duration::from_millis(200),
+            stddev: Duration::from_millis(1),
+        }
+    }
+
+    #[test]
+    fn test_perf_success_without_iterations_is_reported_not_panicked() {
+        let mut output = Output::blank();
+        output
+            .tests
+            .push(("bench".to_owned(), Some(mdata(None)), Ok(timings())));
+        let rendered = output.to_string();
+        assert!(rendered.contains("missing iterations"), "{rendered}");
+        assert_eq!(
+            output.clone().compare_perf(Output::blank()).to_string(),
+            "(no matching tests)"
+        );
+    }
+
+    #[test]
+    fn test_perf_success_renders_row() {
+        let mut output = Output::blank();
+        output.success("bench", mdata(None), NonZero::new(4).unwrap(), timings());
+        let rendered = output.to_string();
+        assert!(rendered.contains("| bench |"), "{rendered}");
     }
 }
