@@ -32,8 +32,11 @@ for name in $(sources | awk '/#\\[test\\]/ { test = 1; next } test && match($0, 
     echo "    FAIL [   0.005s] (1/1) editor tests::$name"
     echo "    thread panicked at editor.rs:6:9:"
     echo "    меню 🙂 stays open"
+    failed="${failed:-} $name"
   fi
 done
+# At the end cargo-nextest names what failed once more, without the output.
+for name in ${failed:-}; do echo "        FAIL [   0.005s] (1/1) editor tests::$name"; done
 """
 
 

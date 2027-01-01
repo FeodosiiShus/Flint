@@ -472,7 +472,8 @@ def record(log, tree):
         if case_of(cases, test):
             entry = {"test": test, "case": case_of(cases, test), "result": result}
             if result != "PASS":
-                entry["said"] = said(lines, at)
+                # The summary at the end names the test once more, without what it said.
+                entry["said"] = said(lines, at) or results.get(test, {}).get("said", "")
             results[test] = entry
     if not results:
         return
