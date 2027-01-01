@@ -707,6 +707,19 @@ fn no_test() {}"""
         self.assertIn("Say what happens to the draft.", self.left["history.md"])
         self.assertEqual(patch, "", "nothing half-done goes on")
 
+    def test_a_writer_that_gives_up_with_red_tests_leaves_its_work_to_the_others(self):
+        result, stages, patch = self.run_task(
+            review="FAIL", FAKE_STOPS="The push 🙂 isn't finished.", FAKE_WRITES=f"""
+echo "$FAKE_CODE" > code
+echo "$FAKE_STOPS" > "$AGENT_TASK_WORK/stopped.md"
+mkdir -p "$AGENT_TASK_WORK/runs"
+echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+""", LAST_CALL="0", VERY_LAST_CALL="0", WRITE_LIMIT="100")
+        self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
+        self.assertIn("The push 🙂 isn't finished.", self.prompts["reviewtask"])
+        self.assertIn("fixed", patch)
+        self.assertEqual(self.left["verdict"], "PASS\n")
+
     def test_the_crates_of_the_task_are_built_while_the_model_reads(self):
         cases = [
             ("a file is named", "Fix it\nin `crates/editor/src/editor.rs`", "--no-run -p editor"),
