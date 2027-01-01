@@ -74,8 +74,9 @@ writer=""
 # The commit is named after the task: it ends up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
-# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
-export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
+# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well. None of them may
+# stand in a log of green tests too: "test result: ok" hid the three findings of a red lint job from the writer.
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|^timeout: |^test .* FAILED$|^test result: FAILED|^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
 
 # What the job log shows of a session: what the model says, the tools it calls, the start and
 # the end of what they answer, and at the end how long it took and how many tokens.
@@ -238,9 +239,14 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
+# One line that says why the model's service refused a stage, for whoever looks why the task ended.
+service_refused="${AGENT_TASK_WORK}/service-refused"
+
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
-    local effort="${EFFORT:-medium}" session prompt status attempt ended started more="${MORE_TIME:-600}"
+    local effort="${EFFORT:-medium}" session prompt status attempt ended started refusal more="${MORE_TIME:-600}"
+    # Each reviewer that got no answer is asked again, so what is still refused is written again.
+    rm -f "$service_refused"
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; else rm -f "$service_failed"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
@@ -304,7 +310,24 @@ $3"
         'fromjson? | objects | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
         touch "$service_failed"
     fi
+    # A limit is reached, the key is wrong, or there is no such model. Without a word about it the run looked like
+    # a failure of the model: https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
+    refusal="$(jq --raw-input --null-input --raw-output '
+        [inputs | fromjson? | objects | select(.type == "result")] | last
+        | select(.is_error and .api_error_status >= 400 and .api_error_status < 500)
+        | "HTTP \(.api_error_status): \(.result // "" | gsub("\n"; " ") | .[:300])"' "$ended" || true)"
+    if [ -n "$refusal" ]; then
+        echo "$refusal" > "$service_refused"
+        echo "=== The model's service refuses the requests: ${refusal}"
+    fi
     return 1
+}
+
+# start_of <options of head>: the start of what comes in. It reads the rest as well: "head" alone ends whoever
+# still writes with SIGPIPE, and with pipefail the whole script. A run ended with 141 because a fix had 395 KB.
+start_of() {
+    head "$@"
+    cat > /dev/null
 }
 
 quick_checks() {
@@ -325,7 +348,7 @@ build_errors() {
     if [ "${#packages[@]}" = 0 ]; then return; fi
     if ! env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" > "$log" 2>&1; then
         echo "The tests don't compile:"
-        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | head -c 16000 || tail -n 40 "$log"
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | start_of -c 16000 || tail -n 40 "$log"
     fi
 }
 
@@ -340,8 +363,9 @@ failed_checks() {
         # gh writes the escape character as "^[".
         sed -E 's/(\x1b|\^\[)\[[0-9;]*m//g' "$log" > "$plain"
         short="$(grep -E -A 14 "$AGENT_TASK_ERRORS" "$plain" | head -c 12000 || true)"
-        # A check of another kind. After its last words come only the steps that clean up.
-        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | head -c 12000)"; fi
+        # A check of another kind. After its last words come only the steps that clean up. What it found stands
+        # right before them, so a text that is too long is cut at its start.
+        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | tail -c 12000)"; fi
         places="$(grep -E '^ *--> |panicked at|FAILED$|^ +FAIL \[' <<< "$short" | sed -E 's/\[ *[0-9.]+s\]//' | sort -u || true)"
         printf '\n# Failed: %s\n\nIts whole log is in %s. ' "$(basename "$log" .log)" "$log"
         if [ -n "$places" ] && grep -qxF "$(cksum <<< "$places")" <<< "$seen"; then
@@ -420,7 +444,7 @@ suspicious() {
                 print "added to " added[text] ": " text
             for (text in removed) if (!(text in added) && text ~ /assert|#\[(gpui::)?test/)
                 print "removed from " removed[text] ": " text
-        }' | sort | head -n 80
+        }' | sort | start_of -n 80
 }
 
 # New tests that never failed in a run of this task. Such a test may prove nothing, so a reviewer looks closer.
@@ -543,6 +567,9 @@ no_proof() {
 # Gives the change in the index to CI.
 offered=0
 offered_code=""
+# The candidate that has the code which is checked now, or nothing if CI didn't get this code. What CI says about
+# an earlier candidate is about other code, so nobody waits for it or takes it for an answer.
+candidate=""
 offer() {
     local code commit folder="${AGENT_TASK_WORK}/candidate"
     if [ ! -e "${AGENT_TASK_WORK}/start" ]; then return; fi
@@ -564,8 +591,8 @@ offer() {
 
 # ci_says <seconds>: what CI has found wrong with the change, after waiting that long for its end
 ci_says() {
-    local ci="${AGENT_TASK_WORK}/ci/${offered}" end="$((SECONDS + $1))"
-    if [ "$offered" = 0 ]; then return; fi
+    local ci="${AGENT_TASK_WORK}/ci/${candidate}" end="$((SECONDS + $1))"
+    if [ -z "$candidate" ]; then return; fi
     if [ "$1" -gt 0 ] && [ ! -e "${ci}/result" ]; then echo "=== Waiting for CI" >&2; fi
     while [ ! -e "${ci}/result" ] && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
     echo "=== CI: $(cat "${ci}/result" 2> /dev/null || echo "not finished")" >&2
@@ -575,7 +602,8 @@ ci_says() {
 # CI has failed in a job that does more than read the code.
 red_beyond_linters() {
     local log
-    for log in "${AGENT_TASK_WORK}/ci/${offered}/"*.log; do
+    if [ -z "$candidate" ]; then return 1; fi
+    for log in "${AGENT_TASK_WORK}/ci/${candidate}/"*.log; do
         case "$log" in
             *"/*.log" | *"/Checks - Clippy"* | *"/Checks - Dylint.log" | *"/Checks - Format and dependencies.log") ;;
             *) return 0 ;;
@@ -600,8 +628,15 @@ check() {
     rm -f "$corrected"
     # Also shows the reviewers and the build the files that are new.
     add_all
-    found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
-    offer
+    found="$(printf '%s\n%s' "$found" "$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)")"
+    # A fix has to follow, and its candidate would cancel the checks of this one: on one day 52 runs of CI ended so.
+    if [ -n "$found" ]; then
+        echo "=== The fast checks reject this code, so it isn't offered to CI" >&2
+    else
+        offer
+    fi
+    candidate=""
+    if [ "$(git write-tree)" = "$offered_code" ]; then candidate="$offered"; fi
     prove
     build_errors > "${AGENT_TASK_WORK}/build-errors" &
     building="$!"
@@ -618,7 +653,7 @@ $(cat "$answers" 2> /dev/null || echo "nothing")
 
 What the fix changed, \`git diff --cached $1\`:
 
-$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | head -c 200000)
+$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | start_of -c 200000)
 "
     fi
     if [ -z "$whole" ]; then
@@ -657,7 +692,7 @@ $(suspicious)"
         review_change "$changes" fixes
     fi
     wait "$building" || true
-    found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
+    found="$(printf '%s\n\n%s' "$found" "$(cat "${AGENT_TASK_WORK}/build-errors")")"
     if [ -n "$found" ]; then
         found="$(printf 'The linters and the compiler say this. %s\n\n%s' "$AGENT_TASK_TOO_LONG" "$found")"
     fi
@@ -667,7 +702,7 @@ $(suspicious)"
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
     # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
     # CI says about the lints of the old one is out of date.
-    if [ -s "$corrected" ]; then rm -f "${AGENT_TASK_WORK}/ci/${offered}/Checks - Clippy"*; fi
+    if [ -s "$corrected" ] && [ -n "$candidate" ]; then rm -f "${AGENT_TASK_WORK}/ci/${candidate}/Checks - Clippy"*; fi
     if [ -z "$found" ] && [ ! -s "$corrected" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then
         ci="$(ci_says "${CI_LIMIT:-1500}")"
     else

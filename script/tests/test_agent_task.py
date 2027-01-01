@@ -65,7 +65,7 @@ if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then
     # What Claude Code says when a request to the model's service failed.
     if [ -n "${FAKE_API_STATUS:-}" ]; then
-      printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":%s}\n' "$FAKE_API_STATUS"
+      printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":%s,"result":"%s"}\n' "$FAKE_API_STATUS" "${FAKE_API_SAYS:-}"
     fi
     exit 1
   fi
@@ -117,6 +117,7 @@ case "$stage" in
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
     if [ -n "${FAKE_EACH_FIX_IS_NEW:-}" ]; then grep -c "^fix$" "$FAKE_STAGES" > attempt; fi
+    eval "${FAKE_FIXES:-}"
     if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
       echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
       echo worse > code
@@ -183,7 +184,7 @@ sed 's/ugly/formatted/'
 
 # Stands in for the linters that take seconds.
 FAKE_LINTER = WITNESS + """echo "a linter says something"
-if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding of the linter"; exit 1; fi
+if [ -n "${FAKE_LINTER_FINDS:-}" ] || grep -qs "too long" code; then echo "the finding of the linter"; exit 1; fi
 """
 
 # Stands in for Clippy and for cargo-fixit, which corrects the clone and not the name.
@@ -585,6 +586,38 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(self.left["verdict"], "FAIL\n")
         self.assertEqual(len(self.candidates), 1, "the same code isn't a new candidate")
 
+    def test_ci_gets_no_code_that_the_fast_checks_reject_and_says_nothing_about_it(self):
+        # CI answers for the first candidate only while the next code is written, and that is rejected here.
+        late = """
+mkdir -p "$AGENT_TASK_WORK/ci/1"
+echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/1/Checks - Tests.log"
+echo failure > "$AGENT_TASK_WORK/ci/1/result"
+"""
+        first = 'if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 1 ]; then ' + late + 'echo "меню 🙂, too long" > code; fi\n'
+        second = 'if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 2 ]; then echo broken > code; fi\n'
+        cases = [
+            ("between two that are clean", {"review": "FAIL", "FAKE_FIXES": first, "FAKE_CI": "late success"},
+             2, ["broken", "fixed"], ["not finished", "success"]),
+            ("the very first one", {"written": "меню 🙂, too long", "FAKE_CI": "success"}, 1, ["fixed"], ["success"]),
+            # What CI said about the first one counts when its code comes back.
+            ("before the first one comes back", {"review": "FAIL", "FAKE_FIXES": first + second, "FAKE_CI": "late success"},
+             3, ["broken", "fixed"], ["not finished", "failure", "success"]),
+        ]
+        for name, arguments, fixes, offered, said in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**arguments)
+                self.assertEqual(stages, f"write {WHOLE}".split() + ["fix", "review"] * fixes, result.stderr)
+                codes = [line[1:] for patch in self.candidates for line in patch.splitlines() if line in ("+broken", "+fixed", "+меню 🙂, too long")]
+                self.assertEqual(codes, offered)
+                answers = [line.removeprefix("=== CI: ") for line in result.stderr.splitlines() if line.startswith("=== CI: ")]
+                self.assertEqual(answers, said, "only about the code that is checked")
+                self.assertEqual(result.stderr.count("isn't offered to CI"), 1)
+                self.assertEqual(self.left["verdict"], "PASS\n")
+                # The one that was rejected goes back with its own findings.
+                if fixes < 3:
+                    self.assertIn("the finding of the linter", self.prompts["fix"])
+                    self.assertNotIn("the finding of CI", self.prompts["fix"])
+
     def test_a_slow_ci_is_left_to_the_workflow_and_not_waited_for_when_a_reviewer_found_something(self):
         result, stages, _ = self.run_task(FAKE_CI="late", CI_LIMIT="1")
         self.assertEqual(" ".join(stages), f"write {WHOLE}", result.stderr)
@@ -849,6 +882,23 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertNotIn(broken, patch)
 
+    def test_a_large_change_does_not_end_the_run(self):
+        # The diff of a fix had 395 KB. What cut it ended git too early, and with it the script, without a verdict.
+        large = "seq 6000 | sed 's/.*/let line_& = read().ok(); \\/\\/ the меню 🙂 and as much text as most lines of code have/' > "
+        cases = [
+            ("the diff of a fix", {"review": "FAIL", "FAKE_FIXES": large + "large.txt"}, f"write {WHOLE} fix review", "fixes"),
+            ("the lines to judge one by one", {"FAKE_WRITES": large + "crates/editor/large.rs"}, f"write {WHOLE}", "task"),
+        ]
+        for name, arguments, expected, reviewer in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(**arguments)
+                self.assertGreater(len(patch.encode()), 500_000)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(self.left["verdict"], "PASS\n")
+                self.assertIn("let line_1 = read().ok();", self.prompts[f"review{reviewer}"])
+                self.assertLess(len(self.prompts[f"review{reviewer}"].encode()), 400_000, "it is still cut")
+
     def test_the_writer_hears_of_the_old_tests_that_it_broke(self):
         result, stages, _ = self.run_task(written="breaks an old test", FAKE_CRATE="editor")
         self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
@@ -877,6 +927,29 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
         self.assertIn("error[E0425]: cannot find", prompt)
         self.assertIn("a.rs is too long", prompt)
         self.assertLess(len(prompt), 15_000)
+
+    def test_a_failed_check_without_an_error_of_the_compiler_shows_what_came_before_its_end(self):
+        noise = "Compiling something\n" * 200
+        finding = "crates/editor/src/меню.rs:145: cyclomatic_complexity: run has a complexity of 62/8 🙂\n"
+        green = "test slow has been running for over 60 seconds\ntest slow ... ok\ntest result: ok. 3 passed; 0 failed;\n"
+        cases = [
+            # A job goes on after a step that failed, and the tests of the steps before and after it are green.
+            ("next to green tests", f"{green}{noise}{finding}##[error]exit code 2\n{noise}{green}"),
+            ("after long lines", f"{noise}{('a' * 1000 + chr(10)) * 50}{finding}##[error]exit code 2\n{noise}"),
+        ]
+        for name, log in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(GO_ON="true", logs={"Format": log})
+                self.assertIn(finding, self.prompts["fix"], result.stderr)
+                self.assertNotIn("3 passed", self.prompts["fix"])
+                self.assertLess(len(self.prompts["fix"]), 15_000)
+
+    def test_what_different_checks_find_stands_on_lines_of_its_own(self):
+        result, _, _ = self.run_task(written="<<<<<<< a bad name 🙂, too long", CLIPPY_BUILD="a build")
+        told = self.prompts["fix"].splitlines()
+        for line in ("the finding of the linter", "code:1: leftover conflict marker", "Clippy says:"):
+            with self.subTest(line):
+                self.assertIn(line, told, result.stderr)
 
     def test_what_the_compiler_only_warns_of_is_shown_because_ci_fails_for_it(self):
         warnings = [
@@ -990,6 +1063,26 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
             with self.subTest(name):
                 self.run_task(review="FAIL", FAKE_FAILING_STAGE=stage, FAKE_FAILURES=failures, FAKE_API_STATUS=status)
                 self.assertEqual("service-failed" in self.left, said)
+
+    def test_it_says_why_the_service_refuses_the_requests(self):
+        cases = [
+            ("a limit is reached", "fix", "2", "429", True),
+            ("the key of a reviewer is wrong", "review", "99", "401", True),
+            ("there is no such model", "write", "2", "404", True),
+            ("refused only once", "fix", "1", "429", False),
+            ("the service itself fails", "fix", "2", "529", False),
+            ("no answer of the service", "fix", "2", "", False),
+        ]
+        said = "API Error: лимит 🙂 is\nreached. " + "More about it. " * 40
+        for name, stage, failures, status, refused in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(
+                    review="FAIL", left={"service-refused": "HTTP 400: of the round before\n"}, FAKE_FAILING_STAGE=stage,
+                    FAKE_FAILURES=failures, FAKE_API_STATUS=status, FAKE_API_SAYS=said.replace("\n", "\\n"))
+                reason = f"HTTP {status}: " + said.replace("\n", " ")[:300]
+                self.assertEqual(self.left.get("service-refused"), f"{reason}\n" if refused else None, result.stderr)
+                self.assertEqual(f"=== The model's service refuses the requests: {reason}\n" in result.stdout, refused)
+                self.assertEqual(result.returncode == 0, name == "refused only once")
 
     def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
         cases = [

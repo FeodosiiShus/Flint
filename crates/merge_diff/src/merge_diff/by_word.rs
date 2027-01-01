@@ -3,25 +3,29 @@
     expect(file_too_long, reason = "at most 1033 lines")
 )]
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::by_char::compare_punctuation;
 use crate::chunk_optimizer::optimize_word_chunks;
 use crate::diff::{ChangeBuilder, FairDiff, diff};
 use crate::merge_builder::build_merge;
 use crate::range::{DiffRange, MergeRange};
-use crate::text::{
-    ComparisonPolicy, expand_whitespaces, expand_whitespaces_backward,
-    expand_whitespaces_backward3, expand_whitespaces_forward, expand_whitespaces_forward3,
-    expand_whitespaces3, is_alpha, is_continuous_script, is_equal_texts, is_range_equals,
-    is_range_equals3, is_space_enter_or_tab, trim_end, trim_start, trim_text_range, trim3,
-};
+use crate::text::{ComparisonPolicy, TwoTexts, is_alpha, is_continuous_script, is_equal_texts};
+use crate::word_correctors::{match_adjustment_whitespaces, match_adjustment_whitespaces3};
 use crate::{CancellationChecker, ComparisonError};
+
+pub(crate) use crate::word_correctors::trim_spaces_corrector;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InlineChunk {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) is_newline: bool,
+}
+
+pub(crate) struct WordComparison<'a> {
+    pub(crate) policy: ComparisonPolicy,
+    pub(crate) cancel: &'a dyn CancellationChecker,
 }
 
 pub(crate) fn get_inline_chunks(text: &str) -> Vec<InlineChunk> {
@@ -78,9 +82,8 @@ pub(crate) fn inline_chunks_with_ids<'a>(
         .iter()
         .map(|chunk| {
             let next = interner.len() as u32;
-            *interner
-                .entry(&text[chunk.start..chunk.end])
-                .or_insert(next)
+            let word = text.get(chunk.start..chunk.end).unwrap_or("");
+            *interner.entry(word).or_insert(next)
         })
         .collect();
     (chunks, ids)
@@ -98,110 +101,100 @@ struct DelimiterMatcher<'a> {
     cancel: &'a dyn CancellationChecker,
 }
 
+struct ComplexRanges {
+    main: Range<usize>,
+    first: Range<usize>,
+    second: Range<usize>,
+}
+
 impl DelimiterMatcher<'_> {
-    fn start_offset1(&self, index: usize) -> usize {
-        self.words1[index].start - self.start_shift1
+    fn start_offset1(&self, index: usize) -> Option<usize> {
+        self.words1
+            .get(index)
+            .map(|word| word.start.saturating_sub(self.start_shift1))
     }
 
-    fn start_offset2(&self, index: usize) -> usize {
-        self.words2[index].start - self.start_shift2
+    fn start_offset2(&self, index: usize) -> Option<usize> {
+        self.words2
+            .get(index)
+            .map(|word| word.start.saturating_sub(self.start_shift2))
     }
 
-    fn end_offset1(&self, index: usize) -> usize {
-        self.words1[index].end - self.start_shift1
+    fn end_offset1(&self, index: usize) -> Option<usize> {
+        self.words1
+            .get(index)
+            .map(|word| word.end.saturating_sub(self.start_shift1))
     }
 
-    fn end_offset2(&self, index: usize) -> usize {
-        self.words2[index].end - self.start_shift2
+    fn end_offset2(&self, index: usize) -> Option<usize> {
+        self.words2
+            .get(index)
+            .map(|word| word.end.saturating_sub(self.start_shift2))
     }
 
-    fn match_range(
-        &mut self,
-        start1: usize,
-        start2: usize,
-        end1: usize,
-        end2: usize,
-    ) -> Result<(), ComparisonError> {
-        if start1 == end1 && start2 == end2 {
+    fn match_range(&mut self, range: DiffRange) -> Result<(), ComparisonError> {
+        if range.start1 == range.end1 && range.start2 == range.end2 {
             return Ok(());
         }
-        let changes = compare_punctuation(
-            &self.text1[start1..end1],
-            &self.text2[start2..end2],
-            self.cancel,
-        )?;
+        let text1 = self.text1.get(range.start1..range.end1).unwrap_or(&[]);
+        let text2 = self.text2.get(range.start2..range.end2).unwrap_or(&[]);
+        let changes = compare_punctuation(text1, text2, self.cancel)?;
         for unchanged in changes.unchanged() {
             self.builder.mark_equal_ranges(
-                start1 + unchanged.start1,
-                start2 + unchanged.start2,
-                start1 + unchanged.end1,
-                start2 + unchanged.end2,
+                range.start1 + unchanged.start1,
+                range.start2 + unchanged.start2,
+                range.start1 + unchanged.end1,
+                range.start2 + unchanged.end2,
             );
         }
         Ok(())
     }
 
-    fn match_complex_range_left(
-        &mut self,
-        start1: usize,
-        end1: usize,
-        start12: usize,
-        end12: usize,
-        start22: usize,
-        end22: usize,
-    ) -> Result<(), ComparisonError> {
-        let sequence1 = &self.text1[start1..end1];
-        let sequence21 = &self.text2[start12..end12];
-        let sequence22 = &self.text2[start22..end22];
+    fn match_complex_range_left(&mut self, ranges: ComplexRanges) -> Result<(), ComparisonError> {
+        let sequence1 = self.text1.get(ranges.main.clone()).unwrap_or(&[]);
+        let sequence21 = self.text2.get(ranges.first.clone()).unwrap_or(&[]);
+        let sequence22 = self.text2.get(ranges.second.clone()).unwrap_or(&[]);
         let (first, second) =
             compare_punctuation_two_side(sequence1, sequence21, sequence22, self.cancel)?;
         for unchanged in first.unchanged() {
             self.builder.mark_equal_ranges(
-                start1 + unchanged.start1,
-                start12 + unchanged.start2,
-                start1 + unchanged.end1,
-                start12 + unchanged.end2,
+                ranges.main.start + unchanged.start1,
+                ranges.first.start + unchanged.start2,
+                ranges.main.start + unchanged.end1,
+                ranges.first.start + unchanged.end2,
             );
         }
         for unchanged in second.unchanged() {
             self.builder.mark_equal_ranges(
-                start1 + unchanged.start1,
-                start22 + unchanged.start2,
-                start1 + unchanged.end1,
-                start22 + unchanged.end2,
+                ranges.main.start + unchanged.start1,
+                ranges.second.start + unchanged.start2,
+                ranges.main.start + unchanged.end1,
+                ranges.second.start + unchanged.end2,
             );
         }
         Ok(())
     }
 
-    fn match_complex_range_right(
-        &mut self,
-        start2: usize,
-        end2: usize,
-        start11: usize,
-        end11: usize,
-        start21: usize,
-        end21: usize,
-    ) -> Result<(), ComparisonError> {
-        let sequence11 = &self.text1[start11..end11];
-        let sequence12 = &self.text1[start21..end21];
-        let sequence2 = &self.text2[start2..end2];
+    fn match_complex_range_right(&mut self, ranges: ComplexRanges) -> Result<(), ComparisonError> {
+        let sequence11 = self.text1.get(ranges.first.clone()).unwrap_or(&[]);
+        let sequence12 = self.text1.get(ranges.second.clone()).unwrap_or(&[]);
+        let sequence2 = self.text2.get(ranges.main.clone()).unwrap_or(&[]);
         let (first, second) =
             compare_punctuation_two_side(sequence2, sequence11, sequence12, self.cancel)?;
         for unchanged in first.unchanged() {
             self.builder.mark_equal_ranges(
-                start11 + unchanged.start2,
-                start2 + unchanged.start1,
-                start11 + unchanged.end2,
-                start2 + unchanged.end1,
+                ranges.first.start + unchanged.start2,
+                ranges.main.start + unchanged.start1,
+                ranges.first.start + unchanged.end2,
+                ranges.main.start + unchanged.end1,
             );
         }
         for unchanged in second.unchanged() {
             self.builder.mark_equal_ranges(
-                start21 + unchanged.start2,
-                start2 + unchanged.start1,
-                start21 + unchanged.end2,
-                start2 + unchanged.end1,
+                ranges.second.start + unchanged.start2,
+                ranges.main.start + unchanged.start1,
+                ranges.second.start + unchanged.end2,
+                ranges.main.start + unchanged.end1,
             );
         }
         Ok(())
@@ -209,135 +202,173 @@ impl DelimiterMatcher<'_> {
 
     fn match_complex_range(
         &mut self,
-        previous: (usize, usize, usize, usize),
-        current: (usize, usize, usize, usize),
+        previous: DiffRange,
+        current: DiffRange,
     ) -> Result<(), ComparisonError> {
-        let (start11, start12, end11, end12) = previous;
-        let (start21, start22, end21, end22) = current;
-        if start11 == start21 && end11 == end21 {
-            self.match_complex_range_left(start11, end11, start12, end12, start22, end22)
-        } else if start12 == start22 && end12 == end22 {
-            self.match_complex_range_right(start12, end12, start11, end11, start21, end21)
+        if previous.start1 == current.start1 && previous.end1 == current.end1 {
+            self.match_complex_range_left(ComplexRanges {
+                main: previous.start1..previous.end1,
+                first: previous.start2..previous.end2,
+                second: current.start2..current.end2,
+            })
+        } else if previous.start2 == current.start2 && previous.end2 == current.end2 {
+            self.match_complex_range_right(ComplexRanges {
+                main: previous.start2..previous.end2,
+                first: previous.start1..previous.end1,
+                second: current.start1..current.end1,
+            })
         } else {
             debug_assert!(
-                start11 == start21 && end11 == end21 || start12 == start22 && end12 == end22
+                previous.start1 == current.start1 && previous.end1 == current.end1
+                    || previous.start2 == current.start2 && previous.end2 == current.end2
             );
             Ok(())
         }
     }
 
-    fn match_forward_range(&mut self, start1: usize, start2: usize, end1: usize, end2: usize) {
+    fn match_forward_range(&mut self, range: DiffRange) {
         debug_assert!(self.last.is_none());
-        self.last = Some((start1, start2, end1, end2));
+        self.last = Some((range.start1, range.start2, range.end1, range.end2));
     }
 
-    fn match_backward_range(
-        &mut self,
-        start1: usize,
-        start2: usize,
-        end1: usize,
-        end2: usize,
-    ) -> Result<(), ComparisonError> {
+    fn match_backward_range(&mut self, range: DiffRange) -> Result<(), ComparisonError> {
         debug_assert!(self.last.is_some());
         let Some(last) = self.last else {
             return Ok(());
         };
-        let (last_start1, last_start2, last_end1, last_end2) = last;
-        if last_start1 == start1 && last_start2 == start2 {
-            debug_assert!(last_end1 == end1 && last_end2 == end2);
-            return self.match_range(start1, start2, end1, end2);
+        let last_range = DiffRange::new(last.0, last.2, last.1, last.3);
+        self.match_backward_ranges(last_range, range)
+    }
+
+    fn match_backward_ranges(
+        &mut self,
+        last_range: DiffRange,
+        range: DiffRange,
+    ) -> Result<(), ComparisonError> {
+        let same_start = last_range.start1 == range.start1 && last_range.start2 == range.start2;
+        let opens_after = last_range.start1 < range.start1 && last_range.start2 < range.start2;
+        if same_start {
+            debug_assert!(last_range.end1 == range.end1 && last_range.end2 == range.end2);
+            self.match_range(range)
+        } else if opens_after {
+            debug_assert!(last_range.end1 <= range.start1 && last_range.end2 <= range.start2);
+            self.match_range(last_range)?;
+            self.match_range(range)
+        } else {
+            self.match_complex_range(last_range, range)
         }
-        if last_start1 < start1 && last_start2 < start2 {
-            debug_assert!(last_end1 <= start1 && last_end2 <= start2);
-            self.match_range(last_start1, last_start2, last_end1, last_end2)?;
-            return self.match_range(start1, start2, end1, end2);
-        }
-        self.match_complex_range(last, (start1, start2, end1, end2))
     }
 
     fn match_backward(&mut self, index1: usize, index2: usize) -> Result<(), ComparisonError> {
         let start1 = if index1 == 0 {
-            0
+            Some(0)
         } else {
             self.end_offset1(index1 - 1)
         };
         let start2 = if index2 == 0 {
-            0
+            Some(0)
         } else {
             self.end_offset2(index2 - 1)
         };
         let end1 = if index1 == self.words1.len() {
-            self.text1.len()
+            Some(self.text1.len())
         } else {
             self.start_offset1(index1)
         };
         let end2 = if index2 == self.words2.len() {
-            self.text2.len()
+            Some(self.text2.len())
         } else {
             self.start_offset2(index2)
         };
-        self.match_backward_range(start1, start2, end1, end2)?;
+        let (Some(start1), Some(start2), Some(end1), Some(end2)) = (start1, start2, end1, end2)
+        else {
+            debug_assert!(false, "word indexes from a diff lie inside the word lists");
+            return Ok(());
+        };
+        self.match_backward_range(DiffRange::new(start1, end1, start2, end2))?;
         self.last = None;
         Ok(())
     }
 
+    fn forward_start(&self, index: i64, left: bool) -> Option<usize> {
+        if index == -1 {
+            return Some(0);
+        }
+        let position = usize::try_from(index).ok()?;
+        if left {
+            self.end_offset1(position)
+        } else {
+            self.end_offset2(position)
+        }
+    }
+
+    fn forward_end(&self, index: i64, left: bool) -> Option<usize> {
+        let next = usize::try_from(index + 1).ok()?;
+        if left {
+            (next == self.words1.len())
+                .then_some(self.text1.len())
+                .or_else(|| self.start_offset1(next))
+        } else {
+            (next == self.words2.len())
+                .then_some(self.text2.len())
+                .or_else(|| self.start_offset2(next))
+        }
+    }
+
     fn match_forward(&mut self, index1: i64, index2: i64) {
-        let start1 = if index1 == -1 {
-            0
-        } else {
-            self.end_offset1(index1 as usize)
+        let start1 = self.forward_start(index1, true);
+        let start2 = self.forward_start(index2, false);
+        let end1 = self.forward_end(index1, true);
+        let end2 = self.forward_end(index2, false);
+        let (Some(start1), Some(start2), Some(end1), Some(end2)) = (start1, start2, end1, end2)
+        else {
+            debug_assert!(false, "word indexes from a diff lie inside the word lists");
+            return;
         };
-        let start2 = if index2 == -1 {
-            0
-        } else {
-            self.end_offset2(index2 as usize)
-        };
-        let next1 = (index1 + 1) as usize;
-        let next2 = (index2 + 1) as usize;
-        let end1 = if next1 == self.words1.len() {
-            self.text1.len()
-        } else {
-            self.start_offset1(next1)
-        };
-        let end2 = if next2 == self.words2.len() {
-            self.text2.len()
-        } else {
-            self.start_offset2(next2)
-        };
-        self.match_forward_range(start1, start2, end1, end2);
+        self.match_forward_range(DiffRange::new(start1, end1, start2, end2));
     }
 }
 
-pub(crate) fn match_adjustment_delimiters(
-    text1: &[u8],
-    text2: &[u8],
-    words1: &[InlineChunk],
-    words2: &[InlineChunk],
-    changes: &FairDiff,
+pub(crate) struct DelimiterInput<'a> {
+    text1: &'a [u8],
+    text2: &'a [u8],
+    words1: &'a [InlineChunk],
+    words2: &'a [InlineChunk],
+    changes: &'a FairDiff,
     start_shift1: usize,
     start_shift2: usize,
-    cancel: &dyn CancellationChecker,
+    cancel: &'a dyn CancellationChecker,
+}
+
+pub(crate) fn match_adjustment_delimiters(
+    input: DelimiterInput<'_>,
 ) -> Result<FairDiff, ComparisonError> {
     let mut matcher = DelimiterMatcher {
-        text1,
-        text2,
-        words1,
-        words2,
-        start_shift1,
-        start_shift2,
-        builder: ChangeBuilder::new(text1.len(), text2.len()),
+        text1: input.text1,
+        text2: input.text2,
+        words1: input.words1,
+        words2: input.words2,
+        start_shift1: input.start_shift1,
+        start_shift2: input.start_shift2,
+        builder: ChangeBuilder::new(input.text1.len(), input.text2.len()),
         last: None,
-        cancel,
+        cancel: input.cancel,
     };
     matcher.match_forward(-1, -1);
-    for unchanged in changes.unchanged() {
+    for unchanged in input.changes.unchanged() {
         for offset in 0..unchanged.end1 - unchanged.start1 {
             let index1 = unchanged.start1 + offset;
             let index2 = unchanged.start2 + offset;
-            let start1 = matcher.start_offset1(index1);
-            let start2 = matcher.start_offset2(index2);
-            let end1 = matcher.end_offset1(index1);
-            let end2 = matcher.end_offset2(index2);
+            let Some(chunk1) = matcher.words1.get(index1).copied() else {
+                break;
+            };
+            let Some(chunk2) = matcher.words2.get(index2).copied() else {
+                break;
+            };
+            let start1 = chunk1.start.saturating_sub(matcher.start_shift1);
+            let start2 = chunk2.start.saturating_sub(matcher.start_shift2);
+            let end1 = chunk1.end.saturating_sub(matcher.start_shift1);
+            let end2 = chunk2.end.saturating_sub(matcher.start_shift2);
             matcher.match_backward(index1, index2)?;
             matcher
                 .builder
@@ -345,7 +376,7 @@ pub(crate) fn match_adjustment_delimiters(
             matcher.match_forward(index1 as i64, index2 as i64);
         }
     }
-    matcher.match_backward(words1.len(), words2.len())?;
+    matcher.match_backward(input.words1.len(), input.words2.len())?;
     Ok(matcher.builder.finish())
 }
 
@@ -398,242 +429,6 @@ fn split_iterable_two_side(changes: &FairDiff, offset: usize) -> (Vec<DiffRange>
     (ranges1, ranges2)
 }
 
-fn is_leading_space(text: &[u8], start: usize) -> bool {
-    if start >= text.len() {
-        return false;
-    }
-    if !is_space_enter_or_tab(text[start]) {
-        return false;
-    }
-    let mut index = start;
-    while index > 0 {
-        index -= 1;
-        let byte = text[index];
-        if byte == b'\n' {
-            return true;
-        }
-        if !is_space_enter_or_tab(byte) {
-            return false;
-        }
-    }
-    true
-}
-
-fn is_trailing_space(text: &[u8], end: usize) -> bool {
-    if end >= text.len() {
-        return false;
-    }
-    if !is_space_enter_or_tab(text[end]) {
-        return false;
-    }
-    let mut index = end;
-    while index < text.len() {
-        let byte = text[index];
-        if byte == b'\n' {
-            return true;
-        }
-        if !is_space_enter_or_tab(byte) {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
-fn is_leading_trailing_space(text: &[u8], index: Option<usize>) -> bool {
-    match index {
-        Some(index) => is_leading_space(text, index) || is_trailing_space(text, index),
-        None => false,
-    }
-}
-
-fn default_corrector(changes: &FairDiff, text1: &[u8], text2: &[u8]) -> FairDiff {
-    let mut result = Vec::new();
-    for change in &changes.changes {
-        let end_cut = expand_whitespaces_backward(
-            text1,
-            text2,
-            change.start1,
-            change.start2,
-            change.end1,
-            change.end2,
-        );
-        let start_cut = expand_whitespaces_forward(
-            text1,
-            text2,
-            change.start1,
-            change.start2,
-            change.end1 - end_cut,
-            change.end2 - end_cut,
-        );
-        let expanded = DiffRange::new(
-            change.start1 + start_cut,
-            change.end1 - end_cut,
-            change.start2 + start_cut,
-            change.end2 - end_cut,
-        );
-        if !expanded.is_empty() {
-            result.push(expanded);
-        }
-    }
-    FairDiff::new(result, text1.len(), text2.len())
-}
-
-fn merge_default_corrector(texts: [&[u8]; 3], ranges: &[MergeRange]) -> Vec<MergeRange> {
-    let mut result = Vec::new();
-    for range in ranges {
-        let end_cut = expand_whitespaces_backward3(texts, range);
-        let start_cut = expand_whitespaces_forward3(texts, range, end_cut);
-        let expanded = MergeRange::new(
-            range.left.start + start_cut..range.left.end - end_cut,
-            range.base.start + start_cut..range.base.end - end_cut,
-            range.right.start + start_cut..range.right.end - end_cut,
-        );
-        if !expanded.is_empty() {
-            result.push(expanded);
-        }
-    }
-    result
-}
-
-fn ignore_spaces_corrector(changes: &FairDiff, text1: &[u8], text2: &[u8]) -> FairDiff {
-    let mut result = Vec::new();
-    for change in &changes.changes {
-        let expanded = expand_whitespaces(
-            text1,
-            text2,
-            change.start1,
-            change.start2,
-            change.end1,
-            change.end2,
-        );
-        let (trimmed_start1, trimmed_end1) = trim_text_range(text1, expanded.start1, expanded.end1);
-        let (trimmed_start2, trimmed_end2) = trim_text_range(text2, expanded.start2, expanded.end2);
-        let trimmed = DiffRange::new(trimmed_start1, trimmed_end1, trimmed_start2, trimmed_end2);
-        if !trimmed.is_empty()
-            && !is_range_equals(text1, text2, &trimmed, ComparisonPolicy::IgnoreWhitespaces)
-        {
-            result.push(trimmed);
-        }
-    }
-    FairDiff::new(result, text1.len(), text2.len())
-}
-
-fn merge_ignore_spaces_corrector(texts: [&[u8]; 3], ranges: &[MergeRange]) -> Vec<MergeRange> {
-    let mut result = Vec::new();
-    for range in ranges {
-        let expanded = expand_whitespaces3(texts, range);
-        let trimmed = trim3(texts, &expanded);
-        if !trimmed.is_empty()
-            && !is_range_equals3(texts, &trimmed, ComparisonPolicy::IgnoreWhitespaces)
-        {
-            result.push(trimmed);
-        }
-    }
-    result
-}
-
-pub(crate) fn trim_spaces_corrector(changes: &FairDiff, text1: &[u8], text2: &[u8]) -> FairDiff {
-    let mut result = Vec::new();
-    for change in &changes.changes {
-        let mut start1 = change.start1;
-        let mut end1 = change.end1;
-        let mut start2 = change.start2;
-        let mut end2 = change.end2;
-        let is_space1 = |index: usize| is_space_enter_or_tab(text1[index]);
-        let is_space2 = |index: usize| is_space_enter_or_tab(text2[index]);
-        if is_leading_trailing_space(text1, Some(start1)) {
-            start1 = trim_start(start1, end1, is_space1);
-        }
-        if is_leading_trailing_space(text1, end1.checked_sub(1)) {
-            end1 = trim_end(start1, end1, is_space1);
-        }
-        if is_leading_trailing_space(text2, Some(start2)) {
-            start2 = trim_start(start2, end2, is_space2);
-        }
-        if is_leading_trailing_space(text2, end2.checked_sub(1)) {
-            end2 = trim_end(start2, end2, is_space2);
-        }
-        let trimmed = DiffRange::new(start1, end1, start2, end2);
-        if !trimmed.is_empty()
-            && !is_range_equals(text1, text2, &trimmed, ComparisonPolicy::Default)
-        {
-            result.push(trimmed);
-        }
-    }
-    FairDiff::new(result, text1.len(), text2.len())
-}
-
-fn merge_trim_spaces_corrector(texts: [&[u8]; 3], ranges: &[MergeRange]) -> Vec<MergeRange> {
-    let [text1, text2, text3] = texts;
-    let mut result = Vec::new();
-    for range in ranges {
-        let mut start1 = range.left.start;
-        let mut end1 = range.left.end;
-        let mut start2 = range.base.start;
-        let mut end2 = range.base.end;
-        let mut start3 = range.right.start;
-        let mut end3 = range.right.end;
-        let is_space1 = |index: usize| is_space_enter_or_tab(text1[index]);
-        let is_space2 = |index: usize| is_space_enter_or_tab(text2[index]);
-        let is_space3 = |index: usize| is_space_enter_or_tab(text3[index]);
-        if is_leading_trailing_space(text1, Some(start1)) {
-            start1 = trim_start(start1, end1, is_space1);
-        }
-        if is_leading_trailing_space(text1, end1.checked_sub(1)) {
-            end1 = trim_end(start1, end1, is_space1);
-        }
-        if is_leading_trailing_space(text2, Some(start2)) {
-            start2 = trim_start(start2, end2, is_space2);
-        }
-        if is_leading_trailing_space(text2, end2.checked_sub(1)) {
-            end2 = trim_end(start2, end2, is_space2);
-        }
-        if is_leading_trailing_space(text3, Some(start3)) {
-            start3 = trim_start(start3, end3, is_space3);
-        }
-        if is_leading_trailing_space(text3, end3.checked_sub(1)) {
-            end3 = trim_end(start3, end3, is_space3);
-        }
-        let trimmed = MergeRange::new(start1..end1, start2..end2, start3..end3);
-        if !trimmed.is_empty() && !is_range_equals3(texts, &trimmed, ComparisonPolicy::Default) {
-            result.push(trimmed);
-        }
-    }
-    result
-}
-
-fn match_adjustment_whitespaces(
-    text1: &[u8],
-    text2: &[u8],
-    iterable: &FairDiff,
-    policy: ComparisonPolicy,
-) -> FairDiff {
-    match policy {
-        ComparisonPolicy::Default => default_corrector(iterable, text1, text2),
-        ComparisonPolicy::TrimWhitespaces => {
-            let default_iterable = default_corrector(iterable, text1, text2);
-            trim_spaces_corrector(&default_iterable, text1, text2)
-        }
-        ComparisonPolicy::IgnoreWhitespaces => ignore_spaces_corrector(iterable, text1, text2),
-    }
-}
-
-fn match_adjustment_whitespaces3(
-    texts: [&[u8]; 3],
-    conflicts: &[MergeRange],
-    policy: ComparisonPolicy,
-) -> Vec<MergeRange> {
-    match policy {
-        ComparisonPolicy::Default => merge_default_corrector(texts, conflicts),
-        ComparisonPolicy::TrimWhitespaces => {
-            let default_conflicts = merge_default_corrector(texts, conflicts);
-            merge_trim_spaces_corrector(texts, &default_conflicts)
-        }
-        ComparisonPolicy::IgnoreWhitespaces => merge_ignore_spaces_corrector(texts, conflicts),
-    }
-}
-
 struct WordSequence<'a> {
     text: &'a str,
     chunks: Vec<InlineChunk>,
@@ -665,25 +460,27 @@ fn diff_optimized_words(
 pub(crate) fn compare_words(
     text1: &str,
     text2: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    options: WordComparison<'_>,
 ) -> Result<Vec<DiffRange>, ComparisonError> {
     let mut interner = HashMap::new();
     let sequence1 = word_sequence(text1, &mut interner);
     let sequence2 = word_sequence(text2, &mut interner);
-    let word_changes = diff_optimized_words(&sequence1, &sequence2, cancel)?;
-    let delimiters = match_adjustment_delimiters(
-        text1.as_bytes(),
-        text2.as_bytes(),
-        &sequence1.chunks,
-        &sequence2.chunks,
-        &word_changes,
-        0,
-        0,
-        cancel,
-    )?;
-    let iterable =
-        match_adjustment_whitespaces(text1.as_bytes(), text2.as_bytes(), &delimiters, policy);
+    let word_changes = diff_optimized_words(&sequence1, &sequence2, options.cancel)?;
+    let delimiters = match_adjustment_delimiters(DelimiterInput {
+        text1: text1.as_bytes(),
+        text2: text2.as_bytes(),
+        words1: &sequence1.chunks,
+        words2: &sequence2.chunks,
+        changes: &word_changes,
+        start_shift1: 0,
+        start_shift2: 0,
+        cancel: options.cancel,
+    })?;
+    let texts = TwoTexts {
+        first: text1.as_bytes(),
+        second: text2.as_bytes(),
+    };
+    let iterable = match_adjustment_whitespaces(texts, &delimiters, options.policy);
     Ok(iterable.changes)
 }
 
@@ -693,36 +490,34 @@ fn delimiters_of_base_against(
     cancel: &dyn CancellationChecker,
 ) -> Result<FairDiff, ComparisonError> {
     let word_changes = diff_optimized_words(base, other, cancel)?;
-    match_adjustment_delimiters(
-        base.text.as_bytes(),
-        other.text.as_bytes(),
-        &base.chunks,
-        &other.chunks,
-        &word_changes,
-        0,
-        0,
+    match_adjustment_delimiters(DelimiterInput {
+        text1: base.text.as_bytes(),
+        text2: other.text.as_bytes(),
+        words1: &base.chunks,
+        words2: &other.chunks,
+        changes: &word_changes,
+        start_shift1: 0,
+        start_shift2: 0,
         cancel,
-    )
+    })
 }
 
 pub(crate) fn compare_words_three_way(
-    text1: &str,
-    text2: &str,
-    text3: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    texts: [&str; 3],
+    options: WordComparison<'_>,
 ) -> Result<Vec<MergeRange>, ComparisonError> {
+    let [text1, text2, text3] = texts;
     let mut interner = HashMap::new();
     let sequence1 = word_sequence(text1, &mut interner);
     let sequence2 = word_sequence(text2, &mut interner);
     let sequence3 = word_sequence(text3, &mut interner);
-    let iterable1 = delimiters_of_base_against(&sequence2, &sequence1, cancel)?;
-    let iterable2 = delimiters_of_base_against(&sequence2, &sequence3, cancel)?;
+    let iterable1 = delimiters_of_base_against(&sequence2, &sequence1, options.cancel)?;
+    let iterable2 = delimiters_of_base_against(&sequence2, &sequence3, options.cancel)?;
     let word_conflicts = build_merge(&iterable1, &iterable2, None);
     Ok(match_adjustment_whitespaces3(
         [text1.as_bytes(), text2.as_bytes(), text3.as_bytes()],
         &word_conflicts,
-        policy,
+        options.policy,
     ))
 }
 
@@ -756,16 +551,27 @@ struct WordBlockSplitter<'a> {
     pending: Option<PendingChunk>,
 }
 
+struct ChunkSpan {
+    start1: i64,
+    start2: i64,
+    end1: i64,
+    end2: i64,
+}
+
 fn get_offset(words: &[InlineChunk], text_length: usize, index: i64) -> usize {
     if index == -1 {
         return 0;
     }
-    if index as usize == words.len() {
-        return text_length;
+    match usize::try_from(index)
+        .ok()
+        .and_then(|position| words.get(position))
+    {
+        Some(chunk) => {
+            debug_assert!(chunk.is_newline);
+            chunk.end
+        }
+        None => text_length,
     }
-    let chunk = &words[index as usize];
-    debug_assert!(chunk.is_newline);
-    chunk.end
 }
 
 fn should_merge_chunks(chunk1: &PendingChunk, chunk2: &PendingChunk) -> bool {
@@ -806,34 +612,33 @@ fn merge_chunks(chunk1: PendingChunk, chunk2: PendingChunk) -> PendingChunk {
 
 impl WordBlockSplitter<'_> {
     fn has_words_inside(&self, block: &WordBlock) -> bool {
-        (block.words.start1..block.words.end1).any(|index| !self.words1[index].is_newline)
-            || (block.words.start2..block.words.end2).any(|index| !self.words2[index].is_newline)
+        (block.words.start1..block.words.end1)
+            .any(|index| self.words1.get(index).is_some_and(|word| !word.is_newline))
+            || (block.words.start2..block.words.end2)
+                .any(|index| self.words2.get(index).is_some_and(|word| !word.is_newline))
     }
 
     fn is_equal_ignore_whitespaces(&self, block: &WordBlock) -> bool {
-        is_equal_texts(
-            &self.text1[block.offsets.start1..block.offsets.end1],
-            &self.text2[block.offsets.start2..block.offsets.end2],
-            ComparisonPolicy::IgnoreWhitespaces,
-        )
+        let first = self
+            .text1
+            .get(block.offsets.start1..block.offsets.end1)
+            .unwrap_or(&[]);
+        let second = self
+            .text2
+            .get(block.offsets.start2..block.offsets.end2)
+            .unwrap_or(&[]);
+        is_equal_texts(first, second, ComparisonPolicy::IgnoreWhitespaces)
     }
 
-    fn create_chunk(
-        &self,
-        start1: i64,
-        start2: i64,
-        end1: i64,
-        end2: i64,
-        has_equal_words: bool,
-    ) -> PendingChunk {
-        let start_offset1 = get_offset(self.words1, self.text1.len(), start1);
-        let start_offset2 = get_offset(self.words2, self.text2.len(), start2);
-        let end_offset1 = get_offset(self.words1, self.text1.len(), end1);
-        let end_offset2 = get_offset(self.words2, self.text2.len(), end2);
-        let words_start1 = (start1 + 1).max(0) as usize;
-        let words_start2 = (start2 + 1).max(0) as usize;
-        let words_end1 = (end1 + 1).min(self.words1.len() as i64) as usize;
-        let words_end2 = (end2 + 1).min(self.words2.len() as i64) as usize;
+    fn create_chunk(&self, span: ChunkSpan, has_equal_words: bool) -> PendingChunk {
+        let start_offset1 = get_offset(self.words1, self.text1.len(), span.start1);
+        let start_offset2 = get_offset(self.words2, self.text2.len(), span.start2);
+        let end_offset1 = get_offset(self.words1, self.text1.len(), span.end1);
+        let end_offset2 = get_offset(self.words2, self.text2.len(), span.end2);
+        let words_start1 = (span.start1 + 1).max(0) as usize;
+        let words_start2 = (span.start2 + 1).max(0) as usize;
+        let words_end1 = (span.end1 + 1).min(self.words1.len() as i64) as usize;
+        let words_end2 = (span.end2 + 1).min(self.words2.len() as i64) as usize;
         let block = WordBlock {
             words: DiffRange::new(words_start1, words_end1, words_start2, words_end2),
             offsets: DiffRange::new(start_offset1, end_offset1, start_offset2, end_offset2),
@@ -852,7 +657,15 @@ impl WordBlockSplitter<'_> {
         if self.last1 > end1 || self.last2 > end2 {
             return;
         }
-        let chunk = self.create_chunk(self.last1, self.last2, end1, end2, has_equal_words);
+        let chunk = self.create_chunk(
+            ChunkSpan {
+                start1: self.last1,
+                start2: self.last2,
+                end1,
+                end2,
+            },
+            has_equal_words,
+        );
         let offsets = chunk.block.offsets;
         if offsets.is_empty() {
             return;
@@ -873,83 +686,99 @@ impl WordBlockSplitter<'_> {
     }
 
     fn is_first_in_line(words: &[InlineChunk], index: usize) -> bool {
-        index == 0 || words[index - 1].is_newline
+        index == 0 || words.get(index - 1).is_some_and(|word| word.is_newline)
     }
 }
 
-fn split_into_word_blocks(
-    text1: &[u8],
-    text2: &[u8],
-    words1: &[InlineChunk],
-    words2: &[InlineChunk],
-    iterable: &FairDiff,
-) -> Vec<WordBlock> {
+struct WordBlockInput<'a> {
+    text1: &'a [u8],
+    text2: &'a [u8],
+    words1: &'a [InlineChunk],
+    words2: &'a [InlineChunk],
+    iterable: &'a FairDiff,
+}
+
+fn split_unchanged(
+    splitter: &mut WordBlockSplitter<'_>,
+    unchanged: &DiffRange,
+    mut has_equal_words: bool,
+) -> bool {
+    for offset in 0..unchanged.end1 - unchanged.start1 {
+        let index1 = unchanged.start1 + offset;
+        let index2 = unchanged.start2 + offset;
+        let Some(word1) = splitter.words1.get(index1).copied() else {
+            continue;
+        };
+        let Some(word2) = splitter.words2.get(index2).copied() else {
+            continue;
+        };
+        if word1.is_newline && word2.is_newline {
+            splitter.add_line_chunk(index1 as i64, index2 as i64, has_equal_words);
+            has_equal_words = false;
+        } else {
+            let first1 = WordBlockSplitter::is_first_in_line(splitter.words1, index1);
+            let first2 = WordBlockSplitter::is_first_in_line(splitter.words2, index2);
+            if first1 && first2 {
+                splitter.add_line_chunk(index1 as i64 - 1, index2 as i64 - 1, has_equal_words);
+            }
+            has_equal_words = true;
+        }
+    }
+    has_equal_words
+}
+
+fn split_into_word_blocks(input: WordBlockInput<'_>) -> Vec<WordBlock> {
     let mut splitter = WordBlockSplitter {
-        text1,
-        text2,
-        words1,
-        words2,
+        text1: input.text1,
+        text2: input.text2,
+        words1: input.words1,
+        words2: input.words2,
         result: Vec::new(),
         last1: -1,
         last2: -1,
         pending: None,
     };
     let mut has_equal_words = false;
-    for unchanged in iterable.unchanged() {
-        for offset in 0..unchanged.end1 - unchanged.start1 {
-            let index1 = unchanged.start1 + offset;
-            let index2 = unchanged.start2 + offset;
-            if words1[index1].is_newline && words2[index2].is_newline {
-                splitter.add_line_chunk(index1 as i64, index2 as i64, has_equal_words);
-                has_equal_words = false;
-            } else {
-                if WordBlockSplitter::is_first_in_line(words1, index1)
-                    && WordBlockSplitter::is_first_in_line(words2, index2)
-                {
-                    splitter.add_line_chunk(index1 as i64 - 1, index2 as i64 - 1, has_equal_words);
-                }
-                has_equal_words = true;
-            }
-        }
+    for unchanged in input.iterable.unchanged() {
+        has_equal_words = split_unchanged(&mut splitter, &unchanged, has_equal_words);
     }
-    splitter.add_line_chunk(words1.len() as i64, words2.len() as i64, has_equal_words);
+    splitter.add_line_chunk(
+        input.words1.len() as i64,
+        input.words2.len() as i64,
+        has_equal_words,
+    );
     if let Some(pending) = splitter.pending.take() {
         splitter.result.push(pending.block);
     }
     splitter.result
 }
 
-fn subiterable(
-    changed: &[DiffRange],
-    start1: usize,
-    end1: usize,
-    start2: usize,
-    end2: usize,
-    first_index: usize,
-) -> FairDiff {
+fn subiterable(changed: &[DiffRange], bounds: &DiffRange, first_index: usize) -> FairDiff {
     let mut result = Vec::new();
     let mut index = first_index;
-    while index < changed.len() {
-        let range = changed[index];
+    while let Some(range) = changed.get(index).copied() {
         index += 1;
-        if range.end1 < start1 || range.end2 < start2 {
+        if range.end1 < bounds.start1 || range.end2 < bounds.start2 {
             continue;
         }
-        if range.start1 > end1 || range.start2 > end2 {
+        if range.start1 > bounds.end1 || range.start2 > bounds.end2 {
             break;
         }
         let new_range = DiffRange::new(
-            range.start1.max(start1) - start1,
-            range.end1.min(end1) - start1,
-            range.start2.max(start2) - start2,
-            range.end2.min(end2) - start2,
+            range.start1.max(bounds.start1) - bounds.start1,
+            range.end1.min(bounds.end1) - bounds.start1,
+            range.start2.max(bounds.start2) - bounds.start2,
+            range.end2.min(bounds.end2) - bounds.start2,
         );
-        if new_range.is_empty() {
-            continue;
+        if !new_range.is_empty() {
+            result.push(new_range);
         }
-        result.push(new_range);
     }
-    FairDiff::new(result, end1 - start1, end2 - start2)
+    FairDiff::new(
+        result,
+        bounds.end1 - bounds.start1,
+        bounds.end2 - bounds.start2,
+    )
 }
 
 fn collect_word_block_sub_iterables(
@@ -960,23 +789,14 @@ fn collect_word_block_sub_iterables(
     let mut index = 0;
     let mut sub_iterables = Vec::new();
     for block in word_blocks {
-        let words = block.words;
-        while index < changed.len() {
-            let range = changed[index];
-            if range.end1 < words.start1 || range.end2 < words.start2 {
+        while let Some(range) = changed.get(index).copied() {
+            if range.end1 < block.words.start1 || range.end2 < block.words.start2 {
                 index += 1;
                 continue;
             }
             break;
         }
-        sub_iterables.push(subiterable(
-            changed,
-            words.start1,
-            words.end1,
-            words.start2,
-            words.end2,
-            index,
-        ));
+        sub_iterables.push(subiterable(changed, &block.words, index));
     }
     sub_iterables
 }
@@ -988,40 +808,55 @@ fn count_newlines(words: &[InlineChunk]) -> usize {
 pub(crate) fn compare_and_split(
     text1: &str,
     text2: &str,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    options: WordComparison<'_>,
 ) -> Result<Vec<LineBlock>, ComparisonError> {
     let mut interner = HashMap::new();
     let sequence1 = word_sequence(text1, &mut interner);
     let sequence2 = word_sequence(text2, &mut interner);
-    let word_changes = diff_optimized_words(&sequence1, &sequence2, cancel)?;
-    let word_blocks = split_into_word_blocks(
-        text1.as_bytes(),
-        text2.as_bytes(),
-        &sequence1.chunks,
-        &sequence2.chunks,
-        &word_changes,
-    );
+    let word_changes = diff_optimized_words(&sequence1, &sequence2, options.cancel)?;
+    let word_blocks = split_into_word_blocks(WordBlockInput {
+        text1: text1.as_bytes(),
+        text2: text2.as_bytes(),
+        words1: &sequence1.chunks,
+        words2: &sequence2.chunks,
+        iterable: &word_changes,
+    });
     let sub_iterables = collect_word_block_sub_iterables(&word_changes, &word_blocks);
     let mut line_blocks = Vec::with_capacity(word_blocks.len());
     for (block, sub_iterable) in word_blocks.iter().zip(&sub_iterables) {
         let offsets = block.offsets;
         let words = block.words;
-        let sub_text1 = &text1.as_bytes()[offsets.start1..offsets.end1];
-        let sub_text2 = &text2.as_bytes()[offsets.start2..offsets.end2];
-        let sub_words1 = &sequence1.chunks[words.start1..words.end1];
-        let sub_words2 = &sequence2.chunks[words.start2..words.end2];
-        let delimiters = match_adjustment_delimiters(
-            sub_text1,
-            sub_text2,
-            sub_words1,
-            sub_words2,
-            sub_iterable,
-            offsets.start1,
-            offsets.start2,
-            cancel,
-        )?;
-        let iterable = match_adjustment_whitespaces(sub_text1, sub_text2, &delimiters, policy);
+        let sub_text1 = text1
+            .as_bytes()
+            .get(offsets.start1..offsets.end1)
+            .unwrap_or(&[]);
+        let sub_text2 = text2
+            .as_bytes()
+            .get(offsets.start2..offsets.end2)
+            .unwrap_or(&[]);
+        let sub_words1 = sequence1
+            .chunks
+            .get(words.start1..words.end1)
+            .unwrap_or(&[]);
+        let sub_words2 = sequence2
+            .chunks
+            .get(words.start2..words.end2)
+            .unwrap_or(&[]);
+        let delimiters = match_adjustment_delimiters(DelimiterInput {
+            text1: sub_text1,
+            text2: sub_text2,
+            words1: sub_words1,
+            words2: sub_words2,
+            changes: sub_iterable,
+            start_shift1: offsets.start1,
+            start_shift2: offsets.start2,
+            cancel: options.cancel,
+        })?;
+        let texts = TwoTexts {
+            first: sub_text1,
+            second: sub_text2,
+        };
+        let iterable = match_adjustment_whitespaces(texts, &delimiters, options.policy);
         line_blocks.push(LineBlock {
             fragments: iterable.changes,
             offsets,

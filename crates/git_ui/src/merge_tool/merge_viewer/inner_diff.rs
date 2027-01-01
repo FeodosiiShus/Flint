@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{AppContext as _, Context, Task};
 use merge_diff::{
-    CancellationChecker, ComparisonPolicy, MergeInnerDifferences, ThreeSide,
+    CancellationChecker, ComparisonPolicy, MergeInnerDifferences, ThreeSide, ThreeSideInnerInput,
     compare_threeside_inner,
 };
 use util::ResultExt as _;
@@ -78,9 +78,12 @@ fn compute_inner_results(
                 chunk.texts[1].as_deref(),
                 chunk.texts[2].as_deref(),
             ];
-            let differences = compare_threeside_inner(texts, policy, cancellation)
-                .ok()
-                .flatten();
+            let input = ThreeSideInnerInput {
+                chunks: texts,
+                policy,
+                cancel: cancellation,
+            };
+            let differences = compare_threeside_inner(input).ok().flatten();
             (chunk.index, differences)
         })
         .collect()
