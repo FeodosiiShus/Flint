@@ -307,6 +307,13 @@ $3"
     return 1
 }
 
+# start_of <options of head>: the start of what comes in. It reads the rest as well: "head" alone ends whoever
+# still writes with SIGPIPE, and with pipefail the whole script. A run ended with 141 because a fix had 395 KB.
+start_of() {
+    head "$@"
+    cat > /dev/null
+}
+
 quick_checks() {
     "${pipeline}/agent-checks" "$AGENT_TASK_SINCE" | tail -n 100
 }
@@ -325,7 +332,7 @@ build_errors() {
     if [ "${#packages[@]}" = 0 ]; then return; fi
     if ! env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" > "$log" 2>&1; then
         echo "The tests don't compile:"
-        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | head -c 16000 || tail -n 40 "$log"
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | start_of -c 16000 || tail -n 40 "$log"
     fi
 }
 
@@ -420,7 +427,7 @@ suspicious() {
                 print "added to " added[text] ": " text
             for (text in removed) if (!(text in added) && text ~ /assert|#\[(gpui::)?test/)
                 print "removed from " removed[text] ": " text
-        }' | sort | head -n 80
+        }' | sort | start_of -n 80
 }
 
 # New tests that never failed in a run of this task. Such a test may prove nothing, so a reviewer looks closer.
@@ -618,7 +625,7 @@ $(cat "$answers" 2> /dev/null || echo "nothing")
 
 What the fix changed, \`git diff --cached $1\`:
 
-$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | head -c 200000)
+$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | start_of -c 200000)
 "
     fi
     if [ -z "$whole" ]; then
