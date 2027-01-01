@@ -75,7 +75,7 @@ writer=""
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
 # The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
-export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
 
 # What the job log shows of a session: what the model says, the tools it calls, the start and
 # the end of what they answer, and at the end how long it took and how many tokens.

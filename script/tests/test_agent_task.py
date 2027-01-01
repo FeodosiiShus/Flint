@@ -745,6 +745,21 @@ fn no_test() {}"""
         self.assertIn("a.rs is too long", prompt)
         self.assertLess(len(prompt), 15_000)
 
+    def test_what_the_compiler_only_warns_of_is_shown_because_ci_fails_for_it(self):
+        warnings = [
+            "warning: unused variable: `a`",
+            "warning: method `a` is never used",
+            "warning: type `A` is more private than the item `b`",
+            "warning: variable does not need to be mutable",
+            "warning: unreachable pattern",
+        ]
+        for warning in warnings:
+            with self.subTest(warning):
+                noise = "Compiling something\n" * 200
+                log = f"{noise}{warning}\n{noise}error: could not compile `editor`\n"
+                result, _, _ = self.run_task(GO_ON="true", logs={"Tests": log})
+                self.assertIn(warning, self.prompts["fix"], result.stderr)
+
     def test_a_prompt_can_be_longer_than_an_argument(self):
         result, stages, _ = self.run_task(task="# Fix the code.\n" + "a long log\n" * 20_000)
         self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
