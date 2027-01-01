@@ -82,6 +82,13 @@ pub enum ContextMenuItem {
     },
 }
 
+fn is_disabled_entry(item: &ContextMenuItem) -> bool {
+    matches!(
+        item,
+        ContextMenuItem::Entry(ContextMenuEntry { disabled: true, .. })
+    )
+}
+
 impl ContextMenuItem {
     pub fn custom_entry(
         entry_render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
@@ -307,6 +314,82 @@ impl Focusable for ContextMenu {
 impl EventEmitter<DismissEvent> for ContextMenu {}
 
 impl FluentBuilder for ContextMenu {}
+
+/// Selects the entry with this label, including a disabled one, so a test
+/// can put Enter's focus on it; keyboard navigation still skips disabled
+/// entries via [`ContextMenuItem::is_selectable`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn select_item_matching(menu: &mut ContextMenu, label: &str, cx: &mut Context<ContextMenu>) {
+    let ix = menu
+        .items
+        .iter()
+        .position(|item| match item {
+            ContextMenuItem::Entry(entry) => &*entry.label == label,
+            ContextMenuItem::Submenu {
+                label: entry_label, ..
+            } => &**entry_label == label,
+            _ => false,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "menu entry {label:?} is offered; items: {:?}",
+                menu.items
+                    .iter()
+                    .map(|item| match item {
+                        ContextMenuItem::Entry(entry) => entry.label.to_string(),
+                        ContextMenuItem::Submenu { label, .. } => label.to_string(),
+                        ContextMenuItem::Separator => "---".to_string(),
+                        _ => "other".to_string(),
+                    })
+                    .collect::<Vec<_>>()
+            )
+        });
+    menu.selected_index = Some(ix);
+    menu.scroll_handle.scroll_to_item(ix);
+    cx.notify();
+}
+
+fn open_selected_submenu(
+    menu: &mut ContextMenu,
+    ix: usize,
+    window: &mut Window,
+    cx: &mut Context<ContextMenu>,
+) -> bool {
+    let Some(ContextMenuItem::Submenu { builder, .. }) = menu.items.get(ix) else {
+        return false;
+    };
+    menu.open_submenu(
+        ix,
+        builder.clone(),
+        SubmenuOpenTrigger::Keyboard,
+        window,
+        cx,
+    );
+    if let SubmenuState::Open(open_submenu) = &menu.submenu_state {
+        let focus_handle = open_submenu.entity.read(cx).focus_handle.clone();
+        window.focus(&focus_handle, cx);
+        open_submenu.entity.update(cx, |submenu, cx| {
+            submenu.select_first(&SelectFirst, window, cx);
+        });
+    }
+    cx.notify();
+    true
+}
+
+fn finish_confirm(menu: &mut ContextMenu, window: &mut Window, cx: &mut Context<ContextMenu>) {
+    if menu.main_menu.is_some() && !menu.keep_open_on_confirm {
+        menu.clicked = true;
+    }
+    if menu.keep_open_on_confirm {
+        menu.rebuild(window, cx);
+    } else {
+        cx.emit(DismissEvent);
+    }
+}
+
+fn selected_is_disabled(menu: &ContextMenu, ix: usize) -> bool {
+    menu.items.get(ix).is_some_and(is_disabled_entry)
+}
 
 impl ContextMenu {
     #[inline(always)]
@@ -964,51 +1047,26 @@ impl ContextMenu {
         let Some(ix) = self.selected_index else {
             return cx.emit(DismissEvent);
         };
-
-        if let Some(ContextMenuItem::Submenu { builder, .. }) = self.items.get(ix) {
-            self.open_submenu(
-                ix,
-                builder.clone(),
-                SubmenuOpenTrigger::Keyboard,
-                window,
-                cx,
-            );
-
-            if let SubmenuState::Open(open_submenu) = &self.submenu_state {
-                let focus_handle = open_submenu.entity.read(cx).focus_handle.clone();
-                window.focus(&focus_handle, cx);
-                open_submenu.entity.update(cx, |submenu, cx| {
-                    submenu.select_first(&SelectFirst, window, cx);
-                });
-            }
-
-            cx.notify();
+        if open_selected_submenu(self, ix, window, cx) {
             return;
         }
-
+        if selected_is_disabled(self, ix) {
+            return;
+        }
         let context = self.action_context.as_ref();
-
-        if let Some(
-            ContextMenuItem::Entry(ContextMenuEntry {
+        let handler = match self.items.get(ix) {
+            Some(ContextMenuItem::Entry(ContextMenuEntry {
                 handler,
                 disabled: false,
                 ..
-            })
-            | ContextMenuItem::CustomEntry { handler, .. },
-        ) = self.items.get(ix)
-        {
-            (handler)(context, window, cx)
+            }))
+            | Some(ContextMenuItem::CustomEntry { handler, .. }) => Some(handler.clone()),
+            _ => None,
+        };
+        if let Some(handler) = handler {
+            (handler)(context, window, cx);
         }
-
-        if self.main_menu.is_some() && !self.keep_open_on_confirm {
-            self.clicked = true;
-        }
-
-        if self.keep_open_on_confirm {
-            self.rebuild(window, cx);
-        } else {
-            cx.emit(DismissEvent);
-        }
+        finish_confirm(self, window, cx);
     }
 
     pub fn secondary_confirm(
@@ -1020,55 +1078,27 @@ impl ContextMenu {
         let Some(ix) = self.selected_index else {
             return;
         };
-
-        if let Some(ContextMenuItem::Submenu { builder, .. }) = self.items.get(ix) {
-            self.open_submenu(
-                ix,
-                builder.clone(),
-                SubmenuOpenTrigger::Keyboard,
-                window,
-                cx,
-            );
-
-            if let SubmenuState::Open(open_submenu) = &self.submenu_state {
-                let focus_handle = open_submenu.entity.read(cx).focus_handle.clone();
-                window.focus(&focus_handle, cx);
-                open_submenu.entity.update(cx, |submenu, cx| {
-                    submenu.select_first(&SelectFirst, window, cx);
-                });
-            }
-
-            cx.notify();
+        if open_selected_submenu(self, ix, window, cx) {
             return;
         }
-
+        if selected_is_disabled(self, ix) {
+            return;
+        }
         let context = self.action_context.as_ref();
-
-        if let Some(ContextMenuItem::Entry(ContextMenuEntry {
-            handler,
-            secondary_handler,
-            disabled: false,
-            ..
-        })) = self.items.get(ix)
-        {
-            if let Some(secondary) = secondary_handler {
-                (secondary)(context, window, cx)
-            } else {
-                (handler)(context, window, cx)
-            }
-        } else if let Some(ContextMenuItem::CustomEntry { handler, .. }) = self.items.get(ix) {
-            (handler)(context, window, cx)
+        let handler = match self.items.get(ix) {
+            Some(ContextMenuItem::Entry(ContextMenuEntry {
+                handler,
+                secondary_handler,
+                disabled: false,
+                ..
+            })) => Some(secondary_handler.clone().unwrap_or_else(|| handler.clone())),
+            Some(ContextMenuItem::CustomEntry { handler, .. }) => Some(handler.clone()),
+            _ => None,
+        };
+        if let Some(handler) = handler {
+            (handler)(context, window, cx);
         }
-
-        if self.main_menu.is_some() && !self.keep_open_on_confirm {
-            self.clicked = true;
-        }
-
-        if self.keep_open_on_confirm {
-            self.rebuild(window, cx);
-        } else {
-            cx.emit(DismissEvent);
-        }
+        finish_confirm(self, window, cx);
     }
 
     pub fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -2662,6 +2692,48 @@ mod tests {
             entry_handler_calls.get(),
             0,
             "Confirming without a selection should not trigger any entry"
+        );
+    }
+
+    #[gpui::test]
+    fn confirm_on_a_disabled_entry_keeps_the_menu_open(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let entry_handler_calls = Rc::new(Cell::new(0));
+        let called = entry_handler_calls.clone();
+        let context_menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, move |menu, _, _| {
+                menu.item(ContextMenuEntry::new("Enabled").handler(move |_, _| {
+                    called.set(called.get() + 1);
+                }))
+                .item(ContextMenuEntry::new("Disabled").disabled(true))
+            })
+        });
+
+        let dismiss_events = Rc::new(Cell::new(0));
+        let recorded = dismiss_events.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&context_menu, move |_, _: &DismissEvent, _| {
+                recorded.set(recorded.get() + 1);
+            })
+        });
+
+        // Keyboard navigation skips disabled entries, so force the selection
+        // the way a stray Enter after a rebuild could land on one.
+        context_menu.update_in(cx, |context_menu, window, cx| {
+            context_menu.selected_index = Some(1);
+            context_menu.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            entry_handler_calls.get(),
+            0,
+            "a disabled entry does not run"
+        );
+        assert_eq!(
+            dismiss_events.get(),
+            0,
+            "Enter on a disabled entry keeps the menu open"
         );
     }
 
