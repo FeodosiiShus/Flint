@@ -44,3 +44,36 @@ rule:
       - inside: { kind: declaration_list, inside: { kind: impl_item, has: { field: trait, regex: . } } }
       - inside: { kind: declaration_list, inside: { kind: foreign_mod_item } }
       - has: { kind: function_modifiers, regex: extern }
+---
+id: too_many_methods
+language: Rust
+severity: warning
+message: a trait has at most 10 methods, and who touches one that has more splits it.
+rule:
+  kind: trait_item
+  has:
+    field: body
+    has: { matches: method, nthChild: { position: 11, ofRule: { matches: method } } }
+utils:
+  method: { any: [{ kind: function_item }, { kind: function_signature_item }] }
+---
+# No findings: script/agent-limits counts the methods of a type over all files of its crate with these two.
+id: method
+language: Rust
+severity: hint
+rule:
+  kind: function_item
+  has: { field: name, pattern: $NAME }
+  inside:
+    kind: declaration_list
+    inside:
+      kind: impl_item
+      has: { field: type, pattern: $TYPE }
+      not: { has: { field: trait, regex: . } }
+---
+id: type
+language: Rust
+severity: hint
+rule:
+  any: [{ kind: struct_item }, { kind: enum_item }, { kind: union_item }]
+  has: { field: name, pattern: $TYPE }

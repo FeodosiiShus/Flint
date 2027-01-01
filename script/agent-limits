@@ -9,13 +9,28 @@ set -euo pipefail
 rules="$(cd "$(dirname "$0")" && pwd)/agent-limits.yml"
 if ! command -v ast-grep > /dev/null; then exit; fi
 
-scan() { ast-grep scan --rule "$rules" --json=stream "$@"; }
+# scan <crate>...: one line for each finding, "file<tab>first line<tab>last line<tab>rule<tab>message<tab>name of the type"
+scan() {
+    ast-grep scan --rule "$rules" --json=stream "$@" | jq --slurp --raw-output '
+        def type: .metaVariables.single.TYPE.text | sub("<(.|\n)*"; "") | sub(".*::"; "");
+        def of_crate: [(.file | sub("/src/.*"; "")), type];
+        def line($rule; $message; $name):
+            [.file, .range.start.line + 1, .range.end.line + 1, $rule, $message, $name] | @tsv;
+        (map(select(.ruleId == "method")) | group_by(of_crate) | map({
+            key: (.[0] | of_crate | tojson),
+            # A method can stand there twice, once for each platform.
+            value: (map(.metaVariables.single.NAME.text) | unique | length)
+        }) | from_entries) as $methods
+        | (map(select(.ruleId == "type")) | group_by(of_crate) | .[] | select(length == 1) | .[0]
+            | ($methods[of_crate | tojson] // 0) as $count | select($count > 20)
+            | line("too_many_methods"; "\(type) has \($count) methods, over all files of the crate, and may have 20. Move state together with its methods into a type of its own that it owns. Methods that only call the other type count as well."; type)),
+        (.[] | select(.message != "")
+            | line(.ruleId; .message; (.text | capture("(^|\\n)\\s*(pub(\\([^)]*\\))?\\s+)?(struct\\s+|trait\\s+)?(?<name>[A-Z]\\w*)").name? // "")))'
+}
 
 if [ "$1" = "--types" ]; then
     shift
-    scan "$@" | jq --raw-output 'select(.ruleId != "too_many_parameters")
-        | "\(.file):\(.range.start.line + 1): \(.text | capture("(^|\\n)\\s*(pub(\\([^)]*\\))?\\s+)?(struct\\s+)?(?<name>[A-Z]\\w*)").name)"' |
-        sort --unique --version-sort
+    scan "$@" | awk -F '\t' '$4 != "too_many_parameters" { print $1 ":" $2 ": " $6 }' | sort --unique --version-sort
     exit
 fi
 
@@ -34,8 +49,9 @@ changed="$(git diff --cached --find-renames --unified=0 --no-color --no-ext-diff
         print file "\t" at[1] "\t" at[1] + (count ? count - 1 : 0)
     }')"
 if [ -z "$changed" ]; then exit; fi
-mapfile -t files < <(cut -f 1 <<< "$changed" | sort -u)
-scan "${files[@]}" | jq --raw-output '[.file, .range.start.line + 1, .range.end.line + 1, .ruleId, .message] | @tsv' |
+# Whole crates, because the methods of a type can be in many files.
+mapfile -t crates < <(cut -f 1 <<< "$changed" | sed -E 's,/src/.*,,' | sort -u)
+scan "${crates[@]}" |
     awk -F '\t' '
         FNR == NR { places[++number] = $0; next }
         {

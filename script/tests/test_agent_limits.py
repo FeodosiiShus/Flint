@@ -74,6 +74,34 @@ class AgentLimitsTest(unittest.TestCase):
     def test_it_lists_the_types_of_a_crate_that_are_over_a_limit(self):
         self.assertEqual(self.limits("--types", "crates/one"), [["crates/one/src/one.rs:1", "Old"]])
 
+    def test_methods_are_counted_over_all_files_of_the_crate(self):
+        def methods(first, last):
+            return "".join(f"    pub fn method_{number}(&self) {{}}\n" for number in range(first, last))
+
+        declared = "pub struct Panel<T> {\n    a: T,\n}\n\n"
+        self.file.write_text(declared + f"impl<T> Panel<T> {{\n{methods(0, 15)}}}\n")
+        other = self.file.parent / "other.rs"
+        other.write_text(f"impl Panel<u32> {{\n{methods(15, 20)}}}\nimpl Show for Panel<u32> {{\n{methods(30, 60)}}}\n")
+        self.git("add", ".")
+        self.git("commit", "--quiet", "--message", "Twenty")
+        self.assertEqual(self.limits("--types", "crates/one"), [], "twenty are allowed, and those of a trait don't count")
+        other.write_text(other.read_text().replace("impl Show", f"impl Panel<u8> {{\n{methods(20, 21)}}}\nimpl Show"))
+        self.git("commit", "--quiet", "--all", "--message", "One more")
+        self.assertEqual(self.limits("--types", "crates/one"), [["crates/one/src/one.rs:1", "Panel"]])
+        other.write_text(other.read_text().replace("method_17(&self) {}", "method_17(&self) { changed(); }"))
+        self.assertEqual(self.limits("HEAD"), [], "the lint leaves a type alone that only got another body")
+        self.file.write_text(self.file.read_text().replace("    a: T,", "    b: T,"))
+        self.assertEqual(self.limits("HEAD"), [["crates/one/src/one.rs:1", "too_many_methods"]])
+        (self.file.parent / "two.rs").write_text("mod two {\n    struct Panel;\n}\n")
+        self.assertEqual(self.limits("HEAD"), [], "only the compiler knows which of the two has the methods")
+
+    def test_a_trait_has_at_most_ten_methods(self):
+        for count, expected in ((10, []), (11, [["crates/one/src/one.rs:1", "too_many_methods"]])):
+            with self.subTest(count):
+                methods = "".join(f"    fn method_{number}(&self);\n" for number in range(count))
+                self.file.write_text(f"trait Show {{\n{methods}}}\n")
+                self.assertEqual(self.limits("HEAD"), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
