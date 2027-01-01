@@ -21,7 +21,9 @@ fn show_tree(window: &mut TestWindow, inspector: &gpui::Entity<Inspector>) {
     window
         .cx
         .simulate_resize(gpui::size(gpui::px(2200.), gpui::px(900.)));
-    inspector.update(&mut window.cx, |inspector, cx| inspector.request_tree(cx));
+    inspector.update(&mut window.cx, |inspector, cx| {
+        inspector.file_tree.display.request(cx)
+    });
     window.cx.run_until_parked();
     draw(&mut window.cx);
     settle(window);

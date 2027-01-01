@@ -5,7 +5,7 @@ use gpui::Task;
 
 use super::*;
 
-pub(in crate::inspector) struct DeletedFiles {
+pub(crate) struct DeletedFiles {
     files: HashSet<PathBuf>,
     unchecked: HashSet<PathBuf>,
     checked: HashSet<PathBuf>,
@@ -36,6 +36,10 @@ impl DeletedFiles {
 
     pub(in crate::inspector) fn any_unchecked_under(&self, path: &Path) -> bool {
         self.unchecked.contains(path) || self.files.iter().any(|deleted| deleted.starts_with(path))
+    }
+
+    pub(in crate::inspector) fn still_present(&self, fs: &dyn fs::Fs, path: &Path) -> bool {
+        fs.path_exists(path) || self.any_unchecked_under(path)
     }
 
     pub(in crate::inspector) fn reset(&mut self) {

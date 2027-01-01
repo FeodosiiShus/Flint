@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, DragMoveEvent, Empty, MouseButton,
-    MouseUpEvent, Pixels, Render, SharedString, WeakEntity, Window, deferred, px,
+    MouseUpEvent, Pixels, Render, SharedString, Window, deferred, px,
 };
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
@@ -11,12 +11,15 @@ use ui::{
 };
 
 use crate::sidebar::search_field;
-use crate::thread_view::{line_counts, named, relative_path};
+use crate::thread_view::{named, relative_path};
 
 use super::super::file_name;
-use super::super::messages::{status_letter, tree_loading, tree_message};
+use super::super::messages::{tree_loading, tree_message};
 
-use super::super::DraggedFiles;
+use super::interactions::{
+    RowAppearance, RowEnd, RowFinish, RowFlags, WrapRow, attach_row_end, bind_tree_actions,
+    collapse_all, row_click_handler, row_end_slot, wrap_tree_row,
+};
 use super::*;
 
 const TREE_COUNTS_MIN_WIDTH: f32 = 240.;
@@ -24,22 +27,6 @@ const TREE_HEADER_MIN_WIDTH: f32 = 128.;
 
 #[derive(Clone)]
 struct DraggedTreeEdge;
-
-#[derive(Clone, Copy)]
-struct RowFlags {
-    active: bool,
-    ignored: bool,
-    deleted: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-struct RowAppearance {
-    focused: bool,
-    marked: bool,
-    active: bool,
-    ignored: bool,
-    deleted: bool,
-}
 
 impl Render for DraggedTreeEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -67,33 +54,18 @@ impl Inspector {
             .flex_none()
             .h_full()
             .w(width)
-            .key_context(self.tree_key_context(window, cx))
+            .key_context(
+                self.file_tree
+                    .key_context(window, cx, self.name_edit().is_some()),
+            )
             .track_focus(&self.file_tree.focus_handle)
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<DraggedTreeEdge>, window, cx| {
                     this.drag_tree_edge(event, window, cx);
                 },
-            ))
-            .on_action(cx.listener(Self::collapse_selected_action))
-            .on_action(cx.listener(Self::expand_selected_action))
-            .on_action(cx.listener(Self::collapse_all_action))
-            .on_action(cx.listener(Self::confirm_tree_entry))
-            .on_action(cx.listener(Self::open_tree_entry))
-            .on_action(cx.listener(Self::select_next_action))
-            .on_action(cx.listener(Self::select_previous_action))
-            .on_action(cx.listener(Self::select_first_action))
-            .on_action(cx.listener(Self::select_last_action))
-            .on_action(cx.listener(Self::move_down_action))
-            .on_action(cx.listener(Self::move_up_action))
-            .on_action(cx.listener(Self::rename_tree_entries))
-            .on_action(cx.listener(Self::trash_tree_entries))
-            .on_action(cx.listener(Self::copy_tree_entries))
-            .on_action(cx.listener(Self::copy_tree_path))
-            .on_action(cx.listener(Self::copy_tree_relative_path))
-            .on_action(cx.listener(Self::duplicate_tree_entries))
-            .on_action(cx.listener(Self::cancel_search))
-            .capture_action(cx.listener(Self::capture_move_left))
-            .capture_action(cx.listener(Self::capture_move_right))
+            ));
+        let panel = bind_tree_actions(panel, cx);
+        let panel = panel
             .child(
                 v_flex()
                     .w_full()
@@ -175,7 +147,20 @@ impl Inspector {
             });
             self.set_filter(String::new(), cx);
         }
-        self.select_opened_file(cx);
+        let Some(path) = self.active_file.clone() else {
+            return;
+        };
+        for directory in self
+            .file_tree
+            .reveal_in_tree(&self.directory.clone(), &path)
+        {
+            self.load_directory(directory, cx);
+        }
+        let reveal_rows = self.tree_rows();
+        self.file_tree.display.finish_pending_reveal(&reveal_rows);
+        let rows = self.tree_rows();
+        self.file_tree.select_path(&path, &rows);
+        cx.notify();
     }
 
     fn tree_header_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ContextMenu> {
@@ -193,7 +178,7 @@ impl Inspector {
                 None,
                 move |_, cx| {
                     toggle
-                        .update(cx, |this, cx| this.toggle_changed_only(cx))
+                        .update(cx, |this, cx| this.file_tree.toggle_changed_only(cx))
                         .log_err();
                 },
             )
@@ -208,9 +193,9 @@ impl Inspector {
                             .log_err();
                     }),
             )
-            .entry("Collapse All", None, move |window, cx| {
+            .entry("Collapse All", None, move |_window, cx| {
                 collapse
-                    .update(cx, |this, cx| this.collapse_all_folders(window, cx))
+                    .update(cx, |this, cx| collapse_all(this, cx))
                     .log_err();
             })
         })
@@ -229,7 +214,9 @@ impl Inspector {
         let hide = CloseButton::new("inspector-hide-tree", CloseButtonSize::Inline)
             .aria_label("Hide Files")
             .tooltip(Tooltip::text("Hide Files"))
-            .on_click(cx.listener(|this, _, window, cx| this.forget_tree_request(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.file_tree.hide_tree(&this.focus_handle, window, cx)
+            }));
         let filter = search_field(self.file_tree.filter.editor(), Some(clear), window, cx).w_full();
         let changed_only = self.file_tree.settings.is_changed_only();
         let has_opened = self.active_file.is_some();
@@ -276,41 +263,40 @@ impl Inspector {
                     ),
             );
         } else {
-            buttons =
-                buttons
-                    .child(tree_header_button(
-                        "inspector-changed-only",
-                        IconButton::new("inspector-changed-only", IconName::Diff)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .toggle_state(changed_only)
-                            .tooltip(Tooltip::text("Changed Files Only"))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_changed_only(cx))),
-                        cx,
-                    ))
-                    .child(tree_header_button(
-                        "inspector-select-opened-file",
-                        IconButton::new("inspector-select-opened-file", IconName::Locate)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .disabled(!has_opened)
-                            .tooltip(Tooltip::text("Select Opened File"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_opened_file_from_header(window, cx)
-                            })),
-                        cx,
-                    ))
-                    .child(tree_header_button(
-                        "inspector-collapse-all-folders",
-                        IconButton::new("inspector-collapse-all-folders", IconName::CollapseAll)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Collapse All"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.collapse_all_folders(window, cx)
-                            })),
-                        cx,
-                    ));
+            buttons = buttons
+                .child(tree_header_button(
+                    "inspector-changed-only",
+                    IconButton::new("inspector-changed-only", IconName::Diff)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .toggle_state(changed_only)
+                        .tooltip(Tooltip::text("Changed Files Only"))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.file_tree.toggle_changed_only(cx)),
+                        ),
+                    cx,
+                ))
+                .child(tree_header_button(
+                    "inspector-select-opened-file",
+                    IconButton::new("inspector-select-opened-file", IconName::Locate)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .disabled(!has_opened)
+                        .tooltip(Tooltip::text("Select Opened File"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.select_opened_file_from_header(window, cx)
+                        })),
+                    cx,
+                ))
+                .child(tree_header_button(
+                    "inspector-collapse-all-folders",
+                    IconButton::new("inspector-collapse-all-folders", IconName::CollapseAll)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .tooltip(Tooltip::text("Collapse All"))
+                        .on_click(cx.listener(|this, _, _window, cx| collapse_all(this, cx))),
+                    cx,
+                ));
         }
         buttons = buttons.child(
             div()
@@ -483,13 +469,15 @@ impl Inspector {
                         .into_any_element(),
                 )
             })
-            .on_click(row_click_handler(path, true, cx));
+            .on_click(row_click_handler(path, cx));
         self.finish_row(
-            path,
+            RowFinish {
+                path,
+                appearance,
+                is_directory: true,
+            },
             content,
             move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
-            appearance,
-            true,
             cx,
         )
     }
@@ -556,22 +544,26 @@ impl Inspector {
         let content = attach_row_end(
             content,
             row_end_slot(
-                path,
-                show_counts,
-                *status,
-                (*added, *removed),
-                note_count,
-                cx.weak_entity(),
+                RowEnd {
+                    path,
+                    show_counts,
+                    status: *status,
+                    counts: (*added, *removed),
+                    note_count,
+                    inspector: cx.weak_entity(),
+                },
                 cx,
             ),
         );
-        let content = content.on_click(row_click_handler(path, false, cx));
+        let content = content.on_click(row_click_handler(path, cx));
         self.finish_row(
-            path,
+            RowFinish {
+                path,
+                appearance,
+                is_directory: false,
+            },
             content,
             move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
-            appearance,
-            false,
             cx,
         )
     }
@@ -642,22 +634,26 @@ impl Inspector {
         let content = attach_row_end(
             content,
             row_end_slot(
-                path,
-                show_counts,
-                *status,
-                (*added, *removed),
-                note_count,
-                cx.weak_entity(),
+                RowEnd {
+                    path,
+                    show_counts,
+                    status: *status,
+                    counts: (*added, *removed),
+                    note_count,
+                    inspector: cx.weak_entity(),
+                },
                 cx,
             ),
         );
-        let content = content.on_click(row_click_handler(path, false, cx));
+        let content = content.on_click(row_click_handler(path, cx));
         self.finish_row(
-            path,
+            RowFinish {
+                path,
+                appearance,
+                is_directory: false,
+            },
             content,
             move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
-            appearance,
-            false,
             cx,
         )
     }
@@ -674,25 +670,31 @@ impl Inspector {
 
     fn finish_row(
         &self,
-        path: &Path,
+        finish: RowFinish<'_>,
         content: ListItem,
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-        appearance: RowAppearance,
-        is_directory: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let RowFinish {
+            path,
+            appearance,
+            is_directory,
+        } = finish;
+        let drag_paths = self.drag_paths(path, appearance.marked);
         let content = self.row_with_menu(path, is_directory, content, tooltip, cx);
         wrap_tree_row(
-            path,
             content,
-            appearance,
-            self.drag_paths(path, appearance.marked),
+            WrapRow {
+                path,
+                appearance,
+                drag_paths,
+            },
         )
     }
 
     fn drag_paths(&self, path: &Path, is_marked: bool) -> Vec<PathBuf> {
         if is_marked {
-            self.selected_paths()
+            self.file_tree.selected_paths(self.fs.as_ref())
         } else {
             vec![path.to_path_buf()]
         }
@@ -751,118 +753,6 @@ impl Inspector {
     fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
         self.file_tree.folder_totals(directory)
     }
-}
-
-fn wrap_tree_row(
-    path: &Path,
-    content: AnyElement,
-    appearance: RowAppearance,
-    drag_paths: Vec<PathBuf>,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w_0()
-        .debug_selector(|| "inspector-tree-row".into())
-        .when(appearance.focused, |row| {
-            row.debug_selector(|| "inspector-tree-selected".into())
-        })
-        .when(appearance.marked, |row| {
-            row.debug_selector(|| "inspector-tree-marked".into())
-        })
-        .when(appearance.active, |row| {
-            row.debug_selector(|| "inspector-tree-active".into())
-        })
-        .when(appearance.ignored, |row| {
-            row.debug_selector(|| "inspector-tree-ignored".into())
-        })
-        .when(appearance.deleted, |row| {
-            row.debug_selector(|| "inspector-tree-deleted".into())
-        })
-        .id(SharedString::from(format!(
-            "inspector-tree-row-{}",
-            path.display()
-        )))
-        .on_drag(DraggedFiles { paths: drag_paths }, |dragged, _, _, cx| {
-            cx.stop_propagation();
-            cx.new(|_| dragged.clone())
-        })
-        .child(content)
-        .into_any_element()
-}
-
-fn attach_row_end(item: ListItem, end: Option<AnyElement>) -> ListItem {
-    match end {
-        Some(end) => item.end_slot(end),
-        None => item,
-    }
-}
-
-fn row_end_slot(
-    path: &Path,
-    show_counts: bool,
-    status: Option<Color>,
-    counts: (Option<usize>, Option<usize>),
-    note_count: usize,
-    inspector: WeakEntity<super::super::Inspector>,
-    cx: &App,
-) -> Option<AnyElement> {
-    let counts = if show_counts {
-        match counts {
-            (Some(added), Some(removed)) => Some((added, removed)),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if counts.is_none() && status.is_none() && note_count == 0 {
-        return None;
-    }
-    let mut end = h_flex().flex_none().items_center().gap(px(6.));
-    if note_count > 0 {
-        let selector = format!("inspector-tree-note-count-{}", file_name(path));
-        end = end.child(super::super::note_count::note_count_badge(
-            gpui::ElementId::Name(format!("inspector-tree-note-count-{}", file_name(path)).into()),
-            selector,
-            note_count,
-            path.to_path_buf(),
-            inspector,
-            cx,
-        ));
-    }
-    if let Some((added, removed)) = counts {
-        let selector = format!("inspector-tree-counts-{}", file_name(path));
-        end = end.child(
-            div()
-                .flex_none()
-                .debug_selector(move || selector)
-                .child(line_counts(added, removed)),
-        );
-    }
-    if let Some(color) = status {
-        let selector = format!("inspector-tree-status-{}", file_name(path));
-        end = end.child(
-            div().flex_none().debug_selector(move || selector).child(
-                Label::new(status_letter(color))
-                    .size(LabelSize::Default)
-                    .color(color),
-            ),
-        );
-    }
-    Some(end.into_any_element())
-}
-
-fn row_click_handler(
-    path: &Path,
-    is_directory: bool,
-    cx: &mut Context<Inspector>,
-) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
-    let path = path.to_path_buf();
-    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-        if event.is_right_click() {
-            return;
-        }
-        this.click_tree_row(&path, is_directory, event, window, cx);
-    })
 }
 
 fn tree_header_button(name: &'static str, button: IconButton, cx: &App) -> gpui::Div {

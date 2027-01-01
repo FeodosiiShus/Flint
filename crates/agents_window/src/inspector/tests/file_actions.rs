@@ -986,7 +986,11 @@ async fn the_arrow_keys_work_after_rename_and_escape(cx: &mut TestAppContext) {
         cx.update(|window, cx| { inspector.read(cx).file_tree.focus_handle.is_focused(window) })
     );
     let focused = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.selection.focused.clone()
+        inspector
+            .file_tree
+            .selection
+            .focused()
+            .map(Path::to_path_buf)
     });
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
@@ -1011,7 +1015,11 @@ async fn the_arrow_keys_work_after_rename_and_escape(cx: &mut TestAppContext) {
         cx.update(|window, cx| { inspector.read(cx).file_tree.focus_handle.is_focused(window) })
     );
     let focused = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.selection.focused.clone()
+        inspector
+            .file_tree
+            .selection
+            .focused()
+            .map(Path::to_path_buf)
     });
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
@@ -1128,14 +1136,18 @@ async fn a_deleted_folders_menu_leaves_out_what_cannot_work(cx: &mut TestAppCont
 
 #[test]
 fn names_that_differ_only_in_case_are_the_same_file_in_every_language() {
-    assert!(crate::inspector::file_actions::same_path_ignoring_case(
-        &path("über.txt"),
-        &path("Über.txt")
-    ));
-    assert!(!crate::inspector::file_actions::same_path_ignoring_case(
-        &path("über.txt"),
-        &path("uber.txt")
-    ));
+    assert!(
+        crate::inspector::file_actions::helpers::same_path_ignoring_case(
+            &path("über.txt"),
+            &path("Über.txt")
+        )
+    );
+    assert!(
+        !crate::inspector::file_actions::helpers::same_path_ignoring_case(
+            &path("über.txt"),
+            &path("uber.txt")
+        )
+    );
 }
 
 #[gpui::test]

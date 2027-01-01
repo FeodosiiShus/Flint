@@ -1,7 +1,7 @@
 use gpui::App;
 use settings::{SettingsStore, ShowIndentGuides};
 
-pub(in crate::inspector) struct TreeSettings {
+pub(crate) struct TreeSettings {
     changed_only: bool,
     auto_fold_dirs: bool,
     auto_reveal_entries: bool,

@@ -459,7 +459,8 @@ impl Inspector {
                         .insert_folder(directory.clone(), listing);
                     this.file_tree.display.invalidate_rows();
                     this.load_visible_directory_children(&directory, cx);
-                    this.finish_pending_reveal(cx);
+                    let pending_rows = this.tree_rows();
+                    this.file_tree.display.finish_pending_reveal(&pending_rows);
                     if holds_one_folder {
                         this.sync_disk_watch(cx);
                     }
@@ -494,20 +495,6 @@ impl Inspector {
         ) {
             self.load_directory(child, cx);
         }
-    }
-
-    pub(crate) fn toggle_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
-        if !self.file_tree.listings.collapse(&directory) {
-            let mut shown = self.file_tree.listings.expanded_under(&directory);
-            shown.push(directory.clone());
-            for directory in shown {
-                self.load_directory(directory, cx);
-            }
-            self.file_tree.listings.expand(&directory);
-        }
-        self.sync_disk_watch(cx);
-        self.file_tree.display.invalidate_rows();
-        cx.notify();
     }
 
     pub(crate) fn show_folder(&mut self, folder: Folder, cx: &mut Context<Self>) {

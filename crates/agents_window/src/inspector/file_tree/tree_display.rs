@@ -4,7 +4,7 @@ use gpui::{Context, ScrollStrategy, UniformListScrollHandle};
 
 use super::*;
 
-pub(in crate::inspector) struct TreeDisplay {
+pub(crate) struct TreeDisplay {
     rows: Option<Rc<[TreeRow]>>,
     scroll: UniformListScrollHandle,
     pending_reveal: Option<PathBuf>,
@@ -59,30 +59,73 @@ impl TreeDisplay {
         self.pending_reveal = None;
     }
 
-    pub(in crate::inspector) fn request(&mut self, cx: &mut Context<Inspector>) {
+    pub(crate) fn request(&mut self, cx: &mut Context<Inspector>) {
         self.requested = true;
         cx.notify();
     }
 
-    pub(in crate::inspector) fn request_from_browse_files(&mut self, cx: &mut Context<Inspector>) {
+    pub(crate) fn request_from_browse_files(&mut self, cx: &mut Context<Inspector>) {
         self.requested = true;
         self.opened_by_browse_files = true;
         cx.notify();
     }
 
-    pub(in crate::inspector) fn forget_browse_open(&mut self) {
+    pub(crate) fn forget_browse_open(&mut self) {
         self.opened_by_browse_files = false;
     }
 
-    pub(in crate::inspector) fn opened_by_browse_files(&self) -> bool {
+    pub(crate) fn opened_by_browse_files(&self) -> bool {
         self.opened_by_browse_files
     }
 
-    pub(in crate::inspector) fn shows_tree(&self) -> bool {
+    pub(crate) fn shows_tree(&self) -> bool {
         self.requested
     }
 
     pub(in crate::inspector) fn forget_request(&mut self) {
         self.requested = false;
+    }
+
+    pub(in crate::inspector) fn scroll_to_path(&self, rows: &[TreeRow], path: &Path) {
+        if let Some(index) = rows
+            .iter()
+            .position(|row| row.path() == Some(path) && !row.is_name_edit())
+        {
+            self.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(in crate::inspector) fn finish_pending_reveal(&mut self, rows: &[TreeRow]) {
+        let Some(target) = self.pending_reveal() else {
+            return;
+        };
+        if let Some(index) = rows
+            .iter()
+            .position(|row| row.path() == Some(target.as_path()))
+        {
+            self.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            self.clear_pending_reveal();
+        }
+    }
+}
+
+impl TreeDisplay {
+    pub(in crate::inspector) fn move_focus(
+        &self,
+        selection: &mut crate::inspector::file_tree::TreeSelection,
+        rows: &[TreeRow],
+        choose: impl FnOnce(Option<usize>, usize) -> usize,
+    ) {
+        let paths = super::selection::selectable_paths_indexed(rows);
+        if paths.is_empty() {
+            return;
+        }
+        let selected = paths
+            .iter()
+            .position(|(_, path)| Some(path.as_path()) == selection.focused());
+        if let Some((index, path)) = paths.get(choose(selected, paths.len())) {
+            selection.focus(path);
+            self.scroll_to_item(*index, gpui::ScrollStrategy::Nearest);
+        }
     }
 }
