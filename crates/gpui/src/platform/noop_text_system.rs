@@ -1,4 +1,12 @@
-use super::*;
+use std::borrow::Cow;
+
+use anyhow::Result;
+
+use crate::{
+    Bounds, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, Pixels, Point,
+    RenderGlyphParams, ShapedGlyph, ShapedRun, Size, TextRenderingMode, point, px, size,
+};
+use crate::{DevicePixels, PlatformTextSystem};
 
 #[expect(missing_docs)]
 #[derive(Default)]
@@ -75,16 +83,17 @@ impl PlatformTextSystem for NoopTextSystem {
         Ok((raster_bounds.size, Vec::new()))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn layout_line(&self, text: &str, font_size: Pixels, _runs: &[FontRun]) -> LineLayout {
         let mut position = px(0.);
         let metrics = self.font_metrics(FontId(0));
-        let em_width = font_size
-            * self
-                .advance(FontId(0), self.glyph_for_char(FontId(0), 'm').unwrap())
-                .unwrap()
-                .width
-            / metrics.units_per_em as f32;
+        // `glyph_for_char` always returns a glyph and `advance` always succeeds
+        // for this system, so the fallbacks only keep the layout total.
+        let m_advance = self
+            .glyph_for_char(FontId(0), 'm')
+            .and_then(|glyph_id| self.advance(FontId(0), glyph_id).ok())
+            .unwrap_or_default()
+            .width;
+        let em_width = font_size * m_advance / metrics.units_per_em as f32;
         let mut glyphs = Vec::new();
         for (ix, c) in text.char_indices() {
             if let Some(glyph) = self.glyph_for_char(FontId(0), c) {
