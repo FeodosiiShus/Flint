@@ -449,6 +449,41 @@ test("adding a method to a second impl of the same type while removing one from 
   });
 });
 
+test("editing a signature and adding a method in the same block makes too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(20) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m01's signature is edited (its removed line is m01's own) and m21 is added:
+    // the edited method must not excuse the genuinely new one.
+    const edited = base.replace("fn m01(&self) {}", "fn m01(&self, _extra: u8) {}");
+    repo.write(file, edited.replace("fn m20(&self) {}\n", "fn m20(&self) {}\n    fn m21(&self) {}\n"));
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+    // The edited signature alone, without m21, is still not new.
+    repo.write(file, edited);
+    const without = Array.from({ length: 20 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, without)]).status).toBe(0);
+  });
+});
+
+test("moving a method and adding one in the same block makes too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const lines = Array.from({ length: 20 }, (_, index) => methodLine(index));
+  const base = "pub struct Many;\nimpl Many {\n" + lines.join("") + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m01 moves to the end and m21 is added after it: the move's removed line
+    // must not excuse m21.
+    const moved = [...lines.slice(1), lines[0], "    fn m21(&self) {}\n"];
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + moved.join("") + "}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+    // The move alone, without m21, is still not new.
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + [...lines.slice(1), lines[0]].join("") + "}\n");
+    const without = Array.from({ length: 20 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, without)]).status).toBe(0);
+  });
+});
+
 test("renaming a method of an over-limit type does not make too_many_methods new", () => {
   const file = "crates/a/src/a.rs";
   const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";

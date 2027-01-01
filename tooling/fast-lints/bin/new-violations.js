@@ -352,22 +352,39 @@ async function main() {
           }
           baseNames.get(entry.name).push(entry.line);
         }
-        let consumedRemoved = 0;
+        // The `fn` lines of this block that the change removed. Each one can
+        // excuse exactly one added label, whether the name was kept (an edited
+        // signature or a move) or changed (a rename): a name match on a
+        // removed line must take its own line out of this pool, or an
+        // unrelated new method would reuse it and be excused as well.
+        const removedLines = new Set(
+          baseFn
+            .filter((entry) =>
+              (ranges ?? []).some(
+                (range) => range.removed > 0 && range.oldStart <= entry.line && entry.line <= range.oldEnd,
+              ),
+            )
+            .map((entry) => entry.line),
+        );
+        // Name matches first, whatever order the labels came in: an edited or
+        // moved method takes its own removed line, leaving the rest of the
+        // pool for renames of methods whose name is no longer found.
+        let unmatched = 0;
         for (const name of added) {
           const lines = name === null ? undefined : baseNames.get(name);
           if (lines !== undefined && lines.length > 0) {
-            lines.shift();
-            continue;
+            const removedIndex = lines.findIndex((line) => removedLines.has(line));
+            const [line] = lines.splice(removedIndex >= 0 ? removedIndex : 0, 1);
+            if (removedIndex >= 0) {
+              removedLines.delete(line);
+            }
+          } else {
+            unmatched += 1;
           }
-          const removed = ((ranges ?? []).filter((range) => range.removed > 0)).reduce((total, range) => {
-            const start = Math.max(range.oldStart, baseItem.startLine);
-            const end = Math.min(range.oldEnd, baseItem.endLine);
-            return start <= end ? total + fnEntriesOnLines(baseLines.slice(start - 1, end), start).length : total;
-          }, 0);
-          // Consume against the block's total displaced count, not per-name:
-          // a rename inside this block displaces one `fn` however it is spelled.
-          if (removed > consumedRemoved) {
-            consumedRemoved += 1;
+        }
+        for (; unmatched > 0; unmatched -= 1) {
+          if (removedLines.size > 0) {
+            removedLines.delete(removedLines.values().next().value);
             continue;
           }
           return true;
