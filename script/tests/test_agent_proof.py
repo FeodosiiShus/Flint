@@ -181,6 +181,59 @@ class ProofTest(unittest.TestCase):
                     said = "As on main, because they don't build with its code: crates/editor/src/probe.rs"
                     self.assertEqual(said in facts, name.startswith("other test code"), facts)
 
+    def run_of(self, files, result):
+        """Records a run of the test with these files."""
+        self.write(files)
+        self.git("add", "--all")
+        tree = self.git("write-tree").strip()
+        log = self.work / "run.log"
+        log.write_text(f"    {result} [   0.005s] (1/1) editor editor_tests::menu_closes\n    panicked at a.rs:1:1:\n    меню 🙂\n")
+        self.proof("record", str(log), tree)
+
+    def test_what_stands_in_a_literal_is_part_of_the_test_and_of_the_app(self):
+        source, checks = CRATE + "src/editor.rs", CRATE + "src/editor_tests.rs"
+        app = lambda text: f"#[cfg(test)]\nmod editor_tests;\nfn open() -> &'static str {{\n    {text}\n}}\n"
+        test = lambda text: f"#[test]\nfn menu_closes() {{\n    assert!(opens({text}));\n}}\n"
+        literals = [
+            ("two spaces", '"a  b"', '"a b"'),
+            ("text that isn't ASCII", '"меню  🙂"', '"меню 🙂"'),
+            ("a tab", '"a\tb"', '"a b"'),
+            ("a byte string", 'b"a  b"', 'b"a b"'),
+            ("the indentation in a raw string", 'r#"\n  "é"\n"#', 'r#"\n "é"\n"#'),
+            ("a line of a raw string that looks like a comment", 'r#"a\n// 🙂 b\n"#', 'r#"a\n"#'),
+            ("another text in such a line", 'r#"a\n  // б\n"#', 'r#"a\n  // в\n"#'),
+            ("a line of a string that looks like a comment", '"a\n/* b */"', '"a\n"'),
+            ("an address", '"https://a"', '"https://b"'),
+            ("a space as a character", "'\u00a0'", "' '"),
+            ("after a quote as a character", """('"', "a  b")""", """('"', "a b")"""),
+            ("inside a macro", 'format!("{}  б", 1)', 'format!("{} б", 1)'),
+        ]
+        for name, before, after in literals:
+            with self.subTest(name, where="test"):
+                self.repository({source: app('"x"'), checks: ""}, {})
+                self.run_of({checks: test(before)}, "FAIL")
+                self.run_of({checks: test(after), source: app('"y"')}, "PASS")
+                self.assertEqual(self.proof("shown"), "", "another test than the one that failed")
+                self.assertIn("It failed without the fix before it was changed", self.proof("facts"))
+            with self.subTest(name, where="app"):
+                self.repository({source: app(before), checks: ""}, {})
+                self.run_of({checks: test("1"), source: app(after)}, "FAIL")
+                self.assertIn("failed only after code outside tests had changed: " + source, self.proof("facts"))
+
+        same = [
+            ("the very same", test('"a  б"'), test('"a  б"')),
+            ("layout", test('"a  б"'), '#[test]\nfn menu_closes()   {\n        assert!(opens("a  б"));\n\n}\n'),
+            ("a comment of its own line", test('"a  б"'), test('"a  б"').replace("    assert", "    // меню 🙂 \"\n    assert")),
+            ("a comment after the code", test('"a  б"'), test('"a  б"').replace(";\n", "; // it's \"closed\"\n")),
+            ("a comment of several lines", test('"a  б"'), test('"a  б"').replace("    assert", "    /* it's\n  \"a */\n    assert")),
+        ]
+        for name, before, after in same:
+            with self.subTest(name):
+                self.repository({source: app('"x  б"'), checks: ""}, {})
+                self.run_of({checks: before, source: app('"x  б"').replace("    ", "  // меню\n  ")}, "FAIL")
+                self.run_of({checks: after, source: app('"y"')}, "PASS")
+                self.assertEqual(self.proof("shown").strip(), "editor editor_tests::menu_closes", self.proof("facts"))
+
     def test_the_test_that_proves_the_bug_is_named_also_when_many_others_come_before_it(self):
         source = CRATE + "src/editor.rs"
         others = [f"a_case_{letter}" for letter in "abcdefghij"]

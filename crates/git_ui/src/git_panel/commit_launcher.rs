@@ -54,26 +54,36 @@ impl CommitLauncher {
                 cx.notify();
             });
             if let Ok(Ok(())) = completion.await {
-                this.update_in(cx, |this, window, cx| {
+                let pushed = this.update_in(cx, |this, window, cx| {
                     if repository.read(cx).branch.is_some() {
                         RemoteOperations.push_repository(
                             this,
                             remote_operations::PushRepositoryRequest {
-                                repo: repository,
+                                repo: repository.clone(),
                                 force_push: false,
                                 select_remote: false,
                             },
                             window,
                             cx,
-                        );
+                        )
                     } else {
-                        BranchContext::new(this.workspace.clone(), repository).notify(
+                        BranchContext::new(this.workspace.clone(), repository.clone()).notify(
                             BranchNotice::warning("There is no checked-out branch to push.")
                                 .title("Cannot Push"),
                             cx,
                         );
+                        None
                     }
                 })?;
+                // The commit-and-push marker must outlive the push itself:
+                // `push_repository` runs detached, so awaiting its task here
+                // keeps the marker (and any window waiting on it) in place
+                // until the push — including a rejected-push prompt answered
+                // from it — has finished.
+                if let Some(pushed) = pushed {
+                    let result = pushed.await;
+                    result?;
+                }
             }
             anyhow::Ok(())
         })

@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,8 +18,18 @@ from pathlib import Path
 
 arguments = sys.argv[1:]
 root = Path(os.environ["FAKE_GH"])
-path = next(argument for argument in arguments if argument.startswith("repos/"))
+path = next(argument for argument in arguments[1:] if argument.startswith(("repos/", "rate_limit")))
 scenario = json.loads((root / "scenario").read_text())
+# The requests that are made again and again, each with what goes wrong with it, in order.
+kind = next((kind for kind, part in {"artifacts": "/artifacts?", "jobs": "/jobs?", "checks": "/actions/runs/"}.items() if part in path), None)
+if kind and not path.endswith("/zip"):
+    with open(root / f"asked-{kind}", "a") as asked:
+        asked.write(path + "\\n")
+    number = len((root / f"asked-{kind}").read_text().splitlines()) - 1
+    wrong = (scenario["wrong"].get(kind, []) + [None] * 1000)[number]
+    if wrong:
+        print(wrong, file=sys.stderr)
+        sys.exit(1)
 if path.endswith("/zip"):
     number = path.split("/")[-2]
     shutil.make_archive(str(root / "sent"), "zip", root / "artifacts" / number)
@@ -40,8 +51,10 @@ elif "/jobs?" in path:
     answer = {"jobs": [{"name": "issue-1 / Round 1 / Write the code", "status": "completed"}]}
 elif "/workflows/checks.yml/runs?" in path:
     answer = {"workflow_runs": scenario.get("passed", [])}
+elif path == "rate_limit":
+    answer = scenario["limit"]
 else:
-    answer = {"conclusion": scenario["conclusion"]}
+    answer = {"conclusion": scenario["conclusion"] if number >= scenario["pending"] else None}
 subprocess.run(["jq", "--raw-output", arguments[arguments.index("--jq") + 1]], input=json.dumps(answer), text=True, check=True)
 """
 
@@ -89,7 +102,7 @@ class AgentPublishTest(unittest.TestCase):
             self.git("checkout", "--quiet", "main")
         (folder / "agent-task.patch").write_text(patch)
 
-    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0):
+    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None):
         self.git("checkout", "--quiet", "--detach")
         clone = self.root / "clone"
         self.git("clone", "--quiet", str(self.origin), str(clone), cwd=self.root)
@@ -107,8 +120,12 @@ fi
 exec "{shutil.which('git')}" "$@"
 """)
         (programs / "git").chmod(0o755)
+        # Nothing waits, and how long it would have is written down.
+        (programs / "sleep").write_text(f'#!/bin/sh\necho "$1" >> "{self.root}/slept"\n')
+        (programs / "sleep").chmod(0o755)
         (self.root / "scenario").write_text(json.dumps(
-            {"artifacts": self.artifacts, "conclusion": conclusion, "passed": list(passed)}))
+            {"artifacts": self.artifacts, "conclusion": conclusion, "passed": list(passed),
+             "wrong": wrong or {}, "pending": pending, "limit": limit}))
         output = self.root / "output"
         output.touch()
         environment = os.environ | {
@@ -120,6 +137,10 @@ exec "{shutil.which('git')}" "$@"
         result = subprocess.run([str(SCRIPT), str(self.root / "downloads")], cwd=clone, env=environment, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         self.said = result.stdout
+        self.asked = {name: len(asked.read_text().splitlines()) if asked.exists() else 0
+                      for name in ("artifacts", "jobs", "checks") for asked in [self.root / f"asked-{name}"]}
+        slept = self.root / "slept"
+        self.slept = [float(line) for line in slept.read_text().split()] if slept.exists() else []
         checked = self.root / "checked"
         self.checked = checked.read_text().split() if checked.exists() else []
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -195,8 +216,58 @@ exec "{shutil.which('git')}" "$@"
         self.git("checkout", "--quiet", "main")
         self.artifact("candidate-issue-1-1-1-1", "new\n", start=foreign)
         self.artifact("agent-task-issue-1-1", "new\n", start=foreign, verdict="PASS")
-        self.assertEqual(self.publish(), {})
+        self.assertEqual(self.publish(status=1), {})
+        self.assertIn("::error::The last result", self.said)
         self.assertEqual(self.checked, [])
+        self.assertEqual(self.git("branch", "--list", "agent/*"), "")
+
+    def test_an_earlier_candidate_never_stands_in_for_a_result_that_cannot_be_rebuilt(self):
+        cases = [(verdict, damage, before) for verdict in ("PASS", "UNPROVEN", "FAIL")
+                 for damage in ("patch", "start", "nothing") for before in (True, False)]
+        for verdict, damage, before in cases:
+            with self.subTest(verdict=verdict, damage=damage, before=before):
+                self.setUp()
+                if damage == "start":
+                    foreign = self.commit("foreign", "code", "of somebody else 🙂\n")
+                    self.git("checkout", "--quiet", "main")
+                if before:
+                    self.artifact("candidate-issue-1-1-1-1", "first\n")
+                self.artifact("agent-task-issue-1-1", "second 🙂\n", verdict=verdict)
+                folder = self.root / "artifacts" / str(len(self.artifacts) - 1)
+                if damage == "patch":
+                    patch = folder / "agent-task.patch"
+                    patch.write_text(patch.read_text().replace("-old", "-other"))
+                elif damage == "start":
+                    (folder / "start").write_text(f"{foreign}\n")
+                else:
+                    (folder / "agent-task.patch").write_text("")
+                self.assertEqual(self.publish(status=1), {}, "nobody can merge the first one")
+                self.assertIn("::error::The last result", self.said)
+                self.assertEqual([self.code(commit) for commit in self.checked], ["first\n"] * before)
+                if before:
+                    self.assertEqual(self.code("agent/issue-1-7"), "first\n", "it stays for whoever goes on")
+                else:
+                    self.assertEqual(self.git("branch", "--list", "agent/*"), "")
+
+    def test_a_session_that_failed_leaves_the_decision_about_a_retry_to_the_judge(self):
+        for before in (True, False):
+            with self.subTest(before=before):
+                self.setUp()
+                if before:
+                    self.artifact("candidate-issue-1-1-1-1", "first\n")
+                self.artifact("agent-task-issue-1-1")
+                said = self.publish()
+                self.assertEqual(said.get("result"), "failure" if before else None)
+
+    def test_a_result_that_takes_everything_back_is_what_is_checked(self):
+        branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
+        self.git("checkout", "--quiet", "main")
+        self.artifact("candidate-issue-1-1-1-1", "worse\n", start=branch)
+        self.artifact("agent-task-issue-1-1", start=branch, verdict="PASS")
+        said = self.publish(ref="agent/issue-1-7")
+        self.assertEqual((said["commit"], said["result"]), (branch, "success"))
+        self.assertEqual(self.git("rev-parse", "agent/issue-1-7"), branch)
+        self.assertEqual(self.checked[-1], branch)
 
     def test_a_round_goes_on_with_the_branch_and_the_newest_main(self):
         branch = self.commit("agent/issue-1-7", "code", "first round\n")
@@ -237,6 +308,79 @@ exec "{shutil.which('git')}" "$@"
         self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
         self.assertEqual(self.publish(fetch_failures=9, status=1), {})
         self.assertIn("::error::GitHub or the remote didn't answer", self.said)
+
+    def finished(self):
+        self.setUp()
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
+        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+
+    def test_github_that_never_answers_one_lookup_stops_it_after_three_requests(self):
+        bad, reset = "gh: Bad Gateway (HTTP 502)", 'Get "https://api.github.com": connection reset by peer 🙂'
+        for kind in ("artifacts", "checks"):
+            with self.subTest(kind):
+                self.finished()
+                self.assertEqual(self.publish(wrong={kind: [bad, reset, bad] * 9}, status=1), {})
+                self.assertEqual(self.asked[kind], 3)
+                # script/agent-judge knows it by these words.
+                self.assertIn("::error::GitHub or the remote didn't answer", self.said)
+                self.assertIn(bad, self.said)
+                self.assertEqual(len(self.checked), int(kind == "checks"))
+        with self.subTest("whether the session still works"):
+            self.setUp()
+            self.publish(wrong={"jobs": [bad] * 9}, status=1)
+            self.assertEqual(self.asked["jobs"], 3)
+            self.assertIn("::error::GitHub or the remote didn't answer", self.said)
+
+    def test_an_answer_ends_a_row_of_failures_of_its_own_lookup_only(self):
+        bad = "gh: Bad Gateway (HTTP 502)"
+        for name, wrong in (("artifacts", {"artifacts": [bad, bad, None] * 3}), ("checks", {"checks": [bad, bad, None] * 3})):
+            with self.subTest(name):
+                self.finished()
+                self.assertEqual(self.publish(wrong=wrong, pending=7)["result"], "success")
+        with self.subTest("the artifacts answer, the jobs don't"):
+            self.setUp()
+            self.publish(wrong={"jobs": [bad] * 9, "artifacts": [None, bad] * 99}, status=1)
+            self.assertEqual(self.asked["jobs"], 3)
+
+    def test_checks_that_take_long_are_waited_for(self):
+        self.finished()
+        self.assertEqual(self.publish(pending=200)["result"], "success")
+        self.finished()
+        self.assertEqual(self.publish("cancelled", pending=3)["result"], "failure")
+
+    def test_a_result_that_cannot_be_listed_at_once_is_not_taken_for_none(self):
+        self.finished()
+        # The session has ended, and the look for what it left isn't answered.
+        self.artifacts = [f"live-{number}" for number in range(10)] + self.artifacts[1:]
+        (self.root / "artifacts" / "1").rename(self.root / "artifacts" / "10")
+        said = self.publish(wrong={"artifacts": [None] * 10 + ["gh: Bad Gateway (HTTP 502)", "gh: Bad Gateway (HTTP 502)"]})
+        self.assertEqual(said["result"], "success")
+
+    def test_what_github_refuses_is_said_at_once_and_is_no_failure_of_the_service(self):
+        for error, requests in (("gh: Resource not accessible by integration (HTTP 403)", 1), ("gh: Bad credentials (HTTP 401)", 1),
+                                # A run that was started a moment ago may not be known yet.
+                                ("gh: Not Found (HTTP 404)", 3)):
+            for kind in ("artifacts", "checks"):
+                with self.subTest(error=error, kind=kind):
+                    self.finished()
+                    self.assertEqual(self.publish(wrong={kind: [error] * 9}, status=1), {})
+                    self.assertEqual(self.asked[kind], requests)
+                    self.assertIn("::error::GitHub refuses", self.said)
+                    self.assertIn(error, self.said)
+                    self.assertNotIn("didn't answer", self.said)
+
+    def test_a_limit_of_requests_is_waited_for(self):
+        first = "gh: API rate limit exceeded for installation ID 7. (HTTP 403)"
+        second = "gh: You have exceeded a secondary rate limit. (HTTP 429)"
+        reset = int(time.time()) + 900
+        for error, left, least in ((first, 0, 800), (second, 500, 60)):
+            with self.subTest(error):
+                self.finished()
+                limit = {"resources": {"core": {"remaining": left, "reset": reset}}}
+                self.assertEqual(self.publish(wrong={"checks": [error]}, limit=limit)["result"], "success")
+                self.assertEqual(self.asked["checks"], 2)
+                self.assertGreaterEqual(max(self.slept), least)
+                self.assertLess(max(self.slept), 1000)
 
     def test_checks_that_passed_for_the_same_commit_are_used_again(self):
         branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")

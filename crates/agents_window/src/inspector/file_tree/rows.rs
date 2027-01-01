@@ -218,7 +218,7 @@ fn entry_row(tree: &FileTree, args: EntryArgs, rows: &mut Vec<TreeRow>) -> Entry
                 .as_ref()
                 .is_some_and(|edit| edit.starts_with(&path));
         let ignored = tree.ignored.is_ignored(&path);
-        let changed_count = tree.changed_count(&path);
+        let changed_count = tree.change_stats.folder_count(&path);
         rows.push(TreeRow::Directory {
             path: path.clone(),
             depth,
@@ -241,10 +241,10 @@ fn entry_row(tree: &FileTree, args: EntryArgs, rows: &mut Vec<TreeRow>) -> Entry
 }
 
 fn row_for(tree: &FileTree, entry: TreeEntry, depth: usize) -> TreeRow {
-    let status = tree.change_status(&entry.path);
+    let status = tree.status_of(&entry.path);
     let ignored = tree.ignored.is_ignored(&entry.path);
     let deleted = tree.deleted.contains(&entry.path);
-    let (added, removed) = tree.change_counts(&entry.path);
+    let (added, removed) = tree.change_stats.counts(&entry.path);
     TreeRow::File {
         path: entry.path,
         depth,
@@ -555,7 +555,7 @@ fn collect_changed_directory(args: ChangedDirArgs<'_>, rows: &mut Vec<TreeRow>) 
             depth,
             expanded: true,
             changed: true,
-            changed_count: tree.changed_count(&child),
+            changed_count: tree.change_stats.folder_count(&child),
             ignored: tree.ignored.is_ignored(&child),
         });
         collect_changed_directory(
@@ -584,11 +584,11 @@ fn collect_changed_directory(args: ChangedDirArgs<'_>, rows: &mut Vec<TreeRow>) 
             });
             continue;
         }
-        let (added, removed) = tree.change_counts(&path);
+        let (added, removed) = tree.change_stats.counts(&path);
         rows.push(TreeRow::File {
             path: path.clone(),
             depth,
-            status: tree.change_status(&path),
+            status: tree.status_of(&path),
             ignored: tree.ignored.is_ignored(&path),
             deleted: tree.deleted.contains(&path),
             added,

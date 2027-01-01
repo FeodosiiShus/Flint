@@ -105,7 +105,7 @@ impl Inspector {
     }
 
     pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let counts = self.file_tree.total_line_counts(&self.changes);
+        let counts = crate::inspector::file_tree::total_line_counts(&self.changes);
         let directory = self.directory.clone();
         let changes_view = self.changes_view.read(cx);
         let editor = changes_view.editor().clone();

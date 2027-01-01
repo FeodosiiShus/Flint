@@ -10,7 +10,7 @@ Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere e
 The workflow "Agent task" takes an issue from its text to the merge without you:
 
 1. One session writes the tests and the code.
-2. Two others, which only read, look for what must not be merged: one compares it with the task, one goes through it as a user. Taste and small things don't stop a change. The linters, Clippy, the tests of the changed crates and the whole CI run at the same time.
+2. Two others, which only read, look for what must not be merged: one compares it with the task, one goes through it as a user. Taste and small things don't stop a change. The linters, Clippy, the tests of the changed crates and the whole CI run at the same time. What Clippy can correct by itself, such as a clone too many, is corrected without a session.
 3. The first one fixes what they found, and another one judges only the fix. A fix that breaks tests which passed before it is taken back, and a fresh session tries again. This happens three times at most. If something is still open then, a second round goes on once more on a new machine.
 4. When the review and CI find nothing in the same commit, the run opens the pull request, merges it and closes the issue. A bug fix also needs a test that failed before the fix and passes with it, or the run ends red and says what is missing.
 
@@ -94,7 +94,7 @@ Nothing was merged. The summary of the run lists what each review said and what 
 - **The task was unclear or too large**, or the run ended after a few minutes with "The task has to change first": write the decision into the issue, or split it, and hand it out again with `ref`.
 - **"No proof of the bug fix"**: the change passed review and checks, but no new test failed at an assertion with the code of `main` and passed with the change. The workflow runs them on both by itself, and the summary says what it found. Often the test uses a name that the fix adds, so it doesn't compile on `main`, or the bug only exists on macOS. For the first, hand it out again with `issue`, `ref` and a `task` that says how to change the test. Otherwise reproduce it yourself, or merge the branch only if the user accepts that.
 - **The change is nearly right**: hand it out once more with `issue` and `ref`.
-- **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
+- **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: the run ends with "Human review required" and the link of its pull request. Nothing failed, so don't hand it out again. Read the diff of the pull request and merge it as `ship-change` says.
 - **The machine or the service failed**: hand it out again.
 - **The second run is red too**: the task or the workflow is the reason. Make the task smaller, or find the step that wastes the time, see the next section.
 

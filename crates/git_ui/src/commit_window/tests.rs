@@ -9,13 +9,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fs::RealFs;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualContext, VisualTestContext};
 use settings::SettingsStore;
 use workspace::{AppState, MultiWorkspace};
 
 use super::*;
 use crate::git_panel::workflow_tests::{git, head, install_hook, new_repository, status, write};
 use futures::channel::oneshot::Receiver;
+use std::path::PathBuf;
+use util::test::TempTree;
 
 const COMMIT_BUTTON: &str = "commit-modal-commit-button";
 const COMMIT_AND_PUSH_BUTTON: &str = "commit-modal-commit-and-push-button";
@@ -539,6 +541,310 @@ async fn commit_and_push_in_the_standalone_window_pushes_before_closing(cx: &mut
             may_have_changed: true,
         }
     );
+    let _ = directory;
+}
+
+/// A published repository with a linked worktree on `topic`, whose remote
+/// `topic` has moved on through another clone, and a local change in the
+/// worktree waiting to be committed: committing and pushing there is
+/// rejected until the remote change is taken in.
+fn diverged_linked_worktree(cx: &mut TestAppContext) -> (TempTree, PathBuf, PathBuf, PathBuf) {
+    let (directory, root) = new_repository(cx);
+    commit_file(FileToCommit {
+        root: &root,
+        name: "a.txt",
+        content: "one\n",
+        message: "base",
+    });
+    let remote = publish(&root);
+    git(&root, &["branch", "-q", "topic"]);
+    git(&root, &["push", "-q", "-u", "origin", "topic"]);
+    git(&root, &["worktree", "add", "-q", "../linked", "topic"]);
+    let linked = root
+        .parent()
+        .expect("the repository has a parent")
+        .join("linked");
+    let base = remote
+        .parent()
+        .expect("the remote has a parent")
+        .to_path_buf();
+    git(&base, &["clone", "-q", "remote.git", "other"]);
+    let other = base.join("other");
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com")] {
+        git(&other, &["config", key, value]);
+    }
+    git(&other, &["checkout", "-q", "topic"]);
+    write(&other, "remote.txt", "remote\n");
+    git(&other, &["add", "--all"]);
+    git(&other, &["commit", "-q", "-m", "remote change"]);
+    git(&other, &["push", "-q", "origin", "topic"]);
+    write(&linked, "a.txt", "two\n");
+    (directory, root, linked, remote)
+}
+
+type OutcomeProbe = std::rc::Rc<
+    std::cell::RefCell<
+        Option<
+            Result<
+                git_ui_core::commit_window::CommitWindowOutcome,
+                futures::channel::oneshot::Canceled,
+            >,
+        >,
+    >,
+>;
+
+fn track_outcome(
+    commit_cx: &mut VisualTestContext,
+    outcome: Receiver<git_ui_core::commit_window::CommitWindowOutcome>,
+) -> OutcomeProbe {
+    let answered = new_probe();
+    let probe = answered.clone();
+    commit_cx.update(|_, cx| {
+        cx.spawn(async move |_cx| {
+            let result = outcome.await;
+            *probe.borrow_mut() = Some(result);
+        })
+        .detach();
+    });
+    answered
+}
+
+fn new_probe() -> OutcomeProbe {
+    std::rc::Rc::new(std::cell::RefCell::new(None))
+}
+
+async fn open_diverged_linked(
+    cx: &mut TestAppContext,
+    message: &str,
+) -> (TempTree, PathBuf, PathBuf, VisualTestContext, OutcomeProbe) {
+    let (directory, _root, linked, remote) = diverged_linked_worktree(cx);
+    let (_editor_cx, mut commit_cx, outcome) = open_standalone(cx, linked.clone()).await;
+    wait_for(&mut commit_cx, "the commit button", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds(COMMIT_BUTTON).is_some()
+    })
+    .await;
+    type_message(&mut commit_cx, message).await;
+    click_when_commit_runs(&mut commit_cx, message, COMMIT_AND_PUSH_BUTTON).await;
+    let answered = track_outcome(&mut commit_cx, outcome);
+    (directory, linked, remote, commit_cx, answered)
+}
+
+async fn wait_for_rejection_prompt(commit_cx: &mut VisualTestContext) {
+    wait_for(commit_cx, "the Push Rejected prompt", |cx| {
+        cx.has_pending_prompt()
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_rejected_push_in_the_standalone_window_offers_merge_and_pushes_again(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, linked, remote, mut commit_cx, answered) =
+        open_diverged_linked(cx, "Local topic commit").await;
+    wait_for_rejection_prompt(&mut commit_cx).await;
+
+    assert_eq!(
+        commit_cx.pending_prompt(),
+        Some((
+            "Push Rejected".to_string(),
+            "Push of the current branch \"topic\" was rejected. Remote changes need to be merged before pushing."
+                .to_string()
+        ))
+    );
+    assert!(
+        answered.borrow().is_none(),
+        "the caller is not told the window closed before the question is answered"
+    );
+    let panel = panel(&mut commit_cx).expect("the panel is behind the prompt");
+    panel.read_with(&commit_cx, |panel, _| {
+        assert!(
+            panel.pending.commit_and_push_running(),
+            "the commit-and-push sequence is still running while its prompt is unanswered"
+        );
+    });
+
+    commit_cx.simulate_prompt_answer("Merge");
+    wait_for(&mut commit_cx, "the window to close after merging", |_cx| {
+        answered.borrow().is_some()
+    })
+    .await;
+
+    assert_eq!(
+        resolve(&remote, "topic"),
+        head(&linked),
+        "the merge was pushed"
+    );
+    assert_eq!(
+        answered
+            .borrow()
+            .as_ref()
+            .expect("the caller was answered")
+            .expect("the sender sent the outcome")
+            .clone(),
+        git_ui_core::commit_window::CommitWindowOutcome {
+            closed: true,
+            may_have_changed: true,
+        }
+    );
+}
+
+#[gpui::test]
+async fn cancelling_a_rejected_push_in_the_standalone_window_leaves_the_commit_unpushed(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, linked, remote, mut commit_cx, answered) =
+        open_diverged_linked(cx, "Local topic commit").await;
+    wait_for_rejection_prompt(&mut commit_cx).await;
+    assert!(answered.borrow().is_none());
+
+    commit_cx.simulate_prompt_answer("Cancel");
+    // Cancelling reports the rejection as a warning notice that stays until
+    // closed; dismissing it lets the window close.
+    wait_for(&mut commit_cx, "the rejection notice", |cx| {
+        !branch_notices(cx).is_empty()
+    })
+    .await;
+    assert!(answered.borrow().is_none());
+    let close = commit_cx
+        .debug_bounds("CLOSE_BUTTON-balloon-close")
+        .expect("the notice can be closed");
+    commit_cx.simulate_click(close.center(), Modifiers::none());
+    wait_for(
+        &mut commit_cx,
+        "the window to close after cancelling",
+        |_cx| answered.borrow().is_some(),
+    )
+    .await;
+
+    assert_eq!(
+        git(&linked, &["log", "-1", "--format=%s"]),
+        "Local topic commit",
+        "the commit landed locally"
+    );
+    assert_ne!(
+        resolve(&remote, "topic"),
+        head(&linked),
+        "cancelling leaves the commit unpushed"
+    );
+    assert!(!linked.join("remote.txt").exists(), "nothing was merged in");
+}
+
+/// The shown branch notices of the commit window's hidden workspace. A
+/// window that is already gone has none to show, so this returns empty
+/// instead of failing to enter it.
+fn branch_notices(cx: &mut VisualTestContext) -> Vec<(Option<String>, String)> {
+    let handle = cx.window_handle();
+    if !cx.cx.read(|app| app.windows().contains(&handle)) {
+        return Vec::new();
+    }
+    let Some(workspace) = cx.update(|window, cx| {
+        let binding = window.root::<super::CommitWindowView>()?;
+        binding.as_ref().and_then(|view| {
+            view.read(cx)
+                .state
+                .built()
+                .and_then(|built| built.workspace.upgrade())
+        })
+    }) else {
+        return Vec::new();
+    };
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .notification_views()
+            .into_iter()
+            .filter_map(|view| {
+                view.downcast::<crate::branch_operations::branch_notification::BranchNotification>()
+                    .ok()
+            })
+            .map(|notice| {
+                let notice = notice.read(cx).notice();
+                (
+                    notice.title.as_ref().map(|title| title.to_string()),
+                    notice.message.to_string(),
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn a_push_without_a_remote_keeps_its_error_notice_in_the_standalone_window(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_repository(cx);
+    commit_file(FileToCommit {
+        root: &root,
+        name: "a.txt",
+        content: "one\n",
+        message: "base",
+    });
+    write(&root, "a.txt", "two\n");
+
+    let (_editor_cx, mut commit_cx, outcome) = open_standalone(cx, root.clone()).await;
+    wait_for(&mut commit_cx, "the commit button", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds(COMMIT_BUTTON).is_some()
+    })
+    .await;
+    type_message(&mut commit_cx, "Local commit").await;
+    click_when_commit_runs(&mut commit_cx, "Local commit", COMMIT_AND_PUSH_BUTTON).await;
+    let answered = track_outcome(&mut commit_cx, outcome);
+
+    // Wait for the notice itself, or for the window to be gone: a window
+    // that closed at once never shows it, and then the still-open
+    // assertion below is the failure, not this wait.
+    let commit_handle = commit_cx.window_handle();
+    wait_for(&mut commit_cx, "the push failure notice", |cx| {
+        cx.cx.read(|app| !app.windows().contains(&commit_handle))
+            || branch_notices(cx)
+                .iter()
+                .any(|(title, _)| title.as_deref() == Some("Push failed"))
+    })
+    .await;
+    // The window itself is still in the app's window list while the notice
+    // shows, not merely flagged removed: flush parked tasks so a removal
+    // request has been processed by the framework, then the handle must
+    // still be there. Reading the list this way also works when the window
+    // is already gone, so this assertion is the failure, not a helper.
+    commit_cx.run_until_parked();
+    let still_open = commit_cx
+        .cx
+        .read(|cx| cx.windows().contains(&commit_handle));
+    assert!(
+        still_open,
+        "the commit window is still open while its notice shows"
+    );
+    let notices = branch_notices(&mut commit_cx);
+    assert_eq!(
+        notices,
+        vec![(
+            Some("Push failed".to_string()),
+            "No remote available to push to. Add a remote to be able to publish changes."
+                .to_string()
+        )]
+    );
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%s"]),
+        "Local commit",
+        "the commit landed locally"
+    );
+    assert!(
+        answered.borrow().is_none(),
+        "the caller is not told the window closed while its error is still shown"
+    );
+    // Dismissing the notice (its close button) lets the window close.
+    let close = commit_cx
+        .debug_bounds("CLOSE_BUTTON-balloon-close")
+        .expect("the notice can be closed");
+    commit_cx.simulate_click(close.center(), Modifiers::none());
+    wait_for(
+        &mut commit_cx,
+        "the window to close after the notice",
+        |_cx| answered.borrow().is_some(),
+    )
+    .await;
     let _ = directory;
 }
 

@@ -49,7 +49,9 @@ impl Vocab {
             self.rehash(self.index.len() * 2);
         } else {
             let slot = self.slot(word);
-            self.index[slot] = id;
+            if let Some(cell) = self.index.get_mut(slot) {
+                *cell = id;
+            }
         }
         id
     }
@@ -59,17 +61,21 @@ impl Vocab {
         self.shift = 64 - slots.trailing_zeros();
         for id in 0..self.ends.len() as u32 {
             let slot = self.slot(self.word(id));
-            self.index[slot] = id;
+            if let Some(cell) = self.index.get_mut(slot) {
+                *cell = id;
+            }
         }
     }
 
     /// Slot holding `word`, or the empty slot where it would go.
     #[inline]
     fn slot(&self, word: &str) -> usize {
-        let mask = self.index.len() - 1;
-        let mut at = (hash_str(word) >> self.shift) as usize;
+        let mask = self.index.len().saturating_sub(1);
+        let mut at = ((hash_str(word) >> self.shift) as usize) & mask;
         loop {
-            let id = self.index[at];
+            let Some(&id) = self.index.get(at) else {
+                return at;
+            };
             if id == NO_ID || self.word(id) == word {
                 return at;
             }
@@ -95,19 +101,33 @@ impl Vocab {
     /// Word of `id`.
     #[inline]
     pub fn word(&self, id: u32) -> &str {
-        let id = id as usize;
-        let start = if id == 0 {
-            0
+        self.try_word(id).unwrap_or("")
+    }
+
+    /// Word of `id` when it is in range and its span is valid.
+    pub(crate) fn try_word(&self, id: u32) -> Option<&str> {
+        let end = self.end_of(id)?;
+        let start = self.start_of(id)?;
+        (start <= end).then(|| self.text.get(start..end)).flatten()
+    }
+
+    fn end_of(&self, id: u32) -> Option<usize> {
+        let at = usize::try_from(id).ok()?;
+        usize::try_from(*self.ends.get(at)?).ok()
+    }
+
+    fn start_of(&self, id: u32) -> Option<usize> {
+        if id == 0 {
+            Some(0)
         } else {
-            self.ends[id - 1] as usize
-        };
-        &self.text[start..self.ends[id] as usize]
+            self.end_of(id - 1)
+        }
     }
 
     /// Id of `word`.
     #[inline]
     pub fn find(&self, word: &str) -> Option<u32> {
-        let id = self.index[self.slot(word)];
+        let id = *self.index.get(self.slot(word))?;
         (id != NO_ID).then_some(id)
     }
 
@@ -151,29 +171,31 @@ impl Vocab {
     /// Overflow ids of the words starting with `prefix`.
     pub fn overflow_range(&self, prefix: &str) -> &[u32] {
         let lo = self.overflow.partition_point(|&id| self.word(id) < prefix);
-        let len = self.overflow[lo..].partition_point(|&id| self.word(id).starts_with(prefix));
-        &self.overflow[lo..lo + len]
+        let Some(rest) = self.overflow.get(lo..) else {
+            return &[];
+        };
+        let len = rest.partition_point(|&id| self.word(id).starts_with(prefix));
+        rest.get(..len).unwrap_or(&[])
     }
 
     /// This vocabulary with every word in the sorted base, plus the
     /// old-id → new-id map.
     pub fn compacted(&self) -> (Self, Vec<u32>) {
+        let base_len = self.base.min(self.len());
+        let mut sorted: Vec<u32> = (0..base_len as u32)
+            .chain(self.overflow.iter().copied())
+            .collect();
+        sorted.sort_unstable_by(|&a, &b| self.word(a).cmp(self.word(b)).then_with(|| a.cmp(&b)));
         let mut remap = vec![0u32; self.len()];
         let mut next = Self::from_sorted(std::iter::empty());
         next.text.reserve(self.text.len());
         next.ends.reserve(self.len());
-        let (mut a, mut b) = (0usize, 0usize);
-        while a < self.base || b < self.overflow.len() {
-            let take_base = b == self.overflow.len()
-                || (a < self.base && self.word(a as u32) < self.word(self.overflow[b]));
-            let old = if take_base {
-                a += 1;
-                (a - 1) as u32
-            } else {
-                b += 1;
-                self.overflow[b - 1]
-            };
-            remap[old as usize] = next.ends.len() as u32;
+        for (new_id, &old) in sorted.iter().enumerate() {
+            if let Ok(at) = usize::try_from(old)
+                && let Some(cell) = remap.get_mut(at)
+            {
+                *cell = new_id as u32;
+            }
             next.text.push_str(self.word(old));
             next.ends.push(next.text.len() as u32);
         }

@@ -183,6 +183,81 @@ class AgentOutcomesTests(unittest.TestCase):
         self.assertIn("Agent task: 904", report.split("## No job of a task ran")[1])
         self.assertNotIn("label bug", report)
 
+    def test_a_sweep_counts_each_of_its_issues_whoever_has_a_pull_request(self):
+        def job(number, name, conclusion="success", started="2026-12-31T19:00:00Z", attempt=1):
+            return {"id": number, "name": name, "conclusion": conclusion, "run_attempt": attempt, "started_at": started,
+                    "completed_at": started.replace(":00Z", ":30Z"), "steps": [{"name": "Write, review and fix 🙂", "conclusion": conclusion}]}
+
+        merged = [job(61, "Plan"), job(62, "issue-901 / Look for a merge"), job(63, "issue-901 / Merge")]
+        failed = [job(64, "issue-902 / Look for a merge"), job(65, "issue-902 / Round 1 / Write the code", "failure")]
+        # A re-run of the other job repeats this one with its old times.
+        repeated = [one | {"id": one["id"] + 20, "run_attempt": 2} for one in merged[1:]]
+        late = [job(90, "issue-902 / Round 1 / Write the code", "failure", "2026-12-31T20:31:00Z", 2)]
+        pull = {"number": 950, "state": "MERGED", "mergedAt": "2026-12-31T19:20:00Z", "headRefName": "agent/issue-901-7",
+                "body": "", "closingIssuesReferences": [{"number": 901}]}
+        # It closes an issue that no job of the sweep had.
+        other = pull | {"number": 951, "closingIssuesReferences": [{"number": 901}, {"number": 903}]}
+        again = {"8": [job(70, "Plan"), job(71, "issue-902 / Round 1 / Write the code", "failure")]}
+        cancelled = [failed[0], failed[1] | {"conclusion": "cancelled"}]
+        cases = [
+            ("as they come", merged + failed, [pull], {}, {"#901": (1, "merged"), "#902": (1, "not merged")}),
+            ("the other way round", failed[::-1] + merged[::-1], [pull], {}, {"#901": (1, "merged"), "#902": (1, "not merged")}),
+            ("repeated and too late", merged + failed + repeated + late, [pull], {}, {"#901": (1, "merged"), "#902": (1, "not merged")}),
+            ("one of them ran once more", merged + failed, [pull], again, {"#901": (1, "merged"), "#902": (2, "not merged")}),
+            ("one without a job", merged, [other], {}, {"#901": (1, "merged")}),
+            ("one was cancelled", merged + cancelled, [pull], {}, {"#901": (1, "merged")}),
+        ]
+        for name, jobs, pulls, more, expected in cases:
+            with self.subTest(name):
+                runs = [run(7, "Agent task: pickup", "failure"), *[run(int(number), "Agent task: 902", "failure") for number in more]]
+                report = self.report(runs=runs, pulls=pulls, jobs={"7": jobs} | more)
+                rows = self.rows(report)
+                self.assertEqual({issue: row[:2] for issue, row in rows.items()}, expected)
+                attempts = sum(row[0] for row in expected.values())
+                self.assertIn(f"**1 of {len(expected)} issues merged**, {attempts} attempts", report)
+                if "#902" in rows:
+                    self.assertIn("Round 1 / Write the code: Write, review and fix 🙂", rows["#902"][2])
+                self.assertEqual("#902" in report.partition("## Cancelled")[2], name == "one was cancelled")
+
+    def test_a_change_that_waits_for_a_person_is_told_from_one_that_failed(self):
+        def job(number, name, conclusion="success"):
+            return {"id": number, "name": f"issue-901 / {name}", "conclusion": conclusion, "run_attempt": 1, "steps": [],
+                    "started_at": "2026-12-31T19:00:00Z", "completed_at": "2026-12-31T19:10:00Z"}
+
+        policy = "Human review required: https://github.com/o/r/pull/950 touches files that check or build the code 🙂."
+        # What the script said before it had these words.
+        older = "The change isn't merged: it touches files that check or build the code. Somebody has to read it."
+        pull = {"number": 950, "state": "OPEN", "mergedAt": None, "headRefName": "agent/issue-901-7", "body": "",
+                "closingIssuesReferences": [{"number": 901}]}
+        by_hand = pull | {"state": "MERGED", "mergedAt": "2026-12-31T19:40:00Z"}
+        later = pull | {"state": "MERGED", "mergedAt": "2026-12-31T20:31:00Z"}
+        waits, opened = "waits for a person", "only a pull request was asked for"
+        cases = [
+            ("it waits", "Merge", policy, pull, "not merged", waits),
+            ("it waits after a retry", "Merge again", policy, pull, "not merged", waits),
+            ("an older run", "Merge", older, pull, "not merged", waits),
+            ("somebody merged it", "Merge", policy, by_hand, "merged", waits),
+            ("somebody merged it later", "Merge", policy, later, "not merged", waits),
+            ("a merge that GitHub refused", "Merge", "Pull request is not mergeable", pull, "not merged", "Pull request is not mergeable"),
+            ("a lost runner", "Merge", "The hosted runner lost communication", pull, "not merged", "lost communication"),
+            ("no proof", "Merge", "No proof of the bug fix", None, "not merged", "No proof of the bug fix"),
+            ("no round passed", "Merge", "Nothing to merge.", None, "not merged", "Nothing to merge."),
+            ("without a merge", "Merge", None, pull, "not merged", opened),
+        ]
+        for name, title, message, linked, result, reason in cases:
+            with self.subTest(name):
+                jobs = [job(62, "Round 1 / Write the code"), job(63, title, "failure" if message else "success")]
+                notes = {"63": [{"annotation_level": "failure", "message": "Process completed with exit code 1."},
+                                {"annotation_level": "failure", "message": message}]} if message else {}
+                report = self.report(runs=[run(7, "Agent task: 901", "failure" if message else "success")],
+                                     pulls=[linked] if linked else [], jobs={"7": jobs}, annotations=notes)
+                attempts, found, row = self.rows(report)["#901"]
+                self.assertEqual((attempts, found), (1, result))
+                self.assertIn(reason, row)
+                for other in {waits, opened} - {reason}:
+                    self.assertNotIn(other, row)
+                self.assertIn(f"**{int(result == 'merged')} of 1 issues merged**", report)
+
     def test_failed_call_stops_the_report(self):
         for broken in ("run list", "pr list", "/jobs?", "/annotations"):
             with self.subTest(broken=broken):

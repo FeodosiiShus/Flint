@@ -5,3 +5,10 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 status-level = "pass"
 final-status-level = "none"
 failure-output = "immediate"
+
+# The lints UI tests rebuild the lint library (dylint) inside the test on a
+# cold target dir; that alone takes well over the 30s a profile-wide
+# slow-timeout allows on this machine, though the tests themselves take ~1s.
+[[profile.agent.overrides]]
+filter = "test(=tests::ui) or test(=tests::ui_shared_string)"
+slow-timeout = { period = "180s", terminate-after = 1 }

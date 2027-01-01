@@ -112,6 +112,13 @@ export const CODE_RULES = [
     scope: "line",
     fix: "Propagate the error with `?`, log it with `.log_err()`, or handle it in a match arm that uses it, instead of throwing it away.",
   },
+  {
+    name: "update_inside_own_update",
+    tool: "dylint",
+    tests: true,
+    scope: "line",
+    fix: "Use the `this` parameter and the inner `cx` that the `update` closure is given, instead of calling `update` or `read` on the same entity inside it.",
+  },
 ];
 
 export function ruleForCode(code) {

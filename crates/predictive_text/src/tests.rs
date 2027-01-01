@@ -552,6 +552,26 @@ fn measures_latency_and_heap() {
     println!("heap: {:.1} MB", heap as f64 / 1e6);
 }
 
+#[test]
+fn out_of_range_vocabulary_ids_do_not_panic() {
+    // A vocabulary id outside the interning table (as a corrupt snapshot or a
+    // stale session id can supply) must yield no word, not slice the text.
+    let vocab = crate::ngram::model::Model::new(
+        crate::ngram::model::Params::default(),
+        crate::ngram::web::web_prior().expect("the built-in data decodes"),
+    )
+    .vocab;
+    for id in [u32::MAX, vocab.len() as u32, vocab.len() as u32 + 17] {
+        assert_eq!(vocab.word(id), "", "id {id} is out of range");
+    }
+    let known = vocab
+        .find("привіт")
+        .or_else(|| vocab.find("because"))
+        .expect("a common word is interned");
+    assert!(!vocab.word(known).is_empty());
+    assert_eq!(vocab.find("🚀привіт"), None);
+}
+
 /// Goes through the real `NSSpellChecker`, whose first answer can take longer
 /// than the checker waits.
 #[cfg(target_os = "macos")]

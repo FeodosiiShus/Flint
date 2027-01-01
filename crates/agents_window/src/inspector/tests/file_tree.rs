@@ -38,8 +38,8 @@ fn request_tree(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) {
 }
 
 fn tree_width(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) -> gpui::Pixels {
-    inspector.read_with(cx, |inspector, cx| {
-        inspector.file_tree.tree_width_now(px(1400.), cx)
+    inspector.read_with(cx, |_inspector, cx| {
+        crate::inspector::file_tree::size::TreeWidth::at(px(1400.), cx)
     })
 }
 
@@ -634,7 +634,7 @@ async fn created_modified_and_deleted_files_show_a_m_d(cx: &mut TestAppContext) 
         ["added.rs", "modified.rs", "deleted.rs"].map(|name| {
             inspector
                 .file_tree
-                .change_status(&path(name))
+                .status_of(&path(name))
                 .map(crate::inspector::messages::status_letter)
         })
     });
