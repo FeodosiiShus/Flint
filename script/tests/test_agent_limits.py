@@ -71,6 +71,16 @@ class AgentLimitsTest(unittest.TestCase):
         self.git("mv", "crates/one/src/one.rs", "crates/one/src/moved.rs")
         self.assertEqual(self.limits("HEAD"), [])
 
+    def test_a_deleted_file_is_no_finding(self):
+        other = self.file.parent / "other.rs"
+        other.write_text("fn other() {}\n")
+        self.git("add", ".")
+        self.git("commit", "--quiet", "--message", "Two files")
+        other.unlink()
+        call = [str(SCRIPT_DIRECTORY / "agent-limits"), "HEAD"]
+        result = subprocess.run(call, cwd=self.repository, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ""), "whatever it prints goes to the writer as a finding")
+
     def test_it_lists_the_types_of_a_crate_that_are_over_a_limit(self):
         self.assertEqual(self.limits("--types", "crates/one"), [["crates/one/src/one.rs:1", "Old"]])
 
