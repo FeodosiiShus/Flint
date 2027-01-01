@@ -5,6 +5,18 @@ impl AgentThread {
     /// entries.
     pub(in crate::thread) fn reset_transcript(&mut self) -> TranscriptState {
         self.changes.revision += 1;
+        // Work started for the transcript that is leaving must not land in
+        // the one that takes its place. A closing snapshot still being
+        // taken belongs to the transcript that is leaving: dropping it lets
+        // the next session start a turn at once, and its rows are dropped
+        // with the transcript. The prompt deferred for that snapshot is
+        // not dropped here: `leave_session` carries it in
+        // `PreviousSession`, and callers that discard the transcript park
+        // it in the queue first (see `close`).
+        self.turn_files_generation += 1;
+        self.turn_files_tasks.clear();
+        self.turn_files_pending_task = None;
+        self.turn_files_snapshot_pending = false;
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
@@ -14,6 +26,7 @@ impl AgentThread {
             user_images: self.entries.take_user_images(),
             user_image_numbers: self.entries.take_user_image_numbers(),
             attachments: self.entries.take_attachments(),
+            turn_files: self.entries.take_turn_files(),
             entries: self.entries.take(),
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
@@ -49,11 +62,13 @@ impl AgentThread {
 
     pub(in crate::thread) fn restore_transcript(&mut self, state: TranscriptState) {
         self.changes.revision += 1;
+        self.turn_files_generation += 1;
         self.entries.replace(state.entries);
         self.entries.replace_user_images(state.user_images);
         self.entries
             .replace_user_image_numbers(state.user_image_numbers);
         self.entries.replace_attachments(state.attachments);
+        self.entries.replace_turn_files(state.turn_files);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;

@@ -585,11 +585,15 @@ impl Transcript {
             return;
         }
         self.entries.insert(index, entry);
+        self.next_stamp += 1;
+        let stamp = self.next_stamp;
+        self.stamps.insert(index, stamp);
         self.index_all();
         self.user_images = with_room(std::mem::take(&mut self.user_images), index);
         self.user_image_numbers = with_room(std::mem::take(&mut self.user_image_numbers), index);
         self.answer_images = with_room(std::mem::take(&mut self.answer_images), index);
         self.answer_files = with_room(std::mem::take(&mut self.answer_files), index);
+        self.turn_files = with_room(std::mem::take(&mut self.turn_files), index);
         self.tell_again();
     }
 }

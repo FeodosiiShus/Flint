@@ -316,6 +316,9 @@ impl AgentThread {
             .and_then(|text| parse_answer::<ClearAnswer>(&text))
         {
             Ok(answer) => {
+                if let Some(message) = this.turn_files_deferred_turn.take() {
+                    this.queue.push_front(message);
+                }
                 drop(this.reset_transcript());
                 if let Some(tree) = answer.tree {
                     this.omp.extension.tree = Some(tree);

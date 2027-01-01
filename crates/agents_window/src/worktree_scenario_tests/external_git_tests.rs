@@ -414,3 +414,65 @@ async fn worktrees_made_in_a_terminal_show_on_the_start_page_of_a_linked_worktre
     let main = (fixture.app.as_path(), Some("main"));
     worktrees_show_on_the_start_page(&linked, &added, &[main], cx).await;
 }
+
+impl AgentsTest {
+    pub(crate) async fn edit(&mut self, path: &Path, old_text: &str, new_text: &str) {
+        std::fs::write(path, new_text).expect("the file is written");
+        self.launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                    "path": path, "oldText": old_text, "newText": new_text}]}),
+        );
+        self.cx.run_until_parked();
+    }
+
+    pub(super) fn report_command(&mut self, call: &str) {
+        let agent = self.launcher.agent();
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git",
+                "kind": "execute", "status": "in_progress"}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": "completed"}),
+        );
+    }
+
+    /// Waits until both the list above the message field and the Changes tab have these files.
+    pub(crate) async fn expect_changes(&mut self, expected: &[&Path]) {
+        let mut expected = expected
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+        expected.sort();
+        let mut shown = Vec::new();
+        let mut rows = 0;
+        for _ in 0..1000 {
+            self.cx.run_until_parked();
+            shown = self.view.read_with(&self.cx, |this, cx| {
+                let session = this.active_session().expect("a session is active");
+                let files = session.thread.read(cx).changed_diffs();
+                files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .collect::<Vec<_>>()
+            });
+            shown.sort();
+            rows = self
+                .cx
+                .debug_bounds_with_prefix("file-head-file-name")
+                .into_iter()
+                .filter(|(name, _)| name.as_str() == "file-head-file-name")
+                .count();
+            if shown == expected && rows == expected.len() {
+                return;
+            }
+            self.cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        assert_eq!(shown, expected);
+        assert_eq!(rows, expected.len(), "the files in the Changes tab");
+    }
+}

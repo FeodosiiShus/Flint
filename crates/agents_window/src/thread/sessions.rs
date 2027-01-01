@@ -580,6 +580,7 @@ impl AgentThread {
                 self.queue.take()
             },
             opening_prompt: self.opening_prompt.take(),
+            turn_files_deferred_turn: self.turn_files_deferred_turn.take(),
             change,
             title: self.title.clone(),
             title_source: self.title_source,
@@ -749,6 +750,9 @@ impl AgentThread {
                     // What was replayed until then is replayed again by the next
                     // attempt.
                     if this.restored_session.is_some() {
+                        if let Some(message) = this.turn_files_deferred_turn.take() {
+                            this.queue.push_front(message);
+                        }
                         drop(this.reset_transcript());
                     }
                 }
@@ -1704,6 +1708,10 @@ impl AgentThread {
         });
         self.session_is_new = false;
         if let Some(message) = self.opening_prompt.take() {
+            self.queue.push_front(message);
+            self.queue.resume();
+        }
+        if let Some(message) = self.turn_files_deferred_turn.take() {
             self.queue.push_front(message);
             self.queue.resume();
         }
