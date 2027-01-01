@@ -337,7 +337,7 @@ class AgentTaskTest(unittest.TestCase):
             for name, text in branch.items():
                 (repository / name).write_text(text)
             git("commit", "--quiet", "--all", "--message", "The round before")
-            settings["MAIN"] = "HEAD~1"
+            settings.setdefault("MAIN", "HEAD~1")
         if "FAKE_CI" in settings:
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
@@ -476,14 +476,15 @@ class AgentTaskTest(unittest.TestCase):
     def test_the_next_round_goes_on_with_what_is_left(self):
         red = {"Clippy": "error[E0425]: cannot find `a`\n"}
         open_findings = {"review.md": "FAIL\nthe finding of before\n"}
+        self.run_task()
+        reviewed = {"history.md": self.left["history.md"]}
         cases = [
             ("the review isn't satisfied", {"left": open_findings}, "fix review", "the finding of before"),
             ("the review passed and CI is red", {"left": {"review.md": "PASS\n"}, "logs": red}, "fix review", "cannot find `a`"),
             ("it conflicts with main", {"left": {"conflicts": "a/file.rs\n"}}, "fix review", "a/file.rs"),
             ("nobody reviewed it", {}, WHOLE, None),
+            ("it was reviewed, and nothing is left to fix", {"left": reviewed}, WHOLE, None),
         ]
-        self.run_task()
-        reviewed = {"history.md": self.left["history.md"]}
         for name, arguments, expected, told in cases:
             with self.subTest(name):
                 arguments = arguments | {"left": reviewed | arguments["left"]} if told else arguments
