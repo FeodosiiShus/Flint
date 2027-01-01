@@ -1,6 +1,7 @@
-//! Recent-prompt word counts (a topic cache).
+//! Recent-prompt word counts (a topic cache). Split out of `model.rs`,
+//! which the length limit would otherwise overflow.
 
-use super::{model::NONE, structures::FastMap, vocab::Vocab};
+use super::{structures::FastMap, vocab::Vocab};
 
 /// Recent-prompt word counts (a topic cache).
 #[derive(Clone, Default)]
@@ -61,11 +62,15 @@ impl Session {
         suffix.get(..len).unwrap_or(&[])
     }
 
-    pub(super) fn remap(&mut self, remap: &[u32], vocab: &Vocab) {
+    pub(crate) fn remap(&mut self, remap: &[u32], vocab: &Vocab) {
+        // Drop ids with no remap entry exactly as the counts below drop
+        // them: keeping them (as `NONE`) would write an index no word owns
+        // into the next snapshot, whose decode then rejects the whole file.
         for prompt in &mut self.prompts {
-            for id in prompt.iter_mut() {
-                *id = remap.get(*id as usize).copied().unwrap_or(NONE);
-            }
+            *prompt = prompt
+                .iter()
+                .filter_map(|&id| remap.get(id as usize).copied())
+                .collect();
         }
         self.counts = self
             .counts

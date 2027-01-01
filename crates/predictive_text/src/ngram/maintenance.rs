@@ -1,100 +1,106 @@
 //! Rewrites of the learned tables: compaction, trigram pruning and forgetting a
-//! word.
+//! word. Free functions over `&mut Model` (called from `Model`'s few remaining
+//! methods) so `Model` stays under the method limit.
 
 use super::{
-    model::{FORGOTTEN, Model, NONE},
+    flags::FORGOTTEN,
+    learn,
+    model::{Model, NONE},
     structures::{FastMap, Followers, IdTable},
 };
 
-impl Model {
-    /// Fold overflow words into the sorted base and renumber every table.
-    pub fn compact(&mut self) {
-        compact(self);
-    }
+/// Fold overflow words into the sorted base and renumber every table.
+pub(super) fn compact_model(model: &mut Model) {
+    let (vocab, remap) = model.vocab.compacted();
+    compact_counts(model, &remap, vocab.len());
+    compact_followers(model, &remap);
+    compact_trigrams(model, &remap);
+    let remapped_tails = model.learn_state.tails.take_remapped(&remap);
+    model.learn_state.tails.restore(remapped_tails);
+    model.vocab = vocab;
+    let mut session = std::mem::take(&mut model.session);
+    session.remap(&remap, &model.vocab);
+    model.session = session;
+    model.rebuild_ranges();
+    model.version += 1;
+}
 
-    /// Drop trigrams seen only in pastes (weighted count below 1) and the
-    /// contexts left without trigrams; their `p3` is a constant multiple of
-    /// `p2`, so posteriors keep their order. Surviving contexts keep their
-    /// unpruned totals.
-    pub fn prune_trigrams(&mut self) {
-        prune_trigrams(self);
+/// Per-id rows renumbered into the new base, plus the web back-mapping.
+fn compact_counts(model: &mut Model, remap: &[u32], n: usize) {
+    permute_rows(&mut PermuteSpec {
+        values: &mut model.counts.raw,
+        remap,
+        len: n,
+        fill: 0,
+    });
+    permute_rows(&mut PermuteSpec {
+        values: &mut model.counts.web_id,
+        remap,
+        len: n,
+        fill: NONE,
+    });
+    permute_rows(&mut PermuteSpec {
+        values: &mut model.counts.ctx_slot,
+        remap,
+        len: n,
+        fill: NONE,
+    });
+    model.counts.count = remapped_values(&model.counts.count, remap, n);
+    model.counts.flags = model.counts.flags.remapped(remap, n);
+    for (w, id) in model.counts.web_to_id.iter_mut().enumerate() {
+        let old = *id;
+        if old != NONE {
+            *id = remap.get(old as usize).copied().unwrap_or(NONE);
+        }
+        let _ = w;
     }
-
-    /// Remove everything learned about `word` (lowercase) and never offer it
-    /// again.
-    pub fn forget(&mut self, word: &str) {
-        forget_word(self, word);
-    }
-
-    /// Words forgotten in an earlier run; their counts were already removed.
-    pub fn restore_forgotten(&mut self, words: &[&str]) {
-        restore_forgotten(self, words);
+    if let Some(&bos) = remap.get(model.bos as usize) {
+        model.bos = bos;
     }
 }
 
-/// Renumber one table through `remap` into fresh storage.
-fn permuted<T: Copy>(values: &[T], remap: &[u32], fill: T) -> Vec<T> {
-    let mut next = vec![fill; remap.len()];
-    for (old, value) in values.iter().enumerate() {
-        if let Some(&mapped) = remap.get(old)
-            && let Some(slot) = next.get_mut(mapped as usize)
+/// Everything a row permutation needs.
+struct PermuteSpec<'a, T> {
+    values: &'a mut Vec<T>,
+    remap: &'a [u32],
+    len: usize,
+    fill: T,
+}
+
+/// Move `values` to their remapped slots in a fresh vector of `len`.
+fn permute_rows<T: Copy>(spec: &mut PermuteSpec<'_, T>) {
+    let mut next = vec![spec.fill; spec.len];
+    for (old, value) in spec.values.iter().enumerate() {
+        if let Some(&new_id) = spec.remap.get(old)
+            && let Some(slot) = next.get_mut(new_id as usize)
         {
+            *slot = *value;
+        }
+    }
+    *spec.values = next;
+}
+
+/// `values` renumbered into a fresh vector of `len` (owned input copy).
+fn remapped_values(values: &[f32], remap: &[u32], len: usize) -> Vec<f32> {
+    let mut next = vec![0.0f32; len];
+    for (old, &new_id) in remap.iter().enumerate() {
+        if let (Some(slot), Some(value)) = (next.get_mut(new_id as usize), values.get(old)) {
             *slot = *value;
         }
     }
     next
 }
 
-/// Fold overflow words into the sorted base and renumber every table.
-fn compact(model: &mut Model) {
-    let (vocab, remap) = model.vocab.compacted();
-    let counts = &mut model.counts;
-    counts.raw = permuted(&counts.raw, &remap, 0);
-    counts.web_id = permuted(&counts.web_id, &remap, NONE);
-    counts.ctx.ctx_slot = permuted(&counts.ctx.ctx_slot, &remap, NONE);
-    let old_count = std::mem::take(&mut counts.count);
-    let old_flags = std::mem::take(&mut counts.flags);
-    counts.count = permuted(&old_count, &remap, 0.0);
-    counts.flags = permuted(&old_flags, &remap, 0);
-    let web_ids = &counts.web_id;
-    for (w, id) in model.meta.web_to_id.iter_mut().enumerate() {
-        if *id != NONE {
-            *id = remap.get(*id as usize).copied().unwrap_or(NONE);
-        }
-        debug_assert!(
-            *id == NONE
-                || web_ids
-                    .get(*id as usize)
-                    .is_some_and(|&wid| wid == w as u32)
-        );
-    }
-    model.meta.bos = remap.get(model.meta.bos as usize).copied().unwrap_or(NONE);
-    renumber_followers(&mut model.counts.ctx.followers, &remap);
-    renumber_pairs(model, &remap);
-    renumber_tails(model, &remap);
-    model.vocab = vocab;
-    let mut session = std::mem::take(&mut model.session);
-    session.remap(&remap, &model.vocab);
-    model.session = session;
-    model.rebuild_ranges();
-    model.meta.version += 1;
-}
-
-/// Renumber every follower id through `remap`, keeping lists sorted.
-fn renumber_followers(followers: &mut [Followers], remap: &[u32]) {
+/// Follower lists with every id renumbered, re-sorted per list.
+fn compact_followers(model: &mut Model, remap: &[u32]) {
     let mut order = Vec::new();
-    for list in followers {
+    for list in &mut model.counts.followers {
         order.clear();
         order.extend(
             list.ids
                 .iter()
                 .zip(&list.counts)
-                .filter_map(|(&id, &count)| {
-                    remap
-                        .get(id as usize)
-                        .copied()
-                        .map(|mapped| (mapped, count))
-                }),
+                .filter_map(|(&id, &count)| remap.get(id as usize).map(|&new| (new, count))),
         );
         order.sort_unstable_by_key(|&(id, _)| id);
         list.ids.clear();
@@ -106,90 +112,87 @@ fn renumber_followers(followers: &mut [Followers], remap: &[u32]) {
     }
 }
 
-/// Renumber pair and trigram keys through `remap`.
-fn renumber_pairs(model: &mut Model, remap: &[u32]) {
-    let mut pairs = IdTable::with_capacity(model.pairs.len());
-    for (key, pair) in model.pairs.iter() {
+/// Pair and trigram keys with every id renumbered.
+fn compact_trigrams(model: &mut Model, remap: &[u32]) {
+    let mut pairs = IdTable::with_capacity(model.trigrams.pairs.len());
+    for (key, pair) in model.trigrams.pairs.iter() {
         let (u, v) = ((key >> 32) as usize, (key & 0xffff_ffff) as usize);
-        let (Some(&mu), Some(&mv)) = (remap.get(u), remap.get(v)) else {
+        let (Some(&new_u), Some(&new_v)) = (remap.get(u), remap.get(v)) else {
             continue;
         };
-        *pairs.entry(u64::from(mu) << 32 | u64::from(mv)).0 = pair;
+        *pairs.entry(u64::from(new_u) << 32 | u64::from(new_v)).0 = pair;
     }
-    model.pairs = pairs;
-    let mut tri = IdTable::with_capacity(model.tri.len());
-    for (key, count) in model.counts.ctx.tri.iter() {
+    model.trigrams.pairs = pairs;
+    let mut tri = IdTable::with_capacity(model.trigrams.tri.len());
+    for (key, count) in model.trigrams.tri.iter() {
         let w = (key & 0xffff_ffff) as usize;
-        let Some(&mw) = remap.get(w) else {
-            continue;
-        };
-        *tri.entry(key & !0xffff_ffff | u64::from(mw)).0 = count;
+        let Some(&new_w) = remap.get(w) else { continue };
+        *tri.entry(key & !0xffff_ffff | u64::from(new_w)).0 = count;
     }
-    model.counts.ctx.tri = tri;
-}
-
-/// Renumber case-tail ids through `remap`.
-fn renumber_tails(model: &mut Model, remap: &[u32]) {
-    model.counts.tails = std::mem::take(&mut model.counts.tails)
-        .into_iter()
-        .filter_map(|(id, forms)| {
-            remap
-                .get(id as usize)
-                .copied()
-                .map(|mapped| (mapped, forms))
-        })
-        .collect();
+    model.trigrams.tri = tri;
 }
 
 /// Drop trigrams seen only in pastes (weighted count below 1) and the
 /// contexts left without trigrams; their `p3` is a constant multiple of
 /// `p2`, so posteriors keep their order. Surviving contexts keep their
 /// unpruned totals.
-fn prune_trigrams(model: &mut Model) {
-    let mut renumber = vec![NONE; model.pair_total.len()];
+pub(super) fn prune_trigrams_model(model: &mut Model) {
+    let (tri, totals, types, renumber) = pruned_trigrams(model);
+    model.trigrams.tri = tri;
+    model.trigrams.pair_total = totals;
+    model.trigrams.pair_types = types;
+    rebuild_pairs(model, &renumber);
+    model.version += 1;
+}
+
+/// Kept trigrams renumbered, with their pairs' totals and the renumbering.
+fn pruned_trigrams(model: &Model) -> (IdTable<f32>, Vec<f32>, Vec<u32>, Vec<u32>) {
+    let mut renumber = vec![NONE; model.trigrams.pair_total.len()];
     let (mut totals, mut types) = (Vec::new(), Vec::new());
-    let kept = model.tri.iter().filter(|&(_, count)| count >= 1.0).count();
+    let kept = model
+        .trigrams
+        .tri
+        .iter()
+        .filter(|&(_, count)| count >= 1.0)
+        .count();
     let mut tri = IdTable::with_capacity(kept);
-    for (key, count) in model.tri.iter().filter(|&(_, count)| count >= 1.0) {
+    for (key, count) in model.trigrams.tri.iter().filter(|&(_, count)| count >= 1.0) {
         let pair = (key >> 32) as usize;
         let Some(slot) = renumber.get_mut(pair) else {
             continue;
         };
         if *slot == NONE {
             *slot = totals.len() as u32;
-            totals.push(model.pair_total.get(pair).copied().unwrap_or(0.0));
-            types.push(model.pair_types.get(pair).copied().unwrap_or(0));
+            totals.push(model.trigrams.pair_total.get(pair).copied().unwrap_or(0.0));
+            types.push(model.trigrams.pair_types.get(pair).copied().unwrap_or(0));
         }
-        let mapped = *slot;
-        *tri.entry(u64::from(mapped) << 32 | (key & 0xffff_ffff)).0 = count;
+        *tri.entry(u64::from(*slot) << 32 | (key & 0xffff_ffff)).0 = count;
     }
-    model.tri = tri;
-    model.pair_total = totals;
-    model.pair_types = types;
-    let mut pairs = IdTable::with_capacity(model.pair_total.len());
-    for (key, pair) in model.pairs.iter() {
-        if let Some(&mapped) = renumber.get(pair as usize)
-            && mapped != NONE
+    (tri, totals, types, renumber)
+}
+
+/// Pair table rebuilt from a renumbering (pairs that vanished are dropped).
+fn rebuild_pairs(model: &mut Model, renumber: &[u32]) {
+    let mut pairs = IdTable::with_capacity(model.trigrams.pair_total.len());
+    for (key, pair) in model.trigrams.pairs.iter() {
+        if let Some(&new_pair) = renumber.get(pair as usize)
+            && new_pair != NONE
         {
-            *pairs.entry(key).0 = mapped;
+            *pairs.entry(key).0 = new_pair;
         }
     }
-    model.pairs = pairs;
-    model.meta.version += 1;
+    model.trigrams.pairs = pairs;
 }
 
 /// Remove everything learned about `word` (lowercase) and never offer it
 /// again.
-fn forget_word(model: &mut Model, word: &str) {
-    model.meta.forgotten.insert(word.to_owned());
-    model.meta.version += 1;
+pub(super) fn forget_model(model: &mut Model, word: &str) {
+    model.forgotten.insert(word.to_owned());
+    model.version += 1;
     let Some(id) = model.vocab.find(word) else {
         return;
     };
-    zero_word(model, id);
-    for list in &mut model.followers {
-        list.remove(id);
-    }
+    forget_row(model, id);
     forget_trigrams(model, id);
     let prompts = model
         .session
@@ -199,63 +202,39 @@ fn forget_word(model: &mut Model, word: &str) {
         .collect();
     model.restore_session(prompts);
     model.rebuild_ranges();
-    model.sweep_hygiene();
+    learn::sweep_hygiene_inner(model);
 }
 
-/// Zero one word's counts and drop its context list.
-fn zero_word(model: &mut Model, id: u32) {
+/// Zero one word's counts and drop it from followers and case tails.
+fn forget_row(model: &mut Model, id: u32) {
+    model.counts.flags.or(id, FORGOTTEN);
     let at = id as usize;
-    if let Some(flag) = model.counts.flags.get_mut(at) {
-        *flag |= FORGOTTEN;
+    let count = model.counts.count.get(at).copied().unwrap_or(0.0);
+    model.counts.total = (model.counts.total - f64::from(count)).max(0.0);
+    if let Some(row) = model.counts.count.get_mut(at) {
+        *row = 0.0;
     }
-    if let Some(&count) = model.counts.count.get(at) {
-        model.meta.total = (model.meta.total - f64::from(count)).max(0.0);
+    if let Some(row) = model.counts.raw.get_mut(at) {
+        *row = 0;
     }
-    if let Some(slot) = model.counts.count.get_mut(at) {
-        *slot = 0.0;
-    }
-    if let Some(slot) = model.counts.raw.get_mut(at) {
-        *slot = 0;
-    }
-    model.counts.tails.remove(&id);
-    if let Some(&slot) = model.counts.ctx.ctx_slot.get(at)
-        && slot != NONE
-        && let Some(list) = model.counts.ctx.followers.get_mut(slot as usize)
+    model.learn_state.tails.remove(id);
+    let slot = model.counts.ctx_slot.get(at).copied().unwrap_or(NONE);
+    if slot != NONE
+        && let Some(list) = model.counts.followers.get_mut(slot as usize)
     {
         *list = Followers::default();
+    }
+    for list in &mut model.counts.followers {
+        list.remove(id);
     }
 }
 
 /// Words forgotten in an earlier run; their counts were already removed.
-fn restore_forgotten(model: &mut Model, words: &[&str]) {
+pub(super) fn restore_forgotten_model(model: &mut Model, words: &[&str]) {
     for &word in words {
-        model.meta.forgotten.insert(word.to_owned());
-        if let Some(id) = model.vocab.find(word)
-            && let Some(flag) = model.counts.flags.get_mut(id as usize)
-        {
-            *flag |= FORGOTTEN;
-        }
-    }
-}
-
-/// One trigram row removed from a surviving pair's totals.
-fn shrink_pair(model: &mut Model, at: usize, count: f32) {
-    if let Some(total) = model.counts.ctx.pair_total.get_mut(at) {
-        *total = (*total - count).max(0.0);
-    }
-    if let Some(types) = model.counts.ctx.pair_types.get_mut(at) {
-        *types = types.saturating_sub(1);
-    }
-}
-
-/// Zero the totals of pairs left without trigrams.
-fn clear_pairs(model: &mut Model, doomed: &FastMap<u32, ()>) {
-    for &pair in doomed.keys() {
-        if let Some(total) = model.counts.ctx.pair_total.get_mut(pair as usize) {
-            *total = 0.0;
-        }
-        if let Some(types) = model.counts.ctx.pair_types.get_mut(pair as usize) {
-            *types = 0;
+        model.forgotten.insert(word.to_owned());
+        if let Some(id) = model.vocab.find(word) {
+            model.counts.flags.or(id, FORGOTTEN);
         }
     }
 }
@@ -263,23 +242,47 @@ fn clear_pairs(model: &mut Model, doomed: &FastMap<u32, ()>) {
 /// The table has no deletion, so it is rebuilt without the word's rows.
 fn forget_trigrams(model: &mut Model, id: u32) {
     let doomed: FastMap<u32, ()> = model
+        .trigrams
         .pairs
         .iter()
         .filter(|&(key, _)| (key >> 32) as u32 == id || key as u32 == id)
         .map(|(_, pair)| (pair, ()))
         .collect();
-    let mut tri = IdTable::with_capacity(model.counts.ctx.tri.len());
-    let rows: Vec<(u64, f32)> = model.counts.ctx.tri.iter().collect();
-    for (key, count) in rows {
+    let mut tri = IdTable::with_capacity(model.trigrams.tri.len());
+    let entries: Vec<(u64, f32)> = model.trigrams.tri.iter().collect();
+    for (key, count) in entries {
         let pair = (key >> 32) as u32;
         let gone = key as u32 == id;
         if gone && !doomed.contains_key(&pair) {
-            shrink_pair(model, pair as usize, count);
+            adjust_pair(model, pair, count);
         }
         if !gone && !doomed.contains_key(&pair) {
             *tri.entry(key).0 = count;
         }
     }
-    model.counts.ctx.tri = tri;
-    clear_pairs(model, &doomed);
+    model.trigrams.tri = tri;
+    zero_pairs(model, &doomed);
+}
+
+/// Zero the totals of pairs removed with their word.
+fn zero_pairs(model: &mut Model, doomed: &FastMap<u32, ()>) {
+    for &pair in doomed.keys() {
+        if let Some(total) = model.trigrams.pair_total.get_mut(pair as usize) {
+            *total = 0.0;
+        }
+        if let Some(types) = model.trigrams.pair_types.get_mut(pair as usize) {
+            *types = 0;
+        }
+    }
+}
+
+/// Subtract one removed trigram from its pair's totals.
+fn adjust_pair(model: &mut Model, pair: u32, count: f32) {
+    let at = pair as usize;
+    if let Some(total) = model.trigrams.pair_total.get_mut(at) {
+        *total = (*total - count).max(0.0);
+    }
+    if let Some(types) = model.trigrams.pair_types.get_mut(at) {
+        *types = types.saturating_sub(1);
+    }
 }

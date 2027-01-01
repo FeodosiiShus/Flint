@@ -153,239 +153,307 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Which ids survive into the snapshot, and each pair's key. Everything the
+/// snapshot writes about a word keeps that word.
+struct Kept {
+    keep: Vec<bool>,
+    pair_keys: Vec<u64>,
+}
+
+impl Kept {
+    fn of(model: &Model) -> Self {
+        let n = model.vocab.len();
+        let mut keep = vec![false; n];
+        for (id, kept) in keep.iter_mut().enumerate() {
+            *kept = model.counts.count.get(id).is_some_and(|&c| c > 0.0)
+                || model.counts.raw.get(id).is_some_and(|&r| r > 0)
+                || model
+                    .counts
+                    .ctx_slot
+                    .get(id)
+                    .is_some_and(|&slot| slot != NONE);
+        }
+        mark(
+            &mut keep,
+            model.counts.followers.iter().flat_map(|list| &list.ids),
+        );
+        let mut pair_keys = vec![0u64; model.trigrams.pair_total.len()];
+        for (key, pair) in model.trigrams.pairs.iter() {
+            if let Some(slot) = pair_keys.get_mut(pair as usize) {
+                *slot = key;
+            }
+            mark_pair(&mut keep, key);
+        }
+        for (key, _) in model.trigrams.tri.iter() {
+            mark_pair(&mut keep, key);
+        }
+        mark(&mut keep, model.learn_state.tails.ids());
+        mark(&mut keep, model.session.prompts.iter().flatten());
+        Self { keep, pair_keys }
+    }
+}
+
+/// Mark ids kept (unknown ids are ignored: they name no word to write).
+fn mark<'a>(keep: &mut [bool], ids: impl Iterator<Item = &'a u32>) {
+    for &id in ids {
+        if let Some(slot) = keep.get_mut(id as usize) {
+            *slot = true;
+        }
+    }
+}
+
+/// Mark both words of a pair key.
+fn mark_pair(keep: &mut [bool], key: u64) {
+    for id in [(key >> 32) as usize, (key & 0xffff_ffff) as usize] {
+        if let Some(slot) = keep.get_mut(id) {
+            *slot = true;
+        }
+    }
+}
+
 /// Serialize `model`'s learned state.
 ///
 /// # Errors
 /// Returns an error when compression fails.
 pub fn encode(model: &Model) -> anyhow::Result<Vec<u8>> {
-    let n = model.vocab.len();
-    let (keep, pair_keys) = kept_words(model, n);
-    let mut index = vec![NONE; n];
+    let kept = Kept::of(model);
+    let index = kept.index();
     let mut out = MAGIC.to_vec();
     out.extend_from_slice(&VERSION.to_le_bytes());
-    let mut encoder = zstd::stream::Encoder::new(out, 3)?;
-    encoder.include_checksum(true)?;
     let mut w = Writer {
-        encoder,
+        encoder: zstd::stream::Encoder::new(out, 3)?,
         buf: Vec::with_capacity(1 << 16),
         error: None,
     };
-    w.f64(model.meta.total);
-    w.len(keep.iter().filter(|&&k| k).count());
-    write_words(
+    w.encoder.include_checksum(true)?;
+    w.f64(model.counts.total);
+    let ctx = EncodeCtx {
         model,
-        &mut KeptWords {
-            keep: &keep,
-            index: &mut index,
-        },
-        &mut w,
-    );
-    write_contexts(model, &index, &mut w);
-    write_pairs(
-        model,
-        &PairWrite {
-            pair_keys: &pair_keys,
-            index: &index,
-        },
-        &mut w,
-    );
-    write_tris(model, &index, &mut w);
-    write_tails(model, &index, &mut w);
-    write_session_words(model, &index, &mut w);
-    w.len(model.meta.forgotten.len());
-    for word in &model.meta.forgotten {
+        kept: &kept,
+        index: &index,
+        w: &mut w,
+    };
+    let mut ctx = ctx;
+    ctx.write_words();
+    ctx.write_contexts();
+    ctx.write_pairs();
+    ctx.write_trigrams();
+    ctx.write_tails();
+    ctx.write_session();
+    w.len(model.forgotten.len());
+    for word in &model.forgotten {
         w.text(word);
     }
     w.finish()
 }
 
-/// Ids worth keeping in a snapshot, and the pair keys in pair order.
-fn kept_words(model: &Model, n: usize) -> (Vec<bool>, Vec<u64>) {
-    let mut keep = vec![false; n];
-    for (id, kept) in keep.iter_mut().enumerate() {
-        *kept = model.counts.count.get(id).is_some_and(|&c| c > 0.0)
-            || model.counts.raw.get(id).is_some_and(|&r| r > 0)
-            || model
-                .counts
-                .ctx
-                .ctx_slot
-                .get(id)
-                .is_some_and(|&s| s != NONE);
-    }
-    mark_follower_words(model, &mut keep);
-    let pair_keys = pair_keys_of(model, &mut keep);
-    mark_trigram_words(model, &mut keep);
-    mark_session_words(model, &mut keep);
-    (keep, pair_keys)
-}
-
-fn mark_one(keep: &mut [bool], id: usize) {
-    if let Some(slot) = keep.get_mut(id) {
-        *slot = true;
-    }
-}
-
-/// Follower ids are kept too.
-fn mark_follower_words(model: &Model, keep: &mut [bool]) {
-    for list in &model.counts.ctx.followers {
-        for &id in &list.ids {
-            mark_one(keep, id as usize);
-        }
-    }
-}
-
-/// Pair keys in pair order; their words are kept too.
-fn pair_keys_of(model: &Model, keep: &mut [bool]) -> Vec<u64> {
-    let mut pair_keys = vec![0u64; model.pair_total.len()];
-    for (key, pair) in model.pairs.iter() {
-        if let Some(slot) = pair_keys.get_mut(pair as usize) {
-            *slot = key;
-        }
-        mark_one(keep, (key >> 32) as usize);
-        mark_one(keep, (key & 0xffff_ffff) as usize);
-    }
-    pair_keys
-}
-
-/// Trigram words and case tails are kept too.
-fn mark_trigram_words(model: &Model, keep: &mut [bool]) {
-    for (key, _) in model.tri.iter() {
-        mark_one(keep, (key & 0xffff_ffff) as usize);
-    }
-    for &id in model.counts.tails.keys() {
-        mark_one(keep, id as usize);
-    }
-}
-
-fn mark_session_words(model: &Model, keep: &mut [bool]) {
-    for prompt in &model.session.prompts {
-        for &id in prompt {
-            mark_one(keep, id as usize);
-        }
-    }
-}
-
-/// Kept words with the index assigned to each.
-struct KeptWords<'a> {
-    keep: &'a [bool],
-    index: &'a mut [u32],
-}
-
-/// Kept words with their counts, and the index assigned to each.
-fn write_words(model: &Model, kept: &mut KeptWords<'_>, w: &mut Writer) {
-    let (keep, index) = (kept.keep, &mut *kept.index);
-    let mut next = 0u32;
-    for (id, &kept) in keep.iter().enumerate() {
-        if kept {
-            if let Some(slot) = index.get_mut(id) {
-                *slot = next;
+impl Kept {
+    /// Snapshot index per vocabulary id (`NONE` when not kept).
+    fn index(&self) -> Vec<u32> {
+        let mut index = vec![NONE; self.keep.len()];
+        let mut next = 0u32;
+        for (id, &kept) in self.keep.iter().enumerate() {
+            if kept {
+                if let Some(slot) = index.get_mut(id) {
+                    *slot = next;
+                }
+                next += 1;
             }
-            next += 1;
-            w.text(model.vocab.word(id as u32));
-            w.f32(model.counts.count.get(id).copied().unwrap_or(0.0));
-            w.u32(model.counts.raw.get(id).copied().unwrap_or(0));
         }
+        index
     }
 }
 
-/// Context follower lists, as stored.
-fn write_contexts(model: &Model, index: &[u32], w: &mut Writer) {
-    let contexts: Vec<(usize, &Followers)> = (0..model.vocab.len())
-        .filter_map(|id| {
-            let slot = model.counts.ctx.ctx_slot.get(id).copied()?;
-            (slot != NONE)
-                .then(|| model.counts.ctx.followers.get(slot as usize))
-                .flatten()
-                .map(|list| (id, list))
-        })
-        .collect();
-    w.len(contexts.len());
-    for (id, list) in contexts {
-        w.u32(index.get(id).copied().unwrap_or(NONE));
-        w.len(list.ids.len());
-        for (&follower, &count) in list.ids.iter().zip(&list.counts) {
-            w.u32(index.get(follower as usize).copied().unwrap_or(NONE));
+/// Everything snapshot writing needs besides the writer itself.
+struct EncodeCtx<'a> {
+    model: &'a Model,
+    kept: &'a Kept,
+    index: &'a [u32],
+    w: &'a mut Writer,
+}
+
+impl EncodeCtx<'_> {
+    /// Write the kept words with their counts.
+    fn write_words(&mut self) {
+        let model = self.model;
+        let w = &mut *self.w;
+        w.len(self.kept.keep.iter().filter(|&&k| k).count());
+        for id in 0..model.vocab.len() {
+            if self.kept.keep.get(id).copied().unwrap_or(false) {
+                w.text(model.vocab.word(id as u32));
+                w.f32(model.counts.count.get(id).copied().unwrap_or(0.0));
+                w.u32(model.counts.raw.get(id).copied().unwrap_or(0));
+            }
+        }
+    }
+
+    /// Write follower contexts and their lists.
+    fn write_contexts(&mut self) {
+        let model = self.model;
+        let index = self.index;
+        let w = &mut *self.w;
+        let contexts: Vec<(usize, &Followers)> = (0..model.vocab.len())
+            .filter(|&id| {
+                model
+                    .counts
+                    .ctx_slot
+                    .get(id)
+                    .is_some_and(|&slot| slot != NONE)
+            })
+            .filter_map(|id| {
+                let slot = model.counts.ctx_slot.get(id).copied()?;
+                model
+                    .counts
+                    .followers
+                    .get(slot as usize)
+                    .map(|list| (id, list))
+            })
+            .collect();
+        w.len(contexts.len());
+        for (id, list) in contexts {
+            w.u32(index.get(id).copied().unwrap_or(NONE));
+            w.len(list.ids.len());
+            for (&follower, &count) in list.ids.iter().zip(&list.counts) {
+                w.u32(index.get(follower as usize).copied().unwrap_or(NONE));
+                w.f32(count);
+            }
+        }
+    }
+
+    /// Write pair keys with their totals.
+    fn write_pairs(&mut self) {
+        let model = self.model;
+        let index = self.index;
+        let w = &mut *self.w;
+        w.len(self.kept.pair_keys.len());
+        for (pair, &key) in self.kept.pair_keys.iter().enumerate() {
+            w.u32(index.get((key >> 32) as usize).copied().unwrap_or(NONE));
+            w.u32(
+                index
+                    .get((key & 0xffff_ffff) as usize)
+                    .copied()
+                    .unwrap_or(NONE),
+            );
+            w.f32(model.trigrams.pair_total.get(pair).copied().unwrap_or(0.0));
+            w.u32(model.trigrams.pair_types.get(pair).copied().unwrap_or(0));
+        }
+    }
+
+    /// Write trigram counts.
+    fn write_trigrams(&mut self) {
+        let model = self.model;
+        let index = self.index;
+        let w = &mut *self.w;
+        w.len(model.trigrams.tri.len());
+        for (key, count) in model.trigrams.tri.iter() {
+            w.u32((key >> 32) as u32);
+            w.u32(
+                index
+                    .get((key & 0xffff_ffff) as usize)
+                    .copied()
+                    .unwrap_or(NONE),
+            );
             w.f32(count);
         }
     }
-}
 
-/// Pair keys with their word indexes, as stored.
-struct PairWrite<'a> {
-    pair_keys: &'a [u64],
-    index: &'a [u32],
-}
-
-/// Pair totals, as stored.
-fn write_pairs(model: &Model, pairs: &PairWrite<'_>, w: &mut Writer) {
-    let (pair_keys, index) = (pairs.pair_keys, pairs.index);
-    w.len(pair_keys.len());
-    for (pair, &key) in pair_keys.iter().enumerate() {
-        w.u32(index.get((key >> 32) as usize).copied().unwrap_or(NONE));
-        w.u32(
-            index
-                .get((key & 0xffff_ffff) as usize)
-                .copied()
-                .unwrap_or(NONE),
-        );
-        w.f32(model.pair_total.get(pair).copied().unwrap_or(0.0));
-        w.u32(model.pair_types.get(pair).copied().unwrap_or(0));
-    }
-}
-
-/// Trigram counts, as stored.
-fn write_tris(model: &Model, index: &[u32], w: &mut Writer) {
-    w.len(model.tri.len());
-    for (key, count) in model.tri.iter() {
-        w.u32((key >> 32) as u32);
-        w.u32(
-            index
-                .get((key & 0xffff_ffff) as usize)
-                .copied()
-                .unwrap_or(NONE),
-        );
-        w.f32(count);
-    }
-}
-
-/// Seen case tails, as stored.
-fn write_tails(model: &Model, index: &[u32], w: &mut Writer) {
-    w.len(model.counts.tails.len());
-    for (&id, forms) in &model.counts.tails {
-        w.u32(index.get(id as usize).copied().unwrap_or(NONE));
-        w.len(forms.len());
-        for (form, count) in forms {
-            w.text(form);
-            w.f32(*count);
-        }
-    }
-}
-
-/// Session prompts, as stored.
-fn write_session_words(model: &Model, index: &[u32], w: &mut Writer) {
-    w.len(model.session.prompts.len());
-    for prompt in &model.session.prompts {
-        w.len(prompt.len());
-        for &id in prompt {
+    /// Write case tails.
+    fn write_tails(&mut self) {
+        let model = self.model;
+        let index = self.index;
+        let w = &mut *self.w;
+        w.len(model.learn_state.tails.len());
+        for (&id, forms) in model.learn_state.tails.iter() {
             w.u32(index.get(id as usize).copied().unwrap_or(NONE));
+            w.len(forms.len());
+            for (form, count) in forms {
+                w.text(form);
+                w.f32(*count);
+            }
+        }
+    }
+
+    /// Write session prompts.
+    fn write_session(&mut self) {
+        let model = self.model;
+        let index = self.index;
+        let w = &mut *self.w;
+        w.len(model.session.prompts.len());
+        for prompt in &model.session.prompts {
+            w.len(prompt.len());
+            for &id in prompt {
+                w.u32(index.get(id as usize).copied().unwrap_or(NONE));
+            }
         }
     }
 }
 
-/// Magic and version of a snapshot.
+/// Restore a model from a snapshot.
+///
+/// # Errors
+/// Returns an error for an unknown magic or version, or a corrupt payload.
+pub fn decode(bytes: &[u8], params: Params, web: &'static WebPrior) -> anyhow::Result<Model> {
+    check_header(bytes)?;
+    let payload =
+        zstd::decode_all(bytes.get(12..).unwrap_or(&[])).context("corrupt n-gram snapshot")?;
+    let mut r = Reader {
+        bytes: &payload,
+        at: 0,
+    };
+    let (mut model, map) = restored_model(&mut r, params, web)?;
+    read_model_sections(&mut r, &mut model, &map)?;
+    let (prompts, forgotten) = read_rest(&mut r, &map)?;
+    ensure!(r.at == payload.len(), "trailing bytes in n-gram snapshot");
+    finish_model(&mut model, prompts, &forgotten);
+    Ok(model)
+}
+
+/// Contexts, pairs, trigrams and tails, in snapshot order.
+fn read_model_sections(r: &mut Reader<'_>, model: &mut Model, map: &[u32]) -> anyhow::Result<()> {
+    read_contexts(r, model, map)?;
+    let n_pairs = read_pairs(r, model, map)?;
+    let mut tri_ctx = DecodeCtx {
+        model,
+        map,
+        n_pairs,
+    };
+    tri_ctx.read_trigrams(r)?;
+    read_tails(r, model, map)
+}
+
+/// Session, ranges, hygiene and forgotten words, restored on the model.
+fn finish_model(model: &mut Model, prompts: Vec<Vec<u32>>, forgotten: &[&str]) {
+    model.restore_session(prompts);
+    model.rebuild_ranges();
+    model.sweep_hygiene();
+    model.restore_forgotten(forgotten);
+}
+
+/// Model skeleton with word rows applied, and the snapshot index map.
+fn restored_model(
+    r: &mut Reader<'_>,
+    params: Params,
+    web: &'static WebPrior,
+) -> anyhow::Result<(Model, Vec<u32>)> {
+    let total = r.f64()?;
+    let words = read_words(r)?;
+    let mut model = Model::with_words(params, web, words.iter().map(|&(word, ..)| word).collect());
+    model.counts.total = total;
+    let map = fill_words(&mut model, &words)?;
+    Ok((model, map))
+}
+
+/// Magic and version of the snapshot frame.
 fn check_header(bytes: &[u8]) -> anyhow::Result<()> {
     ensure!(
-        bytes.len() >= 12 && bytes.get(..8) == Some(MAGIC.as_slice()),
+        bytes.len() >= 12 && &bytes[..8] == MAGIC,
         "not an n-gram snapshot"
     );
-    let head = bytes.get(..12).context("not an n-gram snapshot")?;
-    let v = head.get(8..12).context("not an n-gram snapshot")?;
-    let version = u32::from_le_bytes([
-        *v.get(0).unwrap_or(&0),
-        *v.get(1).unwrap_or(&0),
-        *v.get(2).unwrap_or(&0),
-        *v.get(3).unwrap_or(&0),
-    ]);
+    let version_bytes: [u8; 4] = bytes
+        .get(8..12)
+        .and_then(|slice| slice.try_into().ok())
+        .unwrap_or_default();
+    let version = u32::from_le_bytes(version_bytes);
     ensure!(
         version == VERSION,
         "unsupported n-gram snapshot version {version} (expected {VERSION})"
@@ -393,148 +461,126 @@ fn check_header(bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Words and counts at the head of a snapshot.
-fn decode_words(
-    r: &mut Reader<'_>,
-    params: Params,
-    web: &'static WebPrior,
-) -> anyhow::Result<(Model, Vec<u32>)> {
-    let total = r.f64()?;
+/// `(word, count, raw)` rows of the snapshot.
+fn read_words<'a>(r: &mut Reader<'a>) -> anyhow::Result<Vec<(&'a str, f32, u32)>> {
     let n_words = r.len(10)?;
     let mut words = Vec::with_capacity(n_words);
     for _ in 0..n_words {
         words.push((r.text()?, r.f32()?, r.u32()?));
     }
-    let mut model = Model::with_words(params, web, words.iter().map(|&(word, ..)| word).collect());
-    model.meta.total = total;
-    let map = word_map(&mut model, &words)?;
-    Ok((model, map))
+    Ok(words)
 }
 
-/// Snapshot word index -> vocabulary id, with counts applied.
-fn word_map(model: &mut Model, words: &[(&str, f32, u32)]) -> anyhow::Result<Vec<u32>> {
+/// Apply word rows to the model; returns snapshot index → vocabulary id.
+fn fill_words(model: &mut Model, words: &[(&str, f32, u32)]) -> anyhow::Result<Vec<u32>> {
     let mut map = Vec::with_capacity(words.len());
-    for &(word, count, raw) in words {
+    for (word, count, raw) in words {
         let id = model
             .vocab
             .find(word)
             .context("snapshot word missing from the vocabulary")?;
-        if let Some(slot) = model.counts.count.get_mut(id as usize) {
-            *slot = count;
+        if let Some(row) = model.counts.count.get_mut(id as usize) {
+            *row = *count;
         }
-        if let Some(slot) = model.counts.raw.get_mut(id as usize) {
-            *slot = raw;
+        if let Some(row) = model.counts.raw.get_mut(id as usize) {
+            *row = *raw;
         }
         map.push(id);
     }
     Ok(map)
 }
 
-/// Contexts, pairs, trigrams, tails and session words of a snapshot.
-fn restore_tables<'a>(
-    model: &mut Model,
-    r: &mut Reader<'a>,
-    map: &[u32],
-) -> anyhow::Result<(Vec<Vec<u32>>, Vec<&'a str>)> {
-    restore_contexts(model, r, map)?;
-    let n_pairs = restore_pairs(model, r, map)?;
-    restore_tris(model, r, &TriRestore { map, n_pairs })?;
-    restore_tails(model, r, map)?;
-    restore_session_words(r, map)
-}
-
-/// Follower lists of a restored model, in snapshot order.
-fn restore_contexts(model: &mut Model, r: &mut Reader<'_>, map: &[u32]) -> anyhow::Result<()> {
-    let mut order = Vec::new();
+/// Follower contexts of the snapshot.
+fn read_contexts(r: &mut Reader<'_>, model: &mut Model, map: &[u32]) -> anyhow::Result<()> {
     for _ in 0..r.len(8)? {
-        let ctx = r.word(map)?;
-        order.clear();
-        read_followers(r, map, &mut order)?;
-        order.sort_unstable_by_key(|&(id, _)| id);
-        let list = follower_list(&order)?;
-        ensure!(
-            model
-                .counts
-                .ctx
-                .ctx_slot
-                .get(ctx as usize)
-                .copied()
-                .unwrap_or(NONE)
-                == NONE,
-            "duplicate snapshot context"
-        );
-        if let Some(slot) = model.counts.ctx.ctx_slot.get_mut(ctx as usize) {
-            *slot = model.counts.ctx.followers.len() as u32;
-        }
-        model.counts.ctx.followers.push(list);
+        read_one_context(r, model, map)?;
     }
     Ok(())
 }
 
-/// Follower rows of one context, in snapshot order.
-fn read_followers(
-    r: &mut Reader<'_>,
-    map: &[u32],
-    order: &mut Vec<(u32, f32)>,
-) -> anyhow::Result<()> {
+/// One follower context row, sorted and duplicate-checked.
+fn read_one_context(r: &mut Reader<'_>, model: &mut Model, map: &[u32]) -> anyhow::Result<()> {
+    let ctx = r.word(map)?;
+    let mut order = Vec::new();
     for _ in 0..r.len(8)? {
         order.push((r.word(map)?, r.f32()?));
     }
-    Ok(())
-}
-
-/// One restored follower list, sorted and deduplicated.
-fn follower_list(order: &[(u32, f32)]) -> anyhow::Result<Followers> {
+    order.sort_unstable_by_key(|&(id, _)| id);
     let mut list = Followers::default();
-    for &(id, count) in order {
+    for &(id, count) in &order {
         ensure!(list.ids.last() != Some(&id), "duplicate snapshot follower");
         list.total += f64::from(count);
         list.ids.push(id);
         list.counts.push(count);
     }
-    Ok(list)
+    ensure!(
+        model
+            .counts
+            .ctx_slot
+            .get(ctx as usize)
+            .copied()
+            .unwrap_or(NONE)
+            == NONE,
+        "duplicate snapshot context"
+    );
+    let slot = model.counts.followers.len() as u32;
+    if let Some(row) = model.counts.ctx_slot.get_mut(ctx as usize) {
+        *row = slot;
+    }
+    model.counts.followers.push(list);
+    Ok(())
 }
 
-/// Pair totals of a restored model.
-fn restore_pairs(model: &mut Model, r: &mut Reader<'_>, map: &[u32]) -> anyhow::Result<usize> {
+/// Pair rows; returns how many pairs the snapshot holds.
+fn read_pairs(r: &mut Reader<'_>, model: &mut Model, map: &[u32]) -> anyhow::Result<usize> {
     let n_pairs = r.len(16)?;
     for pair in 0..n_pairs {
         let (u, v) = (r.word(map)?, r.word(map)?);
-        let (slot, fresh) = model.pairs.entry(u64::from(u) << 32 | u64::from(v));
+        let (slot, fresh) = model
+            .trigrams
+            .pairs
+            .entry(u64::from(u) << 32 | u64::from(v));
         ensure!(fresh, "duplicate snapshot pair");
         *slot = pair as u32;
-        model.pair_total.push(r.f32()?);
-        model.pair_types.push(r.u32()?);
+        let total = r.f32()?;
+        let types = r.u32()?;
+        model.trigrams.pair_total.push(total);
+        model.trigrams.pair_types.push(types);
     }
     Ok(n_pairs)
 }
 
-/// Trigram rows to restore, with the pair count they must stay under.
-struct TriRestore<'a> {
+/// Model plus snapshot index while trigram rows are read.
+struct DecodeCtx<'a> {
+    model: &'a mut Model,
     map: &'a [u32],
     n_pairs: usize,
 }
 
-/// Trigram counts of a restored model.
-fn restore_tris(
-    model: &mut Model,
-    r: &mut Reader<'_>,
-    restore: &TriRestore<'_>,
-) -> anyhow::Result<()> {
-    for _ in 0..r.len(12)? {
-        let pair = r.u32()?;
-        ensure!(
-            (pair as usize) < restore.n_pairs,
-            "snapshot trigram pair out of range"
-        );
-        let w = r.word(restore.map)?;
-        *model.tri.entry(u64::from(pair) << 32 | u64::from(w)).0 = r.f32()?;
+impl DecodeCtx<'_> {
+    /// Trigram rows.
+    fn read_trigrams(&mut self, r: &mut Reader<'_>) -> anyhow::Result<()> {
+        let model = &mut *self.model;
+        for _ in 0..r.len(12)? {
+            let pair = r.u32()?;
+            ensure!(
+                (pair as usize) < self.n_pairs,
+                "snapshot trigram pair out of range"
+            );
+            let w = r.word(self.map)?;
+            let count = r.f32()?;
+            *model
+                .trigrams
+                .tri
+                .entry(u64::from(pair) << 32 | u64::from(w))
+                .0 = count;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
-/// Case tails of a restored model.
-fn restore_tails(model: &mut Model, r: &mut Reader<'_>, map: &[u32]) -> anyhow::Result<()> {
+/// Case-tail rows.
+fn read_tails(r: &mut Reader<'_>, model: &mut Model, map: &[u32]) -> anyhow::Result<()> {
     for _ in 0..r.len(8)? {
         let id = r.word(map)?;
         let mut forms = Vec::new();
@@ -542,12 +588,18 @@ fn restore_tails(model: &mut Model, r: &mut Reader<'_>, map: &[u32]) -> anyhow::
             let form = r.text()?;
             forms.push((form.into(), r.f32()?));
         }
-        model.counts.tails.insert(id, forms);
+        model.learn_state.tails.insert(id, forms);
     }
     Ok(())
 }
 
-/// Session prompts at the end of a snapshot.
+/// Session prompts and forgotten words (the tail of the payload).
+fn read_rest<'a>(r: &mut Reader<'a>, map: &[u32]) -> anyhow::Result<(Vec<Vec<u32>>, Vec<&'a str>)> {
+    let prompts = read_prompts(r, map)?;
+    Ok((prompts, read_forgotten(r)?))
+}
+
+/// Session prompt rows.
 fn read_prompts(r: &mut Reader<'_>, map: &[u32]) -> anyhow::Result<Vec<Vec<u32>>> {
     let mut prompts = Vec::new();
     for _ in 0..r.len(4)? {
@@ -560,48 +612,11 @@ fn read_prompts(r: &mut Reader<'_>, map: &[u32]) -> anyhow::Result<Vec<Vec<u32>>
     Ok(prompts)
 }
 
-/// Forgotten words at the end of a snapshot.
-fn read_words<'a>(r: &mut Reader<'a>) -> anyhow::Result<Vec<&'a str>> {
+/// Forgotten-word rows.
+fn read_forgotten<'a>(r: &mut Reader<'a>) -> anyhow::Result<Vec<&'a str>> {
     let mut forgotten = Vec::new();
     for _ in 0..r.len(2)? {
         forgotten.push(r.text()?);
     }
     Ok(forgotten)
-}
-
-/// Session prompts and forgotten words at the end of a snapshot.
-fn restore_session_words<'a>(
-    r: &mut Reader<'a>,
-    map: &[u32],
-) -> anyhow::Result<(Vec<Vec<u32>>, Vec<&'a str>)> {
-    let prompts = read_prompts(r, map)?;
-    let forgotten = read_words(r)?;
-    Ok((prompts, forgotten))
-}
-
-/// Final rebuild of a restored model.
-fn finish_restore(model: &mut Model, prompts: Vec<Vec<u32>>, forgotten: &[&str]) {
-    model.restore_session(prompts);
-    model.rebuild_ranges();
-    model.sweep_hygiene();
-    model.restore_forgotten(forgotten);
-}
-
-/// Restore a model from a snapshot.
-///
-/// # Errors
-/// Returns an error for an unknown magic or version, or a corrupt payload.
-pub fn decode(bytes: &[u8], params: Params, web: &'static WebPrior) -> anyhow::Result<Model> {
-    check_header(bytes)?;
-    let rest = bytes.get(12..).context("not an n-gram snapshot")?;
-    let payload = zstd::decode_all(rest).context("corrupt n-gram snapshot")?;
-    let mut r = Reader {
-        bytes: &payload,
-        at: 0,
-    };
-    let (mut model, map) = decode_words(&mut r, params, web)?;
-    let (prompts, forgotten) = restore_tables(&mut model, &mut r, &map)?;
-    ensure!(r.at == payload.len(), "trailing bytes in n-gram snapshot");
-    finish_restore(&mut model, prompts, &forgotten);
-    Ok(model)
 }

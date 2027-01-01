@@ -546,7 +546,7 @@ fn measures_latency_and_heap() {
         times[times.len() * 99 / 100],
         times[times.len() - 1]
     );
-    let heap = crate::ngram::read::heap_bytes(&predictor.model)
+    let heap = predictor.model.heap_bytes()
         + predictor.query.heap_bytes()
         + predictor.model.web.heap_bytes();
     println!("heap: {:.1} MB", heap as f64 / 1e6);
