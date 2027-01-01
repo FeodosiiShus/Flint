@@ -6,12 +6,12 @@
 pub mod git_dir_watches;
 use git_dir_watches::{is_in_watched_tree, watch_dir_tree, watch_git_dir_subdirectories};
 mod child_order;
+pub use file_overwrite::decode_file_text_to_rope;
+mod file_overwrite;
 mod git_dir_spelling;
 mod ignore;
 mod streaming;
 mod worktree_settings;
-
-use streaming::stream_utf8_into_rope;
 
 use child_order::swap_to_front;
 use git_dir_spelling::{
@@ -24,12 +24,10 @@ use anyhow::{Context as _, Result, anyhow};
 use clock::ReplicaId;
 use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use encoding_rs::Encoding;
-use file_content::{
-    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
-};
+use file_content::encode_text;
 use fs::{
-    ContentDigest, CreateOptions, DigestingReader, Fs, MTime, PathEvent, PathEventKind,
-    RemoveOptions, TrashId, Watcher, copy_recursive, read_dir_items,
+    ContentDigest, CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId,
+    Watcher, copy_recursive, read_dir_items,
 };
 use futures::{
     FutureExt as _, Stream, StreamExt,
@@ -55,6 +53,7 @@ pub use ignore::{IgnoreKind, IgnoreStack};
 use language::DiskState;
 
 use async_channel::{self, Sender};
+use file_overwrite::can_overwrite;
 use parking_lot::Mutex;
 use paths::{local_settings_folder_name, local_vscode_folder_name};
 use postage::{
@@ -86,7 +85,6 @@ use std::{
     ffi::OsStr,
     fmt,
     future::Future,
-    io::Seek as _,
     mem::{self},
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
@@ -1868,15 +1866,17 @@ impl LocalWorktree {
         let request_snapshot = self.snapshot.clone();
         let fs = self.fs.clone();
         let entry = self.refresh_entry(requested_path.clone(), None, cx);
-        let is_private = self.is_path_private(&requested_path);
+        let settings = self.settings.clone();
+        let share_private_files = self.share_private_files;
 
         let worktree = cx.weak_entity();
         cx.background_spawn(async move {
-            // Read and name the file under the name it has on disk: the
-            // refreshed entry when there is one, and otherwise (an excluded
-            // file) the spelling resolved from the file system.
-            let refreshed = entry.await?;
-            let path = match &refreshed {
+            // Read the file under the name it has on disk, resolving the
+            // spelling from the snapshot or the file system. The read comes
+            // first, as before: a missing file fails here with the I/O
+            // not-found error its callers expect, not with the worktree's
+            // missing-entry error.
+            let path = match request_snapshot.entry_for_normalized_path(&requested_path) {
                 Some(entry) => entry.path.clone(),
                 None => {
                     on_disk_path(
@@ -1889,10 +1889,13 @@ impl LocalWorktree {
                 }
             };
             let abs_path = root_abs_path.join(path.as_std_path());
+            // Privacy is decided by the name the file has on disk, not by
+            // the spelling a link used to reach it.
+            let is_private = !share_private_files && settings.is_path_private(&path);
             let content = fs.load_bytes(&abs_path).await?;
 
             let worktree = worktree.upgrade().context("worktree was dropped")?;
-            let file = match refreshed {
+            let file = match entry.await? {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -1929,15 +1932,17 @@ impl LocalWorktree {
         let request_snapshot = self.snapshot.clone();
         let fs = self.fs.clone();
         let entry = self.refresh_entry(requested_path.clone(), None, cx);
-        let is_private = self.is_path_private(&requested_path);
+        let settings = self.settings.clone();
+        let share_private_files = self.share_private_files;
 
         let this = cx.weak_entity();
         cx.background_spawn(async move {
-            // Read and name the file under the name it has on disk: the
-            // refreshed entry when there is one, and otherwise (an excluded
-            // file) the spelling resolved from the file system.
-            let refreshed = entry.await?;
-            let path = match &refreshed {
+            // Read the file under the name it has on disk, resolving the
+            // spelling from the snapshot or the file system. The read comes
+            // first, as before: a missing file fails here with the I/O
+            // not-found error its callers expect, not with the worktree's
+            // missing-entry error.
+            let path = match request_snapshot.entry_for_normalized_path(&requested_path) {
                 Some(entry) => entry.path.clone(),
                 None => {
                     on_disk_path(
@@ -1950,6 +1955,9 @@ impl LocalWorktree {
                 }
             };
             let abs_path = root_abs_path.join(path.as_std_path());
+            // Privacy is decided by the name the file has on disk, not by
+            // the spelling a link used to reach it.
+            let is_private = !share_private_files && settings.is_path_private(&path);
             // WARN: Temporary workaround for #27283.
             //       We are not efficient with our memory usage per file, and use in excess of 64GB for a 10GB file
             //       Therefore, as a temporary workaround to prevent system freezes, we just bail before opening a file
@@ -1968,7 +1976,7 @@ impl LocalWorktree {
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
             let worktree = this.upgrade().context("worktree was dropped")?;
-            let file = match refreshed {
+            let file = match entry.await? {
                 Some(entry) => File::for_entry(entry, worktree),
                 None => {
                     let metadata = fs
@@ -2477,7 +2485,6 @@ impl LocalWorktree {
         }
         let fs = self.fs.clone();
         let root_abs_path = self.snapshot.abs_path().clone();
-        let settings = self.settings.clone();
         let requested_path = path;
         let t0 = Instant::now();
         cx.spawn(async move |this, cx| {
@@ -2501,21 +2508,40 @@ impl LocalWorktree {
             })? {
                 return Ok(Some(entry));
             }
-            if settings.is_path_excluded(&requested_path) {
+            // Read the exclusion from the worktree's current settings, not
+            // the snapshot taken when this call began: a settings change
+            // restarts the scanner and can exclude the path while the
+            // refresh is in flight, and the restarted scanner's result is
+            // what this refresh is waiting for.
+            let excluded = this.read_with(cx, |this, _| {
+                anyhow::Ok(
+                    this.as_local()
+                        .is_some_and(|this| this.settings.is_path_excluded(&requested_path)),
+                )
+            })??;
+            if excluded {
                 return Ok(None);
             }
             // Not in the snapshot (an unloaded folder): resolve the spelling
             // on disk, then scan by that name so its ancestors are found. A
             // path excluded under its on-disk name likewise opens as an
-            // excluded file; a path with no such file keeps the error that
-            // the load of the file itself reports.
+            // excluded file; a path with no such file keeps the error below,
+            // so callers that distinguish a missing entry from an excluded
+            // one do not mistake it for an excluded file.
             let snapshot = this.read_with(cx, |this, _| anyhow::Ok(this.snapshot()))??;
             let on_disk =
                 on_disk_path(fs.as_ref(), &root_abs_path, &snapshot, &requested_path).await;
             if on_disk == requested_path {
-                return Ok(None);
+                anyhow::bail!(
+                    "Could not find entry in worktree for {requested_path:?} after refresh"
+                );
             }
-            if settings.is_path_excluded(&on_disk) {
+            if this.read_with(cx, |this, _| {
+                anyhow::Ok(
+                    this.as_local()
+                        .is_some_and(|this| this.settings.is_path_excluded(&on_disk)),
+                )
+            })?? {
                 return Ok(None);
             }
             let second_paths = match &old_path {
@@ -7742,105 +7768,4 @@ impl fs::Watcher for NullWatcher {
     fn remove(&self, _path: &Path) -> Result<()> {
         Ok(())
     }
-}
-
-/// Whether overwriting `abs_path` loses nothing that Flint has not seen.
-async fn can_overwrite(
-    fs: &dyn Fs,
-    abs_path: &Path,
-    expected: Option<ExpectedFile>,
-) -> Result<bool> {
-    let Some(expected) = expected else {
-        return Ok(true);
-    };
-    loop {
-        let Some(metadata) = fs.metadata(abs_path).await? else {
-            return Ok(expected.can_be_missing);
-        };
-        // Reading a pipe would wait for a writer.
-        if metadata.is_fifo || expected.metadata == Some((metadata.mtime, metadata.len)) {
-            return Ok(true);
-        }
-        let digest = match fs.open_sync(abs_path).await {
-            Ok(mut file) => ContentDigest::of_reader(&mut *file)
-                .with_context(|| format!("reading the file {abs_path:?} before saving it"))?,
-            // The target of a symlink can be missing.
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return Ok(expected.can_be_missing);
-            }
-            Err(error) => {
-                return Err(
-                    error.context(format!("opening the file {abs_path:?} before saving it"))
-                );
-            }
-        };
-        if expected.digest != Some(digest) {
-            return Ok(false);
-        }
-        // Reading a large file takes long enough for another program to write it meanwhile.
-        let is_unchanged = fs.metadata(abs_path).await?.is_some_and(|current| {
-            (current.inode, current.mtime, current.len)
-                == (metadata.inode, metadata.mtime, metadata.len)
-        });
-        if is_unchanged {
-            return Ok(true);
-        }
-    }
-}
-
-/// Reads and decodes a file straight into a [`Rope`].
-/// The returned rope has already had its line endings normalized, the
-/// [`LineEnding`] detected before normalizing is returned alongside it.
-pub async fn decode_file_text_to_rope(
-    fs: &dyn Fs,
-    abs_path: &Path,
-) -> Result<(Rope, LineEnding, &'static Encoding, bool, ContentDigest)> {
-    let mut file = DigestingReader::new(
-        fs.open_sync(abs_path)
-            .await
-            .with_context(|| format!("opening file {abs_path:?}"))?,
-    );
-
-    let (prefix, reached_eof) = read_byte_header(&mut file)
-        .with_context(|| format!("reading bytes of the file {abs_path:?}"))?;
-    let (bom_encoding, byte_content) = decode_byte_header(&prefix);
-    anyhow::ensure!(
-        byte_content != ByteContent::Binary,
-        "Binary files are not supported"
-    );
-
-    if bom_encoding.is_none()
-        && byte_content == ByteContent::Unknown
-        && let Some((rope, line_ending)) =
-            stream_utf8_into_rope(&mut file, prefix, reached_eof, abs_path, true).await?
-    {
-        return Ok((rope, line_ending, encoding_rs::UTF_8, false, file.digest()));
-    }
-
-    file.rewind()?;
-    let encoding = match bom_encoding.or(byte_content.encoding()) {
-        Some(encoding) => encoding,
-        None => {
-            let encoding = detect_encoding(&mut file).await?;
-            file.rewind()?;
-            encoding
-        }
-    };
-    let mut reader = DecodingReader::new(&mut file, encoding);
-    let (rope, line_ending) =
-        stream_utf8_into_rope(&mut reader, Vec::new(), false, abs_path, false)
-            .await?
-            .with_context(|| format!("decoding the file {abs_path:?}"))?;
-    let encoding = reader.encoding();
-    Ok((
-        rope,
-        line_ending,
-        encoding,
-        bom_encoding.is_some(),
-        file.digest(),
-    ))
 }

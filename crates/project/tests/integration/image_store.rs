@@ -135,3 +135,51 @@ async fn test_opens_formats_without_gpui_support(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+async fn test_image_opened_by_a_normalized_link_opens_once_under_the_on_disk_name(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let decomposed = "Cafe\u{301}.png";
+    let composed = "Caf\u{e9}.png";
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({})).await;
+    fs.insert_file(
+        format!("/root/{decomposed}"),
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ],
+    )
+    .await;
+    let project = Project::test(fs, ["/root".as_ref()], cx).await;
+    let worktree_id = cx.update(|cx| project.read(cx).worktrees(cx).next().unwrap().read(cx).id());
+    let composed_path = ProjectPath {
+        worktree_id,
+        path: rel_path(composed).into(),
+    };
+    let on_disk_path = ProjectPath {
+        worktree_id,
+        path: rel_path(decomposed).into(),
+    };
+    let by_link = project
+        .update(cx, |project, cx| {
+            project.open_image(composed_path.clone(), cx)
+        })
+        .await
+        .unwrap();
+    let by_name = project
+        .update(cx, |project, cx| project.open_image(on_disk_path, cx))
+        .await
+        .unwrap();
+    assert_eq!(by_link, by_name, "one file, one image item");
+    let again = project
+        .update(cx, |project, cx| project.open_image(composed_path, cx))
+        .await
+        .unwrap();
+    assert_eq!(by_link, again);
+}

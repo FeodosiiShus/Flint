@@ -10,6 +10,7 @@ pub mod color_extractor;
 pub mod debounced_delay;
 pub mod debugger;
 pub mod git_store;
+mod image_decode;
 pub mod image_store;
 pub mod lsp_command;
 pub mod lsp_store;
