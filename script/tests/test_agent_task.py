@@ -605,7 +605,8 @@ echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/1/Checks - Tests.log"
 echo failure > "$AGENT_TASK_WORK/ci/1/result"
 """
         first = 'if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 1 ]; then ' + late + 'echo "меню 🙂, too long" > code; fi\n'
-        second = 'if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 2 ]; then echo broken > code; fi\n'
+        # Nothing of the fixes is left then, so it is the code that CI has seen.
+        second = 'if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 2 ]; then echo broken > code; rm attempt; fi\n'
         cases = [
             ("between two that are clean", {"review": "FAIL", "FAKE_FIX_ALSO": first, "FAKE_CI": "late success"},
              2, ["broken", "fixed"], ["not finished", "success"]),
