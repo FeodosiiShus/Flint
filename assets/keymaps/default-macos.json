@@ -2037,6 +2037,20 @@
     }
   },
   {
+    "context": "AgentMessageRail",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "editor::Tab",
+      "shift-tab": "editor::Backtab",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "shift-pageup": "agents_window::ScrollToPreviousPrompt",
+      "shift-pagedown": "agents_window::ScrollToNextPrompt"
+    }
+  },
+  {
     "context": "AgentModelHub > Editor",
     "use_key_equivalents": true,
     "bindings": {
