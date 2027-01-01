@@ -1,4 +1,5 @@
 import { findSourceViolations } from "./checks/index.js";
+import { findRuleLoosening } from "./checks/rule-loosening.js";
 import { findNewToolFiles, withoutMovedExemptions } from "./checks/new-exemptions.js";
 import { changedFiles, comparisonBase, createLineFilter, removedLines, repositoryRoot } from "./git.js";
 import { scanAstGrep } from "./tools/ast-grep.js";
@@ -63,10 +64,14 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
   const root = await repositoryRoot(cwd);
   const base = await comparisonBase(root, against);
   const files = await changedFiles(root, base);
+  const loosening = findRuleLoosening(root, base).catch((error) => [messageOf(error)]);
   if (files.length === 0) {
     // A change of the rules, or one that only deletes files, has no changed Rust file.
-    const toolFiles = await toolFileProblems(root, base).catch(() => []);
-    return { problems: [...(await uiSourceProblems(root)), ...toolFiles], errors: [], notes: [] };
+    const [toolFiles, looseningProblems] = await Promise.all([
+      toolFileProblems(root, base).catch(() => []),
+      loosening,
+    ]);
+    return { problems: [...(await uiSourceProblems(root)), ...toolFiles, ...looseningProblems], errors: [], notes: [] };
   }
   const isCi = against !== undefined;
   const sources = files.filter((file) => !SAMPLES_OF_LINTS.test(file));
@@ -77,6 +82,7 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
     scanAstGrep(root, sources),
     sourceProblems(root, base, sources, isCi),
     toolFileProblems(root, base),
+    loosening,
     uiSourceProblems(root),
   ]);
   const problems = [];

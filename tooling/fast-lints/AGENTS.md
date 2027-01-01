@@ -18,6 +18,8 @@ bun tooling/fast-lints/bin/check.js
 
 The last command is what the hooks run. In CI the job "Format and dependencies" runs all three, the last one with the commit to compare with.
 
+`src/checks/rule-loosening.js` compares the rule configurations (workspace and member lints, both `clippy.toml` files, `loq.toml`, `sgconfig.yml` and the ast-grep rules, `src/code-rules.js`, the registration in `tooling/lints/src/lib.rs`, and rustflags in the two cargo config files) with the base commit and fails when one got looser. It runs with the other checks in `bin/check.js`, in the hooks and in CI. TOML is read with `Bun.TOML.parse`, never with regular expressions. A deliberate loosening stays possible: the check only names the file and the value.
+
 `bin/new-violations.js` is not for the hooks. `script/check-code-rules` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line, or in an item that changed, for a rule with scope `item`. The rules are in `src/code-rules.js`; `bin/rule-arguments.js <tool>` prints their `--force-warn` arguments.
 
 ## Headless runs of the harnesses

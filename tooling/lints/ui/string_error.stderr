@@ -1,0 +1,154 @@
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:11:19
+   |
+LL | fn by_string() -> Result<u8, String> { todo!() }
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn string-error`
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:13:20
+   |
+LL | fn by_str<'a>() -> Result<u8, &'a str> { todo!() }
+   |                    ^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:15:23
+   |
+LL | fn by_static_str() -> Result<u8, &'static str> { todo!() }
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:17:21
+   |
+LL | fn by_std_path() -> std::result::Result<u8, String> { todo!() }
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:19:19
+   |
+LL | fn qualified() -> Result<u8, std::string::String> { todo!() }
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:21:28
+   |
+LL | fn ret_ref_outer() -> (u8, Result<u8, String>) { todo!() }
+   |                            ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:23:20
+   |
+LL | type AliasString = Result<u8, String>;
+   |                    ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:24:17
+   |
+LL | type AliasStr = Result<u8, &'static str>;
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:25:27
+   |
+LL | type NestedAlias = Option<Result<u8, String>>;
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:30:32
+   |
+LL |     fn method_string(&self) -> Result<u8, String> { todo!() }
+   |                                ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:31:28
+   |
+LL |     fn associated_str() -> Result<u8, &'static str> { todo!() }
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:32:31
+   |
+LL |     fn method_param(&self, r: Result<u8, String>) -> u8 { 0 }
+   |                               ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:36:31
+   |
+LL |     fn trait_string(&self) -> Result<u8, String>;
+   |                               ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:37:28
+   |
+LL |     fn trait_str(&self) -> Result<u8, &'static str>;
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:38:30
+   |
+LL |     fn trait_param(&self, r: Result<u8, String>) -> u8;
+   |                              ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:41:27
+   |
+LL | type FnPtrAlias = fn() -> Result<u8, String>;
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:46:22
+   |
+LL | fn by_alias_str() -> Result<u8, ErrStr<'static>> { todo!() }
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:47:29
+   |
+LL | fn by_alias_static_str() -> Result<u8, ErrStaticStr> { todo!() }
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:49:26
+   |
+LL | type ResultViaAliasStr = Result<u8, ErrStaticStr>;
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:50:26
+   |
+LL | type ResultViaAliasRef = Result<u8, ErrStr<'static>>;
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:52:22
+   |
+LL | fn param_position(r: Result<u8, String>) -> u8 { 0 }
+   |                      ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:53:26
+   |
+LL | fn param_position_str(r: Result<u8, &'static str>) -> u8 { 0 }
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:62:16
+   |
+LL |     type Out = Result<u8, String>;
+   |                ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:66:16
+   |
+LL |     type Out = Result<u8, String>;
+   |                ^^^^^^^^^^^^^^^^^^
+
+warning: this `Result` has a string error type: use an error enum with `thiserror` where the caller distinguishes cases, otherwise `anyhow::Result` with `.context(..)`
+  --> $DIR/string_error.rs:102:27
+   |
+LL |     fn dictated(&self) -> Result<u8, String>;
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: 25 warnings emitted
+
