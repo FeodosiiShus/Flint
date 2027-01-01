@@ -59,16 +59,30 @@ export const CODE_RULES = [
   {
     name: "too_many_fields",
     tool: "dylint",
-    tests: false,
+    tests: true,
     scope: "item",
     fix: "Group what belongs together into types of their own, or list a `#[repr(C)]` type whose layout is dictated from outside in `REPR_C_EXCEPTIONS` in the lint.",
   },
   {
     name: "too_many_optional_fields",
     tool: "dylint",
-    tests: false,
+    tests: true,
     scope: "item",
     fix: "Group what is present or absent together into types of their own.",
+  },
+  {
+    name: "too_many_parameters",
+    tool: "dylint",
+    tests: true,
+    scope: "item",
+    fix: "Put values that belong together in a type of their own, or make it a method on the type that owns them.",
+  },
+  {
+    name: "too_many_methods",
+    tool: "dylint",
+    tests: true,
+    scope: "labels",
+    fix: "Move state and its methods into a type of its own that `self` owns.",
   },
   {
     name: "disguised_indexing",

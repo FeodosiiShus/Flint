@@ -1,6 +1,7 @@
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
 
+extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_errors;
 extern crate rustc_hir;
@@ -34,7 +35,9 @@ mod notify_in_render;
 mod owned_string_into_shared;
 mod render_helpers;
 mod too_many_fields;
+mod too_many_methods;
 mod too_many_optional_fields;
+mod too_many_parameters;
 
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
 use disguised_indexing::DISGUISED_INDEXING;
@@ -43,7 +46,9 @@ use map_lookup_then_insert::MAP_LOOKUP_THEN_INSERT;
 use notify_in_render::NOTIFY_IN_RENDER;
 use owned_string_into_shared::OWNED_STRING_INTO_SHARED;
 use too_many_fields::TOO_MANY_FIELDS;
+use too_many_methods::TOO_MANY_METHODS;
 use too_many_optional_fields::TOO_MANY_OPTIONAL_FIELDS;
+use too_many_parameters::TOO_MANY_PARAMETERS;
 
 // ---------------------------------------------------------------------------
 // Boilerplate: export the dylint ABI version symbol.
@@ -71,7 +76,9 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         NOTIFY_IN_RENDER,
         OWNED_STRING_INTO_SHARED,
         TOO_MANY_FIELDS,
+        TOO_MANY_METHODS,
         TOO_MANY_OPTIONAL_FIELDS,
+        TOO_MANY_PARAMETERS,
     ]);
     lint_store.register_late_pass(|_| Box::new(SharedStringFromStrLiteral));
     lint_store.register_late_pass(|_| Box::new(AsyncBlockWithoutAwait));
@@ -82,7 +89,9 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(notify_in_render::NotifyInRender));
     lint_store.register_late_pass(|_| Box::new(owned_string_into_shared::OwnedStringIntoShared));
     lint_store.register_late_pass(|_| Box::new(too_many_fields::TooManyFields));
+    lint_store.register_late_pass(|_| Box::new(too_many_methods::TooManyMethods));
     lint_store.register_late_pass(|_| Box::new(too_many_optional_fields::TooManyOptionalFields));
+    lint_store.register_late_pass(|_| Box::new(too_many_parameters::TooManyParameters));
 }
 
 // ===========================================================================

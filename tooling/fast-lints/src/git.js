@@ -126,6 +126,14 @@ export async function removedLines(root, base) {
   return diff.split("\n").filter((line) => line.startsWith("-") && !line.startsWith("--- "));
 }
 
+/** The text of `file` at `base`, or null when the file did not exist there. */
+export async function contentAtBase(root, base, file) {
+  if (base === null) {
+    return null;
+  }
+  return gitOutput(root, ["show", `${base}:./${file}`]);
+}
+
 export function createLineFilter(root, base) {
   const rangesByFile = new Map();
   let renamed;

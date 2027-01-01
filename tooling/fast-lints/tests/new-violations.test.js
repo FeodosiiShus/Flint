@@ -258,6 +258,244 @@ test("a finding in test code is skipped for a rule with tests false", () => {
   });
 });
 
+test("a new type over the limit in test code is an error", () => {
+  const source =
+    "#[cfg(test)]\nmod tests {\n    struct Many {\n        a: u8,\n        b: u8,\n        c: u8,\n        d: u8,\n        e: u8,\n        f: u8,\n        g: u8,\n        h: u8,\n        i: u8,\n        j: u8,\n        k: u8,\n    }\n}\n";
+  inRepo({ "crates/a/src/a.rs": "fn f() {}\n" }, (repo, newViolations) => {
+    repo.write("crates/a/src/a.rs", source);
+    const fields = finding("crates/a/src/a.rs", 3, {
+      code: "too_many_fields",
+      message: "struct tests::Many has 11 fields, limit 10: group what belongs together into types of their own",
+    });
+    expect(newViolations([fields]).status).toBe(1);
+    expect(newViolations([fields]).stderr).toContain("too_many_fields: struct tests::Many has 11 fields");
+
+    const parameters = finding("crates/a/src/a.rs", 3, {
+      code: "too_many_parameters",
+      message: "function `f` has 4 parameters, limit 3: put values that belong together in a type of their own",
+    });
+    expect(newViolations([parameters]).status).toBe(1);
+    expect(newViolations([parameters]).stderr).toContain("too_many_parameters: function `f` has 4 parameters");
+
+    const methods = methodsFinding("crates/a/src/a.rs", 3, [
+      label("crates/a/src/a.rs", 3, 12, 16),
+    ]);
+    expect(newViolations([methods]).status).toBe(1);
+    expect(newViolations([methods]).stderr).toContain("too_many_methods: type `Many` has 21 methods");
+  });
+});
+
+function methodName(index) {
+  return `m${String(index + 1).padStart(2, "0")}`;
+}
+
+function methodLine(index) {
+  return `    fn ${methodName(index)}(&self) {}\n`;
+}
+
+function methodsText(count) {
+  return Array.from({ length: count }, (_, index) => methodLine(index)).join("");
+}
+
+function label(file, line, columnStart, columnEnd) {
+  return {
+    file_name: file,
+    line_start: line,
+    line_end: line,
+    column_start: columnStart,
+    column_end: columnEnd,
+    is_primary: false,
+    label: "method",
+    expansion: null,
+  };
+}
+
+function methodsFinding(declFile, declLine, labels) {
+  const message =
+    "type `Many` has 21 methods, limit 20: move state and its methods into a type of its own that `self` owns";
+  const primary = {
+    file_name: declFile,
+    line_start: declLine,
+    line_end: declLine,
+    column_start: 8,
+    column_end: 12,
+    is_primary: true,
+    label: null,
+    expansion: null,
+  };
+  const spans = [primary, ...labels];
+  return {
+    reason: "compiler-message",
+    message: {
+      code: { code: "too_many_methods" },
+      level: "warning",
+      message,
+      spans,
+      rendered: `warning: ${message}\n  --> ${declFile}:${declLine}:8\n`,
+    },
+  };
+}
+
+test("a type that gains its 21st method in another file is an error, by its labelled spans", () => {
+  const declFile = "crates/a/src/decl.rs";
+  const implsFile = "crates/a/src/impls.rs";
+  const implText = (count) => `impl Many {\n${methodsText(count)}}\n`;
+  inRepo({ [declFile]: "pub struct Many;\n", [implsFile]: implText(20) }, (repo, newViolations) => {
+    // m01..m20 stand at lines 2..21 of impls.rs, m21 at line 22 once added.
+    const labels = Array.from({ length: 20 }, (_, index) => label(implsFile, index + 2, 8, 11));
+    const before = methodsFinding(declFile, 1, labels);
+    expect(newViolations([before]).status).toBe(0);
+
+    repo.write(implsFile, implText(21));
+    const addedLabels = [...labels, label(implsFile, 22, 8, 11)];
+    const added = newViolations([methodsFinding(declFile, 1, addedLabels)]);
+    expect(added.status).toBe(1);
+    expect(added.stderr).toContain("too_many_methods: type `Many` has 21 methods");
+
+  });
+});
+
+test("editing the body or signature of an existing method does not make too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    const finding_ = methodsFinding(file, 1, labels);
+    expect(newViolations([finding_]).status).toBe(0);
+    // Body of m01 changed: its `fn` line is untouched, so nothing is new.
+    repo.write(file, base.replace("fn m01(&self) {}", "fn m01(&self) { let _x = 1; }"));
+    expect(newViolations([finding_]).status).toBe(0);
+    // Signature of m02 changed: the line changes and a removed line names m02.
+    repo.write(file, base.replace("fn m02(&self) {}", "fn m02(&self, _extra: u8) {}"));
+    expect(newViolations([finding_]).status).toBe(0);
+  });
+});
+
+test("moving a method within its file does not make too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const lines = Array.from({ length: 21 }, (_, index) => methodLine(index));
+  const base = "pub struct Many;\nimpl Many {\n" + lines.join("") + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m21 moves from the last line to the first: its line is new, but a removed line names it.
+    const moved = [lines[20], ...lines.slice(0, 20)];
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + moved.join("") + "}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(0);
+  });
+});
+
+test("a new field does not make too_many_methods new, and a new type with 21 methods is", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    const finding_ = methodsFinding(file, 1, labels);
+    // Only the type gains a field: the declaration item changes, but no method was added.
+    repo.write(file, base.replace("pub struct Many;", "pub struct Many {\n    x: u8,\n}"));
+    expect(newViolations([methodsFinding(file, 1, labels.map((span) => ({ ...span, line_start: span.line_start + 2, line_end: span.line_end + 2 })))]).status).toBe(0);
+    void finding_;
+  });
+  inRepo({ [file]: "fn f() {}\n" }, (repo, newViolations) => {
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
+});
+
+test("a removed fn of the same name in another type or file does not hide a new method", () => {
+  const file = "crates/a/src/a.rs";
+  const otherFile = "crates/a/src/other.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(20) + "}\n";
+  const otherBase = "pub struct Other;\nimpl Other {\n    fn m21(&self) {}\n}\n";
+  inRepo({ [file]: base, [otherFile]: otherBase }, (repo, newViolations) => {
+    // m21 is added to Many while Other loses its own fn m21 in the same change.
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n");
+    repo.write(otherFile, "pub struct Other;\nimpl Other {\n}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
+});
+
+test("removing a method of another type in the same file does not hide a new method", () => {
+  const file = "crates/a/src/a.rs";
+  const base =
+    "pub struct Many;\nimpl Many {\n" + methodsText(20) + "}\npub struct Other;\nimpl Other {\n    fn m21(&self) {}\n}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m21 is added to Many while Other loses its own fn m21 (different name: added1) in the same change.
+    repo.write(
+      file,
+      "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\npub struct Other;\nimpl Other {\n}\n",
+    );
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
+});
+
+test("adding a method to a second impl of the same type while removing one from the first is new", () => {
+  const file = "crates/a/src/a.rs";
+  const first = Array.from({ length: 11 }, (_, index) => methodLine(index)).join("");
+  const secondBase = Array.from({ length: 9 }, (_, index) => methodLine(index + 11)).join("");
+  const secondNew = Array.from({ length: 10 }, (_, index) => methodLine(index + 11)).join("");
+  const base = "pub struct Many;\nimpl Many {\n" + first + "}\nimpl Many {\n" + secondBase + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // Remove m01 from the first block, add m21 to the second: the labels of the second block are new.
+    const firstNew = Array.from({ length: 10 }, (_, index) => methodLine(index + 1)).join("");
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + firstNew + "}\nimpl Many {\n" + secondNew + "}\n");
+    const labels = [
+      ...Array.from({ length: 10 }, (_, index) => label(file, index + 3, 8, 11)),
+      ...Array.from({ length: 10 }, (_, index) => label(file, index + 15, 8, 11)),
+    ];
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+  });
+});
+
+test("editing a signature and adding a method in the same block makes too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(20) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m01's signature is edited (its removed line is m01's own) and m21 is added:
+    // the edited method must not excuse the genuinely new one.
+    const edited = base.replace("fn m01(&self) {}", "fn m01(&self, _extra: u8) {}");
+    repo.write(file, edited.replace("fn m20(&self) {}\n", "fn m20(&self) {}\n    fn m21(&self) {}\n"));
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+    // The edited signature alone, without m21, is still not new.
+    repo.write(file, edited);
+    const without = Array.from({ length: 20 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, without)]).status).toBe(0);
+  });
+});
+
+test("moving a method and adding one in the same block makes too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const lines = Array.from({ length: 20 }, (_, index) => methodLine(index));
+  const base = "pub struct Many;\nimpl Many {\n" + lines.join("") + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m01 moves to the end and m21 is added after it: the move's removed line
+    // must not excuse m21.
+    const moved = [...lines.slice(1), lines[0], "    fn m21(&self) {}\n"];
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + moved.join("") + "}\n");
+    const labels = Array.from({ length: 21 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(1);
+    // The move alone, without m21, is still not new.
+    repo.write(file, "pub struct Many;\nimpl Many {\n" + [...lines.slice(1), lines[0]].join("") + "}\n");
+    const without = Array.from({ length: 20 }, (_, index) => label(file, index + 3, 8, 11));
+    expect(newViolations([methodsFinding(file, 1, without)]).status).toBe(0);
+  });
+});
+
+test("renaming a method of an over-limit type does not make too_many_methods new", () => {
+  const file = "crates/a/src/a.rs";
+  const base = "pub struct Many;\nimpl Many {\n" + methodsText(21) + "}\n";
+  inRepo({ [file]: base }, (repo, newViolations) => {
+    // m21 renamed to renamed: the new name's line is added, the removed line names m21.
+    repo.write(file, base.replace("fn m21(&self) {}", "fn renamed(&self) {}"));
+    const labels = Array.from({ length: 20 }, (_, index) => label(file, index + 3, 8, 11));
+    labels.push(label(file, 23, 8, 16));
+    expect(newViolations([methodsFinding(file, 1, labels)]).status).toBe(0);
+  });
+});
+
 test("rule-arguments prints the force-warn arguments of the list", () => {
   inRepo({}, (repo) => {
     const clippy = spawnSync("node", [join(repo.root, "tooling/fast-lints/bin/rule-arguments.js"), "clippy"], {
