@@ -326,7 +326,9 @@ class AgentTaskTest(unittest.TestCase):
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
-            subprocess.run(["git", *identity, *arguments], cwd=repository, check=True)
+            # main is the same commit in every round of a task.
+            date = {"GIT_AUTHOR_DATE": "2027-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2027-01-01T00:00:00Z"}
+            subprocess.run(["git", *identity, *arguments], cwd=repository, check=True, env=os.environ | date)
 
         git("init", "--quiet")
         git("add", ".")
@@ -475,14 +477,16 @@ class AgentTaskTest(unittest.TestCase):
         red = {"Clippy": "error[E0425]: cannot find `a`\n"}
         open_findings = {"review.md": "FAIL\nthe finding of before\n"}
         cases = [
-            ("CI is red", {"logs": red}, "fix review", "cannot find `a`"),
             ("the review isn't satisfied", {"left": open_findings}, "fix review", "the finding of before"),
             ("the review passed and CI is red", {"left": {"review.md": "PASS\n"}, "logs": red}, "fix review", "cannot find `a`"),
-            ("the branch conflicts with main", {"left": {"conflicts": "a/file.rs\n"}}, "fix review", "a/file.rs"),
+            ("it conflicts with main", {"left": {"conflicts": "a/file.rs\n"}}, "fix review", "a/file.rs"),
             ("nobody reviewed it", {}, WHOLE, None),
         ]
+        self.run_task()
+        reviewed = {"history.md": self.left["history.md"]}
         for name, arguments, expected, told in cases:
             with self.subTest(name):
+                arguments = arguments | {"left": reviewed | arguments["left"]} if told else arguments
                 result, stages, _ = self.run_task(GO_ON="true", **arguments)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(self.left["verdict"], "PASS\n")
@@ -490,6 +494,34 @@ class AgentTaskTest(unittest.TestCase):
                     self.assertIn(told, self.prompts["fix"])
                     self.assertIn(told, self.prompts["reviewfixes"], "it judges whether that is solved")
                     self.assertIn("the answer of the fix", self.prompts["reviewfixes"])
+
+    def test_a_branch_that_nobody_reviewed_whole_is_reviewed_whole_after_its_first_fix(self):
+        red = {"Clippy": "error[E0425]: cannot find `a`\n"}
+        conflict = {"conflicts": "a/file.rs\n"}
+        self.run_task()
+        history = self.left["history.md"]
+        # The branch has something that the task asks for only in part, and the fix is about another line.
+        branch = {"crates/editor/editor.rs": "fn open() {} // меню 🙂 is missing\n"}
+        cases = [
+            ("red checks", {"logs": red}),
+            ("only a conflict", {"left": conflict}),
+            ("a review that did not end", {"logs": red, "left": {"history.md": "### Answer\n\nnone\n", "review.md": "FAIL\nhalf of it\n"}}),
+            ("another task was reviewed", {"logs": red, "left": {"history.md": history}, "task": "# Fix the code.\nMore about it, and 🙂."}),
+            ("another main was reviewed", {"logs": red, "left": {"history.md": history}, "MAIN": "HEAD"}),
+        ]
+        for name, arguments in cases:
+            for found, expected, verdict in (("PASS", f"fix {WHOLE}", "PASS\n"), ("FAIL", f"fix {WHOLE}", "FAIL\n")):
+                with self.subTest(name, found=found):
+                    result, stages, _ = self.run_task(GO_ON="true", branch=branch, review=found, MOST_FIXES="1", **arguments)
+                    self.assertEqual(stages, expected.split(), result.stderr)
+                    self.assertEqual(self.left["verdict"], verdict, "what the branch leaves out isn't merged")
+                    for reviewer in ("reviewtask", "reviewuse"):
+                        if "MAIN" not in arguments:
+                            self.assertIn("+fn open() {} // меню 🙂 is missing", self.prompts[reviewer], "all of the change")
+                        self.assertIn("the answer of the fix", self.prompts[reviewer])
+        result, stages, _ = self.run_task(GO_ON="true", branch=branch, review="FAIL", logs=red)
+        self.assertEqual(stages, f"fix {WHOLE} fix review".split(), "the next fix is reviewed alone")
+        self.assertIn("the finding of task", self.prompts["fix"])
 
     def test_a_reviewer_without_a_verdict_is_asked_again_and_never_counts_as_satisfied(self):
         cases = [
@@ -697,7 +729,7 @@ class AgentTaskTest(unittest.TestCase):
         self.run_task(FAKE_WRITES=STEPS + bug(RED), FAKE_PROOF=SHOWN)
         fixed = {"crates/editor/editor.rs": "fn open() {close();}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
                  f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
-        carried = {name: self.left[name] for name in ("proof.jsonl", "bug", "cause.md")}
+        carried = {name: self.left[name] for name in ("proof.jsonl", "bug", "cause.md", "history.md")}
         carried["review.md"] = "FAIL\nthe finding of before\n"
         cases = [("with the records", carried, "PASS\n"), ("without them", {**carried, "proof.jsonl": ""}, "UNPROVEN\n")]
         for name, left, verdict in cases:
@@ -718,7 +750,7 @@ class AgentTaskTest(unittest.TestCase):
         # Another run has left only the branch, and with red checks a fix comes before the first review.
         fixed = {"crates/editor/editor.rs": "fn open() {close();}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
                  f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
-        for name, logs, expected in [("green", None, WHOLE), ("red checks", {"Tests": "error: too long"}, "fix review")]:
+        for name, logs, expected in [("green", None, WHOLE), ("red checks", {"Tests": "error: too long"}, f"fix {WHOLE}")]:
             with self.subTest(name):
                 result, stages, _ = self.run_task(GO_ON="true", branch=fixed, logs=logs, FAKE_PROOF=SHOWN, FAKE_BUG="close();")
                 self.assertEqual(stages, expected.split(), result.stderr)
@@ -830,7 +862,7 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
                 "Format": f"{noise}crates/editor/src/a.rs is too long\n##[error]exit code 1\n{noise}",
             },
         )
-        self.assertEqual(stages, ["fix", "review"], result.stderr)
+        self.assertEqual(stages, f"fix {WHOLE}".split(), result.stderr)
         prompt = self.prompts["fix"]
         self.assertEqual(prompt.count("cannot find `a`"), 1, "both jobs fail for this")
         self.assertIn("error[E0425]: cannot find", prompt)
@@ -854,9 +886,11 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
 
     def test_the_reviewers_read_what_the_summary_says_is_missing(self):
         missing = "The rule isn't switched on."
+        self.run_task()
+        history = self.left["history.md"]
         for name, settings in (("a whole change", {}), ("a fix", {"GO_ON": "true"})):
             with self.subTest(name):
-                left = {"summary.md": missing, "review.md": "FAIL\na finding\n"}
+                left = {"summary.md": missing, "review.md": "FAIL\na finding\n", "history.md": history}
                 result, _, _ = self.run_task(left=left, **settings)
                 prompt = self.prompts["reviewfixes" if settings else "reviewtask"]
                 self.assertIn(missing, prompt, result.stderr)
