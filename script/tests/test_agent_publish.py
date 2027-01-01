@@ -258,8 +258,16 @@ exec "{shutil.which('git')}" "$@"
                     (folder / "start").write_text(f"{foreign}\n")
                 else:
                     (folder / "agent-task.patch").write_text("")
-                self.assertEqual(self.publish(status=1), {}, "nobody can merge the first one")
-                self.assertIn("::error::The last result", self.said)
+                # A writer that changed nothing, which the session says with FAIL, pushed nothing. That is how the
+                # round ended and no failure of this job, as for a task that was given back.
+                changed_nothing = (verdict, damage, before) == ("FAIL", "nothing", False)
+                self.assertEqual(self.publish(status=0 if changed_nothing else 1), {}, "nobody can merge the first one")
+                if changed_nothing:
+                    self.assertNotIn("::error::", self.said)
+                    self.assertIn("verdict FAIL", self.report())
+                    self.assertIn("nothing was pushed", self.report())
+                else:
+                    self.assertIn("::error::The last result", self.said)
                 self.assertEqual([self.code(commit) for commit in self.checked], ["first\n"] * before)
                 if before:
                     self.assertEqual(self.code("agent/issue-1-7"), "first\n", "it stays for whoever goes on")
