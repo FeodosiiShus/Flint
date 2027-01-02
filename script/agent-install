@@ -65,7 +65,7 @@ install_omp() {
     "${folder}/omp" --version
 }
 
-# Claude Code is the default: checks.yml calls this without HARNESS, because
+# Claude Code is the default: script-tests.yml calls this without HARNESS, because
 # script/tests/test_agent_scrub.py runs the real Claude Code.
 case "${HARNESS:-claude}" in
     claude)
