@@ -31,21 +31,14 @@ impl EnumVariantDropdown {
             .iter()
             .position(|v| *v == current_value)
             .unwrap_or(0);
-        Self::new_indexed(id, selected_index, labels, move |index, window, cx| {
+        let on_change = move |index: usize, window: &mut ui::Window, cx: &mut ui::App| {
             if let Some(variant) = variants.get(index).copied() {
                 on_change(variant, window, cx);
             } else {
                 log::warn!("enum variant dropdown selection index {index} has no matching variant");
             }
-        })
-    }
+        };
 
-    pub fn new_indexed(
-        id: impl Into<ElementId>,
-        selected_index: usize,
-        labels: &'static [&'static str],
-        on_change: impl Fn(usize, &mut ui::Window, &mut App) + 'static,
-    ) -> Self {
         Self {
             id: id.into(),
             selected_index,

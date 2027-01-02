@@ -2,12 +2,13 @@ use std::rc::Rc;
 
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    A11ySubtreeBuilder, AccessibleAction, ElementId, Entity, Focusable, Role, TextStyleRefinement,
+    A11ySubtreeBuilder, AccessibleAction, Context, ElementId, Entity, Focusable, Role,
+    TextStyleRefinement,
     accesskit::{self, ActionData},
 };
 use ui::{danger_color, field, keyboard_focus_ring, prelude::*, strong_text};
 
-use crate::components::{CONTROL_HEIGHT, TEXT_FIELD_WIDTH};
+use crate::{CONTROL_HEIGHT, TEXT_FIELD_WIDTH};
 
 #[derive(IntoElement)]
 pub struct SettingsInputField {
@@ -43,16 +44,6 @@ impl SettingsInputField {
         }
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
-        self.error = Some(error.into());
-        self
-    }
-
     pub fn with_initial_text(mut self, initial_text: String) -> Self {
         self.initial_text = Some(initial_text);
         self
@@ -71,7 +62,7 @@ impl SettingsInputField {
         self
     }
 
-    pub(crate) fn tab_index(mut self, arg: isize) -> Self {
+    pub fn tab_index(mut self, arg: isize) -> Self {
         self.tab_index = Some(arg);
         self
     }
@@ -89,47 +80,45 @@ impl SettingsInputField {
         self.aria_description = Some(description.into());
         self
     }
-}
 
-impl RenderOnce for SettingsInputField {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl ui::IntoElement {
-        let first_render_initial_text = window.use_keyed_state(
-            (self.id.clone(), "first-render-initial-text"),
-            cx,
-            |_, _| self.initial_text.clone(),
-        );
+    fn editor_state(&self) -> impl FnOnce(&mut Window, &mut Context<Editor>) -> Editor + 'static {
+        let initial_text = self.initial_text.clone();
+        let placeholder = self.placeholder;
+        let mut confirm = self.confirm.clone();
 
-        let editor = window.use_keyed_state((self.id.clone(), "editor"), cx, {
-            let initial_text = self.initial_text.clone();
-            let placeholder = self.placeholder;
-            let mut confirm = self.confirm.clone();
-
-            move |window, cx| {
-                let mut editor = Editor::single_line(window, cx);
-                let editor_focus_handle = editor.focus_handle(cx);
-                if let Some(text) = initial_text {
-                    editor.set_text(text, window, cx);
-                }
-
-                if let Some(confirm) = confirm.take() {
-                    cx.on_focus_out(
-                        &editor_focus_handle,
-                        window,
-                        move |editor, _, window, cx| {
-                            let text = confirmed_value(editor.text(cx));
-                            confirm(text, window, cx);
-                        },
-                    )
-                    .detach();
-                }
-
-                if let Some(placeholder) = placeholder {
-                    editor.set_placeholder_text(placeholder, window, cx);
-                }
-                editor
+        move |window, cx| {
+            let mut editor = Editor::single_line(window, cx);
+            let editor_focus_handle = editor.focus_handle(cx);
+            if let Some(text) = initial_text {
+                editor.set_text(text, window, cx);
             }
-        });
 
+            if let Some(confirm) = confirm.take() {
+                cx.on_focus_out(
+                    &editor_focus_handle,
+                    window,
+                    move |editor, _, window, cx| {
+                        let text = confirmed_value(editor.text(cx));
+                        confirm(text, window, cx);
+                    },
+                )
+                .detach();
+            }
+
+            if let Some(placeholder) = placeholder {
+                editor.set_placeholder_text(placeholder, window, cx);
+            }
+            editor
+        }
+    }
+
+    fn sync_editor_text(
+        &self,
+        first_render_initial_text: &Entity<Option<String>>,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let is_editor_focused = editor.read(cx).is_focused(window);
         let editor_text = editor.read(cx).text(cx);
 
@@ -152,6 +141,20 @@ impl RenderOnce for SettingsInputField {
                 });
             }
         }
+    }
+}
+
+impl RenderOnce for SettingsInputField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl ui::IntoElement {
+        let first_render_initial_text = window.use_keyed_state(
+            (self.id.clone(), "first-render-initial-text"),
+            cx,
+            |_, _| self.initial_text.clone(),
+        );
+
+        let editor = window.use_keyed_state((self.id.clone(), "editor"), cx, self.editor_state());
+
+        self.sync_editor_text(&first_render_initial_text, &editor, window, cx);
 
         let weak_editor = editor.downgrade();
 
@@ -277,7 +280,7 @@ pub fn confirmed_value(text: String) -> Option<String> {
 /// accessibility tree.
 ///
 /// Note: much of this may want
-pub(crate) fn text_field_a11y_state(
+pub fn text_field_a11y_state(
     state_key: impl Into<ElementId>,
     editor: &Entity<Editor>,
     window: &mut Window,
