@@ -1,5 +1,5 @@
 use crate::diff::FairDiff;
-use crate::range::MergeRange;
+use crate::range::{DiffRange, MergeRange};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrueEquality<'a> {
@@ -12,6 +12,28 @@ struct MergeBuilder<'a> {
     true_equality: Option<TrueEquality<'a>>,
     index: [usize; 3],
     changes: Vec<MergeRange>,
+}
+
+fn is_equal_at(true_equality: TrueEquality, start: [usize; 3], offset: usize) -> bool {
+    let base_content = true_equality.base.get(start[1] + offset).copied();
+    let left_content = true_equality.left.get(start[0] + offset).copied();
+    let right_content = true_equality.right.get(start[2] + offset).copied();
+    matches!(
+        (base_content, left_content, right_content),
+        (Some(base), Some(left), Some(right)) if base == left && base == right
+    )
+}
+
+fn mark_overlap(builder: &mut MergeBuilder<'_>, range1: DiffRange, range2: DiffRange) {
+    let start_base = range1.start1.max(range2.start1);
+    let end_base = range1.end1.min(range2.end1);
+    let count = end_base - start_base;
+    let start_left = range1.start2 + start_base - range1.start1;
+    let start_right = range2.start2 + start_base - range2.start1;
+    builder.mark_equal(
+        [start_left, start_base, start_right],
+        [start_left + count, end_base, start_right + count],
+    );
 }
 
 impl MergeBuilder<'_> {
@@ -36,10 +58,7 @@ impl MergeBuilder<'_> {
         debug_assert!(end[0] - start[0] == count && end[2] - start[2] == count);
         let mut first_ignored_count: Option<usize> = None;
         for offset in 0..count {
-            let base_content = true_equality.base[start[1] + offset];
-            let equal = base_content == true_equality.left[start[0] + offset]
-                && base_content == true_equality.right[start[2] + offset];
-            let is_ignored = !equal;
+            let is_ignored = !is_equal_at(true_equality, start, offset);
             if is_ignored && first_ignored_count.is_none() {
                 first_ignored_count = Some(offset);
             }
@@ -78,6 +97,35 @@ impl MergeBuilder<'_> {
     }
 }
 
+fn advance_merge_ranges(
+    builder: &mut MergeBuilder<'_>,
+    unchanged1: &[DiffRange],
+    unchanged2: &[DiffRange],
+) {
+    let mut position1 = 0;
+    let mut position2 = 0;
+    while position1 < unchanged1.len() && position2 < unchanged2.len() {
+        let Some(&range1) = unchanged1.get(position1) else {
+            break;
+        };
+        let Some(&range2) = unchanged2.get(position2) else {
+            break;
+        };
+        if range1.end1 <= range2.start1 {
+            position1 += 1;
+        } else if range2.end1 <= range1.start1 {
+            position2 += 1;
+        } else {
+            mark_overlap(builder, range1, range2);
+            if range1.end1 <= range2.end1 {
+                position1 += 1;
+            } else {
+                position2 += 1;
+            }
+        }
+    }
+}
+
 pub(crate) fn build_merge(
     base_to_left: &FairDiff,
     base_to_right: &FairDiff,
@@ -91,34 +139,7 @@ pub(crate) fn build_merge(
         index: [0, 0, 0],
         changes: Vec::new(),
     };
-    let mut position1 = 0;
-    let mut position2 = 0;
-    while position1 < unchanged1.len() && position2 < unchanged2.len() {
-        let range1 = unchanged1[position1];
-        let range2 = unchanged2[position2];
-        if range1.end1 <= range2.start1 {
-            position1 += 1;
-            continue;
-        }
-        if range2.end1 <= range1.start1 {
-            position2 += 1;
-            continue;
-        }
-        let start_base = range1.start1.max(range2.start1);
-        let end_base = range1.end1.min(range2.end1);
-        let count = end_base - start_base;
-        let start_left = range1.start2 + start_base - range1.start1;
-        let start_right = range2.start2 + start_base - range2.start1;
-        builder.mark_equal(
-            [start_left, start_base, start_right],
-            [start_left + count, end_base, start_right + count],
-        );
-        if range1.end1 <= range2.end1 {
-            position1 += 1;
-        } else {
-            position2 += 1;
-        }
-    }
+    advance_merge_ranges(&mut builder, &unchanged1, &unchanged2);
     debug_assert!(
         builder.index[0] <= base_to_left.length2
             && builder.index[1] <= base_to_left.length1

@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::chunk_optimizer::{UNIMPORTANT_LINE_CHAR_COUNT, optimize_line_chunks};
+use crate::chunk_optimizer::{
+    LineChunkOptimizationInput, UNIMPORTANT_LINE_CHAR_COUNT, optimize_line_chunks,
+};
 use crate::diff::{ChangeBuilder, FairDiff, diff, expand};
 use crate::merge_builder::{TrueEquality, build_merge};
 use crate::range::{DiffRange, MergeRange};
@@ -329,30 +331,38 @@ fn expand_ranges(keys1: &[u32], keys2: &[u32], changes: &FairDiff) -> FairDiff {
     FairDiff::new(expanded_changes, keys1.len(), keys2.len())
 }
 
+pub(crate) struct TwoWayLinesInput<'a> {
+    pub(crate) lines1: &'a Lines<'a>,
+    pub(crate) lines2: &'a Lines<'a>,
+    pub(crate) policy: ComparisonPolicy,
+    pub(crate) cancel: &'a dyn CancellationChecker,
+}
+
 pub(crate) fn compare_lines_two_way(
-    lines1: &Lines,
-    lines2: &Lines,
-    policy: ComparisonPolicy,
-    cancel: &dyn CancellationChecker,
+    input: &TwoWayLinesInput<'_>,
 ) -> Result<FairDiff, ComparisonError> {
     let changes = compare_smart(
-        &lines1.ignore_whitespace_keys,
-        &lines1.non_space_chars,
-        &lines2.ignore_whitespace_keys,
-        &lines2.non_space_chars,
-        cancel,
+        &input.lines1.ignore_whitespace_keys,
+        &input.lines1.non_space_chars,
+        &input.lines2.ignore_whitespace_keys,
+        &input.lines2.non_space_chars,
+        input.cancel,
     )?;
-    let changes = optimize_line_chunks(
-        &lines1.keys,
-        &lines2.keys,
-        &lines1.non_space_chars,
-        &lines2.non_space_chars,
-        &changes,
-    );
-    if policy == ComparisonPolicy::IgnoreWhitespaces {
-        return Ok(expand_ranges(&lines1.keys, &lines2.keys, &changes));
+    let changes = optimize_line_chunks(&LineChunkOptimizationInput {
+        keys1: &input.lines1.keys,
+        keys2: &input.lines2.keys,
+        non_space1: &input.lines1.non_space_chars,
+        non_space2: &input.lines2.non_space_chars,
+        iterable: &changes,
+    });
+    if input.policy == ComparisonPolicy::IgnoreWhitespaces {
+        return Ok(expand_ranges(
+            &input.lines1.keys,
+            &input.lines2.keys,
+            &changes,
+        ));
     }
-    Ok(correct_second_step(lines1, lines2, &changes))
+    Ok(correct_second_step(input.lines1, input.lines2, &changes))
 }
 
 fn compare_against_base<'a>(
@@ -367,13 +377,13 @@ fn compare_against_base<'a>(
         &other.non_space_chars,
         cancel,
     )?;
-    let changes = optimize_line_chunks(
-        &base.keys,
-        &other.keys,
-        &base.non_space_chars,
-        &other.non_space_chars,
-        &changes,
-    );
+    let changes = optimize_line_chunks(&LineChunkOptimizationInput {
+        keys1: &base.keys,
+        keys2: &other.keys,
+        non_space1: &base.non_space_chars,
+        non_space2: &other.non_space_chars,
+        iterable: &changes,
+    });
     Ok(correct_second_step(base, other, &changes))
 }
 

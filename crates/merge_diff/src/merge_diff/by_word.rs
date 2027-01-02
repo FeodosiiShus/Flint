@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::by_char::compare_punctuation;
-use crate::chunk_optimizer::optimize_word_chunks;
+use crate::chunk_optimizer::{WordChunkOptimizationInput, optimize_word_chunks};
 use crate::diff::{ChangeBuilder, FairDiff, diff};
 use crate::merge_builder::build_merge;
 use crate::range::{DiffRange, MergeRange};
@@ -446,15 +446,15 @@ fn diff_optimized_words(
     cancel: &dyn CancellationChecker,
 ) -> Result<FairDiff, ComparisonError> {
     let word_changes = diff(&first.ids, &second.ids, cancel)?;
-    Ok(optimize_word_chunks(
-        first.text.as_bytes(),
-        second.text.as_bytes(),
-        &first.chunks,
-        &second.chunks,
-        &first.ids,
-        &second.ids,
-        &word_changes,
-    ))
+    Ok(optimize_word_chunks(&WordChunkOptimizationInput {
+        text1: first.text.as_bytes(),
+        text2: second.text.as_bytes(),
+        words1: &first.chunks,
+        words2: &second.chunks,
+        ids1: &first.ids,
+        ids2: &second.ids,
+        iterable: &word_changes,
+    }))
 }
 
 pub(crate) fn compare_words(

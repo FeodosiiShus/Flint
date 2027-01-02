@@ -1,5 +1,5 @@
 use crate::by_word::{WordComparison, compare_words, compare_words_three_way};
-use crate::merge_type::{compare_word_merge_contents, get_word_merge_type};
+use crate::merge_type::{WordMergeComparison, get_word_merge_type};
 use crate::range::{DiffRange, MergeRange, ThreeSide};
 use crate::text::{ComparisonPolicy, is_equal_texts};
 use crate::{ComparisonError, NeverCanceled};
@@ -110,8 +110,9 @@ impl<'a> SimpleHelper<'a> {
 
     fn is_unchanged_range(&self, range: &MergeRange, policy: ComparisonPolicy) -> bool {
         let texts = self.text_bytes();
-        compare_word_merge_contents(range, texts, policy, ThreeSide::Base, ThreeSide::Left)
-            && compare_word_merge_contents(range, texts, policy, ThreeSide::Base, ThreeSide::Right)
+        let comparison = WordMergeComparison::new(range, texts, policy);
+        comparison.contents_equal(ThreeSide::Base, ThreeSide::Left)
+            && comparison.contents_equal(ThreeSide::Base, ThreeSide::Right)
     }
 }
 
