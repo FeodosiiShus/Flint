@@ -403,6 +403,48 @@ class TimingTests(Reports):
         rows = self.table(self.timing({"7": first + again}, checks=checks), "Issue")
         self.assertEqual([row["First checks"] for row in rows], ["8", "12"])
 
+    def test_checks_that_a_run_started_twice_for_a_commit_are_counted(self):
+        jobs = [timed(1, "issue-901 / Round 1 / Write the code", 0, 20)]
+
+        def checks(minute, commit, event="workflow_dispatch"):
+            return {"createdAt": clock(minute), "headSha": commit * 40, "event": event}
+
+        # Twice for "a" and three times for "b"; one of a person's pull request and one of an earlier time don't count.
+        started = [checks(2, "a"), checks(3, "a"), checks(5, "b"), checks(6, "b"), checks(7, "b"), checks(8, "c"),
+                   checks(9, "c", "pull_request"), checks(50, "c")]
+        timing = self.timing({"7": jobs}, checks={"agent/issue-901-7": started})
+        self.assertEqual(self.table(timing, "Issue")[0]["Duplicate checks"], "3")
+        self.assertIn("Duplicate starts of Checks: 3, in 1 of 1 attempts that have checks of their own branch.", timing)
+        timing = self.timing({"7": jobs})
+        self.assertEqual(self.table(timing, "Issue")[0]["Duplicate checks"], "–", "nothing is known, which is not zero")
+        self.assertIn("Duplicate starts of Checks: 0, in 0 of 1 attempts", timing)
+
+    def test_runs_by_hand_and_by_pickup_are_not_compared_with_each_other(self):
+        def jobs(number, issue, end):
+            return [timed(number, f"issue-{issue} / Round 1 / Write the code", 0, end)]
+
+        runs = [run(7, "Agent task: 901") | {"event": "workflow_dispatch"},
+                run(8, "Agent task: pickup") | {"event": "workflow_dispatch"},
+                run(9, "Agent task: 903") | {"event": "issues"}]
+        timing = self.timing({"7": jobs(1, 901, 10), "8": jobs(2, 902, 20), "9": jobs(3, 903, 30)}, runs)
+        self.assertEqual({row["Issue"]: row["Started"] for row in self.table(timing, "Issue")},
+                         {"#901": "by hand", "#902": "pickup", "#903": "pickup"})
+        groups = {(row["Revision"], row["Started"]): row["Elapsed, first"] for row in self.table(timing, "Revision")}
+        self.assertEqual(groups, {("f" * 10, "by hand"): "n=1, p50 10, p90 10", ("f" * 10, "pickup"): "n=2, p50 20, p90 30"})
+
+    def test_the_handoffs_of_the_whole_window_are_counted(self):
+        def job(number, issue, name, conclusion="success"):
+            return timed(number, f"issue-{issue} / {name}", 0, 10, conclusion)
+
+        jobs = {"7": [job(1, 901, "Merge", "failure")], "8": [job(2, 902, "Merge", "failure")], "9": [job(3, 903, "Merge")]}
+        note = [{"annotation_level": "failure", "message": "Human review required: it touches the checks 🙂."}]
+        pull = {"number": 950, "state": "MERGED", "mergedAt": clock(40), "headRefName": "agent/issue-901-7", "body": "",
+                "closingIssuesReferences": [{"number": 901}]}
+        runs = [run(7, "Agent task: 901"), run(8, "Agent task: 902"), run(9, "Agent task: 903")]
+        timing = self.timing(jobs, runs, pulls=[pull], annotations={"1": note, "2": note})
+        # One that a person merged and one that still waits.
+        self.assertIn("Manual handoffs: 2 of 3 attempts, 1 of them merged since.", timing)
+
     def test_a_handoff_is_no_merge(self):
         jobs = [timed(1, "issue-901 / Round 1 / Write the code", 0, 20), timed(2, "issue-901 / Merge", 21, 22, "failure")]
         notes = {"2": [{"annotation_level": "failure", "message": "Human review required: it touches the checks 🙂."}]}
