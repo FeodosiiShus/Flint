@@ -49,14 +49,14 @@ fn prepare(search_match: &SearchMatch, cx: &App) -> MatchedLineContent {
         .saturating_sub(match_point.column as usize);
     let window = matched_line_window(&snapshot, &match_range, match_point.column);
     let window_text: String = snapshot.text_for_range(window.clone()).collect();
-    let trim_offset = if window.start == line_start_abs {
-        window_text.len() - window_text.trim_start().len()
+    let (line_text, trim_offset) = if window.start == line_start_abs {
+        let trimmed = window_text.trim_start();
+        (trimmed.to_string(), window_text.len() - trimmed.len())
     } else {
-        0
+        (window_text, 0)
     };
     let visible_start_abs = window.start + trim_offset;
     let visible_end_abs = window.end;
-    let line_text = window_text[trim_offset..].to_string();
 
     let syntax_theme = cx.theme().syntax();
     let mut syntax_highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();

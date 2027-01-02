@@ -59,27 +59,32 @@ fn first_selectable_index(
         })
 }
 
-fn rebuild_layout<M: MatchMeta>(
-    entries: &mut Vec<Entry>,
-    tail_header_index: &mut Option<usize>,
-    collapsed_paths: &HashSet<ProjectPath>,
-    max_line_number: &mut u32,
-    matches: &[M],
-) {
+struct LayoutInput<'a, M>(
+    &'a mut Vec<Entry>,
+    &'a mut Option<usize>,
+    &'a HashSet<ProjectPath>,
+    &'a mut u32,
+    &'a [M],
+);
+fn set_header_match_count(entries: &mut [Entry], index: usize, count: usize) {
+    if let Some(Entry::Header { match_count, .. }) = entries.get_mut(index) {
+        *match_count = count;
+    }
+}
+fn rebuild_layout<M: MatchMeta>(layout: LayoutInput<'_, M>) {
+    let LayoutInput(entries, tail_header, collapsed_paths, highest_line, matches) = layout;
     entries.clear();
-    *tail_header_index = None;
-    *max_line_number = 0;
+    *tail_header = None;
+    *highest_line = 0;
     let mut last_path: Option<&ProjectPath> = None;
     let mut current_header = None;
     let mut current_count = 0usize;
     for (match_index, search_match) in matches.iter().enumerate() {
         let path = search_match.path();
-        *max_line_number = (*max_line_number).max(search_match.line_number());
+        *highest_line = (*highest_line).max(search_match.line_number());
         if last_path != Some(path) {
-            if let Some(header_index) = current_header
-                && let Entry::Header { match_count, .. } = &mut entries[header_index]
-            {
-                *match_count = current_count;
+            if let Some(header_index) = current_header {
+                set_header_match_count(entries, header_index, current_count);
             }
             if last_path.is_some() {
                 entries.push(Entry::Separator);
@@ -97,12 +102,10 @@ fn rebuild_layout<M: MatchMeta>(
         }
         current_count += 1;
     }
-    if let Some(header_index) = current_header
-        && let Entry::Header { match_count, .. } = &mut entries[header_index]
-    {
-        *match_count = current_count;
+    if let Some(header_index) = current_header {
+        set_header_match_count(entries, header_index, current_count);
     }
-    *tail_header_index = current_header;
+    *tail_header = current_header;
 }
 
 fn append_layout<M: MatchMeta>(
@@ -170,19 +173,17 @@ impl Delegate {
         mut new_matches: Vec<SearchMatch>,
         prepend_selected: bool,
     ) {
-        if prepend_selected
-            && !self.selected_matches.is_empty()
-            && (self.pinned_dirty
-                || self.matches.len() < self.selected_matches.len()
-                || self.pinned_index.len() != self.selected_matches.len())
-        {
-            let previously_selected_match = self.selected_match_identity();
-            self.matches.extend(new_matches);
-            self.prepend_selected_matches();
-            self.rebuild_entries_with_selection(previously_selected_match);
-            return;
-        }
         if prepend_selected && !self.selected_matches.is_empty() {
+            if self.pinned_dirty
+                || self.matches.len() < self.selected_matches.len()
+                || self.pinned_index.len() != self.selected_matches.len()
+            {
+                let previously_selected_match = self.selected_match_identity();
+                self.matches.extend(new_matches);
+                self.prepend_selected_matches();
+                self.rebuild_entries_with_selection(previously_selected_match);
+                return;
+            }
             let pinned_index = &self.pinned_index;
             new_matches
                 .retain(|search_match| !pinned_index.contains(&match_identity(search_match)));
@@ -191,16 +192,16 @@ impl Delegate {
             return;
         }
         let first_match_index = self.matches.len();
-        self.matches.extend(new_matches);
         append_layout(
             &mut self.entries,
             &mut self.tail_header_index,
             &self.collapsed_paths,
             &mut self.selected_index,
             &mut self.max_line_number,
-            &self.matches[first_match_index..],
+            &new_matches,
             first_match_index,
         );
+        self.matches.extend(new_matches);
     }
 
     fn selected_match_identity(&self) -> Option<(ProjectPath, Range<usize>)> {
@@ -228,13 +229,13 @@ impl Delegate {
             }
             _ => None,
         };
-        rebuild_layout(
+        rebuild_layout(LayoutInput(
             &mut self.entries,
             &mut self.tail_header_index,
             &self.collapsed_paths,
             &mut self.max_line_number,
             &self.matches,
-        );
+        ));
 
         self.selected_index = previously_selected_match
             .and_then(|(path, range)| {
@@ -247,12 +248,11 @@ impl Delegate {
             })
             .or_else(|| {
                 let path = selected_header?;
-                if !self.collapsed_paths.contains(&path) {
-                    return None;
-                }
-                self.entries.iter().position(|entry| {
-                    matches!(entry, Entry::Header { path: header_path, .. } if *header_path == path)
-                })
+                self.collapsed_paths.contains(&path).then(|| {
+                    self.entries.iter().position(|entry| {
+                        matches!(entry, Entry::Header { path: header_path, .. } if *header_path == path)
+                    })
+                }).flatten()
             })
             .or_else(|| first_selectable_index(&self.entries, &self.collapsed_paths))
             .unwrap_or(0);
@@ -416,13 +416,13 @@ mod layout_tests {
                 Some(Entry::Match(match_index)) => matches.get(*match_index).cloned(),
                 _ => None,
             };
-            rebuild_layout(
+            rebuild_layout(LayoutInput(
                 &mut self.entries,
                 &mut self.tail_header_index,
                 &self.collapsed_paths,
                 &mut self.max_line_number,
                 matches,
-            );
+            ));
             self.selected_index = previously_selected_match
                 .and_then(|selected| {
                     let match_index = matches

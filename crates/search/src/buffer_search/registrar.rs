@@ -16,7 +16,7 @@ type GetSearchBar<T> =
 
 /// Registers search actions on a div that can be taken out.
 pub struct DivRegistrar<'a, 'b, T: 'static> {
-    div: Option<Div>,
+    div: Div,
     cx: &'a mut Context<'b, T>,
     search_getter: GetSearchBar<T>,
 }
@@ -24,83 +24,74 @@ pub struct DivRegistrar<'a, 'b, T: 'static> {
 impl<'a, 'b, T: 'static> DivRegistrar<'a, 'b, T> {
     pub fn new(search_getter: GetSearchBar<T>, cx: &'a mut Context<'b, T>) -> Self {
         Self {
-            div: Some(div()),
+            div: div(),
             cx,
             search_getter,
         }
     }
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn into_div(self) -> Div {
-        // This option is always Some; it's an option in the first place because we want to call methods
-        // on div that require ownership.
-        self.div.unwrap()
+        self.div
     }
 }
 
 impl<T: 'static> SearchActionsRegistrar for DivRegistrar<'_, '_, T> {
     fn register_handler<A: Action>(&mut self, callback: impl ActionExecutor<A>) {
         let getter = self.search_getter;
-        self.div = self.div.take().map(|div| {
-            div.on_action(self.cx.listener(move |this, action, window, cx| {
-                let should_notify = (getter)(this, window, cx)
-                    .map(|search_bar| {
-                        search_bar.update(cx, |search_bar, cx| {
-                            callback.execute(search_bar, action, window, cx)
-                        })
+        let div = std::mem::replace(&mut self.div, div());
+        self.div = div.on_action(self.cx.listener(move |this, action, window, cx| {
+            let should_notify = (getter)(this, window, cx)
+                .map(|search_bar| {
+                    search_bar.update(cx, |search_bar, cx| {
+                        callback.execute(search_bar, action, window, cx)
                     })
-                    .unwrap_or(false);
-                if should_notify {
-                    cx.notify();
-                } else {
-                    cx.propagate();
-                }
-            }))
-        });
+                })
+                .unwrap_or(false);
+            if should_notify {
+                cx.notify();
+            } else {
+                cx.propagate();
+            }
+        }));
     }
 }
 
 pub struct PaneDivRegistrar {
-    div: Option<Div>,
+    div: Div,
     pane: Entity<Pane>,
 }
 
 impl PaneDivRegistrar {
     pub fn new(div: Div, pane: Entity<Pane>) -> Self {
-        Self {
-            div: Some(div),
-            pane,
-        }
+        Self { div, pane }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn into_div(self) -> Div {
-        self.div.unwrap()
+        self.div
     }
 }
 
 impl SearchActionsRegistrar for PaneDivRegistrar {
     fn register_handler<A: Action>(&mut self, callback: impl ActionExecutor<A>) {
         let pane = self.pane.clone();
-        self.div = self.div.take().map(|div| {
-            div.on_action(move |action: &A, window: &mut Window, cx: &mut App| {
-                let search_bar = pane
-                    .read(cx)
-                    .toolbar()
-                    .read(cx)
-                    .item_of_type::<BufferSearchBar>();
-                let should_notify = search_bar
-                    .map(|search_bar| {
-                        search_bar.update(cx, |search_bar, cx| {
-                            callback.execute(search_bar, action, window, cx)
-                        })
+        let div = std::mem::replace(&mut self.div, div());
+        self.div = div.on_action(move |action: &A, window: &mut Window, cx: &mut App| {
+            let search_bar = pane
+                .read(cx)
+                .toolbar()
+                .read(cx)
+                .item_of_type::<BufferSearchBar>();
+            let should_notify = search_bar
+                .map(|search_bar| {
+                    search_bar.update(cx, |search_bar, cx| {
+                        callback.execute(search_bar, action, window, cx)
                     })
-                    .unwrap_or(false);
-                if should_notify {
-                    pane.update(cx, |_, cx| cx.notify());
-                } else {
-                    cx.propagate();
-                }
-            })
+                })
+                .unwrap_or(false);
+            if should_notify {
+                pane.update(cx, |_, cx| cx.notify());
+            } else {
+                cx.propagate();
+            }
         });
     }
 }

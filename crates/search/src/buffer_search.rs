@@ -8,6 +8,7 @@ mod layout;
 #[cfg(test)]
 mod layout_tests;
 mod registrar;
+mod update_matches;
 
 use crate::{
     NextHistoryQuery, PreviousHistoryQuery, ReplaceAll, ReplaceNext, SearchOption, SearchOptions,
@@ -43,7 +44,7 @@ use zed_actions::{outline::ToggleOutline, workspace::CopyPath, workspace::CopyRe
 
 use ui::{Chip, Divider, IconButtonShape, SurfaceMotion, SurfacePresence, Tooltip, prelude::*};
 use ui_input::{ErasedEditor, InputField};
-use util::{ResultExt, paths::PathMatcher};
+use util::ResultExt;
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace,
     item::{ItemBufferKind, ItemHandle},
@@ -1045,12 +1046,11 @@ impl BufferSearchBar {
             .filter(|suggestion| !suggestion.is_empty())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_replacement(&mut self, replacement: Option<&str>, cx: &mut Context<Self>) {
-        if replacement.is_none() {
+        let Some(replacement) = replacement else {
             self.replace_enabled = false;
             return;
-        }
+        };
         self.replace_enabled = true;
         self.replacement_editor
             .update(cx, |replacement_editor, cx| {
@@ -1059,7 +1059,7 @@ impl BufferSearchBar {
                     .update(cx, |replacement_buffer, cx| {
                         let len = replacement_buffer.len(cx);
                         replacement_buffer.edit(
-                            [(MultiBufferOffset(0)..len, replacement.unwrap())],
+                            [(MultiBufferOffset(0)..len, replacement)],
                             None,
                             cx,
                         );
@@ -1457,7 +1457,6 @@ impl BufferSearchBar {
             .extend(active_item_matches);
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(
         &mut self,
         reuse_existing_query: bool,
@@ -1465,137 +1464,7 @@ impl BufferSearchBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<()> {
-        let (done_tx, done_rx) = oneshot::channel();
-        let query = self.query(cx);
-        self.matches_outdated = false;
-        self.pending_search.take();
-        #[cfg(target_os = "macos")]
-        self.pending_external_query.take();
-
-        if let Some(active_searchable_item) = self.active_searchable_item.as_ref() {
-            self.query_error = None;
-            if query.is_empty() {
-                self.clear_active_searchable_item_matches(window, cx);
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "The error has to be handled"
-                )]
-                let _ = done_tx.send(());
-                cx.notify();
-            } else {
-                let query: Arc<_> = if let Some(search) =
-                    self.active_search.take().filter(|_| reuse_existing_query)
-                {
-                    search
-                } else {
-                    // Value doesn't matter, we only construct empty matchers with it
-
-                    if self.search_options.contains(SearchOptions::REGEX) {
-                        match SearchQuery::regex(
-                            query,
-                            self.search_options.contains(SearchOptions::WHOLE_WORD),
-                            self.search_options.contains(SearchOptions::CASE_SENSITIVE),
-                            false,
-                            self.search_options
-                                .contains(SearchOptions::ONE_MATCH_PER_LINE),
-                            PathMatcher::default(),
-                            PathMatcher::default(),
-                            false,
-                            None,
-                        ) {
-                            Ok(query) => query.with_replacement(self.replacement(cx)),
-                            Err(e) => {
-                                self.query_error = Some(e.to_string());
-                                self.clear_active_searchable_item_matches(window, cx);
-                                done_tx.send(()).ok();
-                                cx.notify();
-                                return done_rx;
-                            }
-                        }
-                    } else {
-                        match SearchQuery::text(
-                            query,
-                            self.search_options.contains(SearchOptions::WHOLE_WORD),
-                            self.search_options.contains(SearchOptions::CASE_SENSITIVE),
-                            false,
-                            PathMatcher::default(),
-                            PathMatcher::default(),
-                            false,
-                            None,
-                        ) {
-                            Ok(query) => query.with_replacement(self.replacement(cx)),
-                            Err(e) => {
-                                self.query_error = Some(e.to_string());
-                                self.clear_active_searchable_item_matches(window, cx);
-                                done_tx.send(()).ok();
-                                cx.notify();
-                                return done_rx;
-                            }
-                        }
-                    }
-                    .into()
-                };
-
-                self.active_search = Some(query.clone());
-                let query_text = query.as_str().to_string();
-                let searched_query = query.clone();
-
-                let matches_with_token =
-                    active_searchable_item.find_matches_with_token(query, window, cx);
-
-                let active_searchable_item = active_searchable_item.downgrade();
-                self.pending_search = Some(cx.spawn_in(window, async move |this, cx| {
-                    let (matches, token) = matches_with_token.await;
-
-                    this.update_in(cx, |this, window, cx| {
-                        if searched_query.gave_up() {
-                            this.query_error = Some(
-                                "The pattern is too complex for this text, matches can be missing"
-                                    .to_string(),
-                            );
-                        }
-                        if let Some(active_searchable_item) =
-                            WeakSearchableItemHandle::upgrade(active_searchable_item.as_ref(), cx)
-                        {
-                            this.searchable_items_with_matches
-                                .insert(active_searchable_item.downgrade(), (matches, token));
-
-                            this.update_match_index(window, cx);
-
-                            if add_to_history {
-                                this.search_history
-                                    .add(&mut this.search_history_cursor, query_text);
-                            }
-                            if !this.dismissed {
-                                let (matches, token) = this
-                                    .searchable_items_with_matches
-                                    .get(&active_searchable_item.downgrade())
-                                    .unwrap();
-                                if matches.is_empty() {
-                                    active_searchable_item.clear_matches(window, cx);
-                                } else {
-                                    active_searchable_item.update_matches(
-                                        matches,
-                                        this.active_match_index,
-                                        *token,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }
-                            #[expect(
-                                clippy::let_underscore_must_use,
-                                reason = "The error has to be handled"
-                            )]
-                            let _ = done_tx.send(());
-                            cx.notify();
-                        }
-                    })
-                    .log_err();
-                }));
-            }
-        }
-        done_rx
+        update_matches::run_update_matches(self, reuse_existing_query, add_to_history, window, cx)
     }
 
     fn reverse_direction_if_backwards(&self, direction: Direction) -> Direction {
@@ -1655,13 +1524,14 @@ impl BufferSearchBar {
             None => return,
         };
 
-        let new_index = match direction {
-            Direction::Next => (current_index + 1) % handles.len(),
-            Direction::Prev if current_index == 0 => handles.len() - 1,
-            Direction::Prev => (current_index - 1) % handles.len(),
+        let offset = match direction {
+            Direction::Next => 1,
+            Direction::Prev => handles.len().saturating_sub(1),
         };
-        let next_focus_handle = &handles[new_index];
-        self.focus(next_focus_handle, window, cx);
+        let new_index = (current_index + offset) % handles.len();
+        if let Some(next_focus_handle) = handles.get(new_index) {
+            self.focus(next_focus_handle, window, cx);
+        }
         cx.stop_propagation();
     }
 

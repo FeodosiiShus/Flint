@@ -91,9 +91,8 @@ pub enum SearchSource<'a, 'b> {
 }
 
 impl SearchOption {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn as_options(&self) -> SearchOptions {
-        SearchOptions::from_bits(1 << *self as u8).unwrap()
+        SearchOptions::from_bits_truncate(1 << *self as u8)
     }
 
     pub fn label(&self) -> &'static str {
@@ -107,23 +106,23 @@ impl SearchOption {
         }
     }
 
-    pub fn icon(&self) -> ui::IconName {
+    pub fn icon(&self) -> Option<ui::IconName> {
         match self {
-            SearchOption::WholeWord => IconName::WholeWord,
-            SearchOption::CaseSensitive => IconName::CaseSensitive,
-            SearchOption::IncludeIgnored => IconName::FileIgnored,
-            SearchOption::Regex => IconName::Regex,
-            _ => panic!("{self:?} is not a named SearchOption"),
+            SearchOption::WholeWord => Some(IconName::WholeWord),
+            SearchOption::CaseSensitive => Some(IconName::CaseSensitive),
+            SearchOption::IncludeIgnored => Some(IconName::FileIgnored),
+            SearchOption::Regex => Some(IconName::Regex),
+            SearchOption::OneMatchPerLine | SearchOption::Backwards => None,
         }
     }
 
-    pub fn to_toggle_action(self) -> &'static dyn Action {
+    pub fn to_toggle_action(self) -> Option<&'static dyn Action> {
         match self {
-            SearchOption::WholeWord => &ToggleWholeWord,
-            SearchOption::CaseSensitive => &ToggleCaseSensitive,
-            SearchOption::IncludeIgnored => &ToggleIncludeIgnored,
-            SearchOption::Regex => &ToggleRegex,
-            _ => panic!("{self:?} is not a toggle action"),
+            SearchOption::WholeWord => Some(&ToggleWholeWord),
+            SearchOption::CaseSensitive => Some(&ToggleCaseSensitive),
+            SearchOption::IncludeIgnored => Some(&ToggleIncludeIgnored),
+            SearchOption::Regex => Some(&ToggleRegex),
+            SearchOption::OneMatchPerLine | SearchOption::Backwards => None,
         }
     }
 
@@ -133,12 +132,14 @@ impl SearchOption {
         search_source: SearchSource,
         focus_handle: FocusHandle,
     ) -> impl IntoElement {
-        let action = self.to_toggle_action();
+        let Some((action, icon)) = self.to_toggle_action().zip(self.icon()) else {
+            return gpui::Empty.into_any_element();
+        };
         let label = self.label();
 
         IconButton::new(
             (label, matches!(search_source, SearchSource::Buffer) as u32),
-            self.icon(),
+            icon,
         )
         .map(|button| match search_source {
             SearchSource::Buffer => {
@@ -161,6 +162,7 @@ impl SearchOption {
         .chrome_region(ui::ChromeRegion::Toolbar)
         .toggle_state(active.contains(self.as_options()))
         .tooltip(move |_window, cx| Tooltip::for_action_in(label, action, &focus_handle, cx))
+        .into_any_element()
     }
 }
 
@@ -317,7 +319,7 @@ mod tests {
         ];
 
         for (option, action) in cases {
-            assert_eq!(option.to_toggle_action().name(), action, "{option:?}");
+            assert_eq!(option.to_toggle_action().map(Action::name), Some(action));
         }
     }
 }

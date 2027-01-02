@@ -69,10 +69,12 @@ use workspace::{
 };
 
 mod bar;
+mod glob_patterns;
 mod landing;
 #[cfg(test)]
 mod layout_tests;
 
+use glob_patterns::split_glob_patterns;
 actions!(
     project_search,
     [
@@ -91,30 +93,9 @@ actions!(
     ]
 );
 
-fn split_glob_patterns(text: &str) -> Vec<&str> {
-    let mut patterns = Vec::new();
-    let mut pattern_start = 0;
-    let mut brace_depth: usize = 0;
-    let mut escaped = false;
-
-    for (index, character) in text.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' => escaped = true,
-            '{' => brace_depth += 1,
-            '}' => brace_depth = brace_depth.saturating_sub(1),
-            ',' if brace_depth == 0 => {
-                patterns.push(&text[pattern_start..index]);
-                pattern_start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    patterns.push(&text[pattern_start..]);
-    patterns
+fn at_search_edge(direction: Direction, index: usize, match_count: usize) -> bool {
+    (direction == Direction::Next && index + 1 >= match_count)
+        || (direction == Direction::Prev && index == 0)
 }
 
 #[derive(Default)]
@@ -2263,47 +2244,49 @@ impl ProjectSearchView {
     }
 
     fn select_match(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.active_match_index {
-            let match_ranges = self.entity.read(cx).match_ranges.clone();
-            if match_ranges.is_empty() {
-                return;
-            }
-
-            if !EditorSettings::get_global(cx).search_wrap
-                && ((direction == Direction::Next && index + 1 >= match_ranges.len())
-                    || (direction == Direction::Prev && index == 0))
-            {
-                crate::show_no_more_matches(window, cx);
-                return;
-            }
-
-            let new_index = self.results_editor.update(cx, |editor, cx| {
-                editor.match_index_for_direction(
-                    &match_ranges,
-                    index,
-                    direction,
-                    1,
-                    SearchToken::default(),
-                    window,
-                    cx,
-                )
-            });
-
-            let range_to_select = match_ranges[new_index].clone();
-            self.results_editor.update(cx, |editor, cx| {
-                let range_to_select = editor.range_for_match(&range_to_select);
-                let autoscroll = if EditorSettings::get_global(cx).search.center_on_match {
-                    Autoscroll::center()
-                } else {
-                    Autoscroll::fit()
-                };
-                editor.unfold_ranges(std::slice::from_ref(&range_to_select), false, true, cx);
-                editor.change_selections(SelectionEffects::scroll(autoscroll), window, cx, |s| {
-                    s.select_ranges([range_to_select])
-                });
-            });
-            self.highlight_matches(&match_ranges, Some(new_index), cx);
+        let Some(index) = self.active_match_index else {
+            return;
+        };
+        let match_ranges = self.entity.read(cx).match_ranges.clone();
+        if match_ranges.is_empty() {
+            return;
         }
+
+        if !EditorSettings::get_global(cx).search_wrap
+            && at_search_edge(direction, index, match_ranges.len())
+        {
+            crate::show_no_more_matches(window, cx);
+            return;
+        }
+
+        let new_index = self.results_editor.update(cx, |editor, cx| {
+            editor.match_index_for_direction(
+                &match_ranges,
+                index,
+                direction,
+                1,
+                SearchToken::default(),
+                window,
+                cx,
+            )
+        });
+
+        let Some(range_to_select) = match_ranges.get(new_index).cloned() else {
+            return;
+        };
+        self.results_editor.update(cx, |editor, cx| {
+            let range_to_select = editor.range_for_match(&range_to_select);
+            let autoscroll = if EditorSettings::get_global(cx).search.center_on_match {
+                Autoscroll::center()
+            } else {
+                Autoscroll::fit()
+            };
+            editor.unfold_ranges(std::slice::from_ref(&range_to_select), false, true, cx);
+            editor.change_selections(SelectionEffects::scroll(autoscroll), window, cx, |s| {
+                s.select_ranges([range_to_select])
+            });
+        });
+        self.highlight_matches(&match_ranges, Some(new_index), cx);
     }
 
     fn focus_query_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2662,13 +2645,14 @@ impl ProjectSearchBar {
                 None => return,
             };
 
-            let new_index = match direction {
-                Direction::Next => (current_index + 1) % views.len(),
-                Direction::Prev if current_index == 0 => views.len() - 1,
-                Direction::Prev => (current_index - 1) % views.len(),
+            let offset = match direction {
+                Direction::Next => 1,
+                Direction::Prev => views.len().saturating_sub(1),
             };
-            let next_focus_handle = &views[new_index];
-            window.focus(next_focus_handle, cx);
+            let new_index = (current_index + offset) % views.len();
+            if let Some(next_focus_handle) = views.get(new_index) {
+                window.focus(next_focus_handle, cx);
+            }
             cx.stop_propagation();
         });
     }
