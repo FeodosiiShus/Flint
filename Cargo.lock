@@ -2372,6 +2372,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "conflict_view"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "git",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "ztracing",
+]
+
+[[package]]
 name = "console"
 version = "0.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4696,6 +4717,7 @@ dependencies = [
  "buffer_diff",
  "collections",
  "component",
+ "conflict_view",
  "ctor",
  "db",
  "diff_tabs",

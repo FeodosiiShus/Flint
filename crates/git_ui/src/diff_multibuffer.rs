@@ -12,10 +12,7 @@ mod scroll_reset;
 mod sorting;
 pub(crate) mod staging;
 
-use crate::{
-    commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
-    git_panel_settings::GitPanelSettings,
-};
+use crate::{commit_modal::ForceMode, git_panel::GitPanel, git_panel_settings::GitPanelSettings};
 use anyhow::Result;
 use buffer_diff::BufferDiff;
 use collections::{HashMap, HashSet};

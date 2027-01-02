@@ -23,6 +23,7 @@ async-channel.workspace = true
 buffer_diff.workspace = true
 collections.workspace = true
 component.workspace = true
+conflict_view.workspace = true
 db.workspace = true
 diff_tabs.workspace = true
 editor.workspace = true
