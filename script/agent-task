@@ -377,6 +377,10 @@ ask() {
                 jq --raw-input --raw-output 'fromjson? | .result? // empty' "$ended" > "$4"
             fi
         else
+            # Without these words a second session of a stage looks like any other.
+            local next="is asked again"
+            if [ "$attempt" = 2 ]; then next="is not asked again"; fi
+            echo "=== The $1 session ended with code ${status} and ${next}"
             sleep "${RETRY_SECONDS:-30}"
             continue
         fi
@@ -684,7 +688,7 @@ review_change() {
             if [ -z "$why" ] && [ "$part" != "use" ] && [ -z "$(proof_of "$part")" ]; then why="It has no line that begins with \"Proof: \"."; fi
             if [ -z "$why" ] && [ "$part" != "use" ] && picked_nothing "$part" "$ids"; then why="Its line \"Proof: shown\" has no id of a test that qualifies."; fi
             if [ -z "$why" ]; then continue; fi
-            if [ "$attempt" = 1 ]; then why=""; fi
+            if [ "$attempt" = 1 ]; then why=""; else echo "=== The part \"${part}\" is reviewed again: ${why}"; fi
             look_at "$part" "$changes" "$why" &
             running+=("$!")
         done
