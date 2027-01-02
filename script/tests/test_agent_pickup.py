@@ -69,7 +69,7 @@ if "DELETE" in arguments:
     print("[]")
 elif "/workflows/agent-task.yml/runs?" in path:
     status = re.search("status=([a-z_]+)", path)[1]
-    page = {"workflow_runs": [{"id": int(key)} for key, run in state["runs"].items() if run["status"] == status]}
+    page = {"workflow_runs": [{"id": int(key), "run_attempt": run.get("run_attempt", 1)} for key, run in state["runs"].items() if run["status"] == status]}
     print(json.dumps([page] if "--slurp" in arguments else page))
 elif "/artifacts" in path:
     run = state["runs"][re.search("runs/([0-9]+)/", path)[1]]
@@ -313,6 +313,24 @@ class AgentPickupTest(unittest.TestCase):
         pick = self.workflow["jobs"]["pick"]
         self.assertEqual(pick["concurrency"], {"group": "agent-pickup", "queue": "max"})
         self.assertEqual(self.workflow["jobs"]["task"]["concurrency"]["queue"], "max")
+
+    def test_a_place_is_held_only_by_a_task_that_started(self):
+        self.approved(11, 12, 13)
+        self.read()["broken"] = "issues/12/labels"
+        self.save()
+        first = self.sweep()
+        self.assertEqual(list(first["tasks"]), ["11"])
+        self.read()["broken"] = None
+        self.save()
+        # The first run still works. The label of #12 stayed, so it is checked again like any other.
+        self.assertEqual(list(self.sweep()["tasks"]), ["12"])
+        self.assertEqual(self.sweep()["tasks"], {}, "two run now")
+        # Without the final record nothing says which of the two of a run started, so both places count.
+        for artifacts, attempt in ((["agent-holds-auto-8-9"], 1), (["agent-holds-auto-8-9", "agent-claimed-8"], 2)):
+            with self.subTest(artifacts=artifacts, attempt=attempt):
+                self.read()["runs"] = {"7": {"status": "in_progress", "artifacts": artifacts, "run_attempt": attempt}}
+                self.save()
+                self.assertEqual(self.sweep()["tasks"], {})
 
     def test_the_same_approval_starts_once(self):
         self.approved(11)
