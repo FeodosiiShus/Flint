@@ -44,7 +44,6 @@ impl TerminalModifiers {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn to_esc_str(
     keystroke: &Keystroke,
     mode: Modes,
@@ -52,163 +51,324 @@ pub(crate) fn to_esc_str(
 ) -> Option<Cow<'static, str>> {
     let modifiers = TerminalModifiers::new(keystroke);
 
-    // Manual Bindings including modifiers
-    let manual_esc_str: Option<&'static str> = match (keystroke.key.as_ref(), &modifiers) {
-        //Basic special keys
-        ("tab", TerminalModifiers::None) => Some("\x09"),
-        ("escape", TerminalModifiers::None) => Some("\x1b"),
-        ("enter", TerminalModifiers::None) => Some("\x0d"),
-        ("enter", TerminalModifiers::Shift) => Some("\x0a"),
-        ("enter", TerminalModifiers::Alt) => Some("\x1b\x0d"),
-        ("backspace", TerminalModifiers::None) => Some("\x7f"),
-        //Interesting escape codes
-        ("tab", TerminalModifiers::Shift) => Some("\x1b[Z"),
-        ("backspace", TerminalModifiers::Ctrl) => Some("\x08"),
-        ("backspace", TerminalModifiers::Alt) => Some("\x1b\x7f"),
-        ("backspace", TerminalModifiers::Shift) => Some("\x7f"),
-        ("space", TerminalModifiers::Ctrl) => Some("\x00"),
-        ("home", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOH"),
-        ("home", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[H"),
-        ("end", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOF"),
-        ("end", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[F"),
-        ("up", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOA"),
-        ("up", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[A"),
-        ("down", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOB"),
-        ("down", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[B"),
-        ("right", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOC"),
-        ("right", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[C"),
-        ("left", TerminalModifiers::None) if mode.contains(Modes::APP_CURSOR) => Some("\x1bOD"),
-        ("left", TerminalModifiers::None) if !mode.contains(Modes::APP_CURSOR) => Some("\x1b[D"),
-        ("back", TerminalModifiers::None) => Some("\x7f"),
-        ("insert", TerminalModifiers::None) => Some("\x1b[2~"),
-        ("delete", TerminalModifiers::None) => Some("\x1b[3~"),
-        ("pageup", TerminalModifiers::None) => Some("\x1b[5~"),
-        ("pagedown", TerminalModifiers::None) => Some("\x1b[6~"),
-        ("f1", TerminalModifiers::None) => Some("\x1bOP"),
-        ("f2", TerminalModifiers::None) => Some("\x1bOQ"),
-        ("f3", TerminalModifiers::None) => Some("\x1bOR"),
-        ("f4", TerminalModifiers::None) => Some("\x1bOS"),
-        ("f5", TerminalModifiers::None) => Some("\x1b[15~"),
-        ("f6", TerminalModifiers::None) => Some("\x1b[17~"),
-        ("f7", TerminalModifiers::None) => Some("\x1b[18~"),
-        ("f8", TerminalModifiers::None) => Some("\x1b[19~"),
-        ("f9", TerminalModifiers::None) => Some("\x1b[20~"),
-        ("f10", TerminalModifiers::None) => Some("\x1b[21~"),
-        ("f11", TerminalModifiers::None) => Some("\x1b[23~"),
-        ("f12", TerminalModifiers::None) => Some("\x1b[24~"),
-        ("f13", TerminalModifiers::None) => Some("\x1b[25~"),
-        ("f14", TerminalModifiers::None) => Some("\x1b[26~"),
-        ("f15", TerminalModifiers::None) => Some("\x1b[28~"),
-        ("f16", TerminalModifiers::None) => Some("\x1b[29~"),
-        ("f17", TerminalModifiers::None) => Some("\x1b[31~"),
-        ("f18", TerminalModifiers::None) => Some("\x1b[32~"),
-        ("f19", TerminalModifiers::None) => Some("\x1b[33~"),
-        ("f20", TerminalModifiers::None) => Some("\x1b[34~"),
-        // NumpadEnter, Action::Esc("\n".into());
-        //Mappings for caret notation keys
-        ("a", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x01"), //1
-        ("b", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x02"), //2
-        ("c", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x03"), //3
-        ("d", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x04"), //4
-        ("e", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x05"), //5
-        ("f", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x06"), //6
-        ("g", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x07"), //7
-        ("h", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x08"), //8
-        ("i", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x09"), //9
-        ("j", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0a"), //10
-        ("k", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0b"), //11
-        ("l", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0c"), //12
-        ("m", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0d"), //13
-        ("n", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0e"), //14
-        ("o", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0f"), //15
-        ("p", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x10"), //16
-        ("q", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x11"), //17
-        ("r", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x12"), //18
-        ("s", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x13"), //19
-        ("t", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x14"), //20
-        ("u", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x15"), //21
-        ("v", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x16"), //22
-        ("w", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x17"), //23
-        ("x", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x18"), //24
-        ("y", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x19"), //25
-        ("z", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x1a"), //26
-        ("@", TerminalModifiers::Ctrl) => Some("\x00"),                                //0
-        ("[", TerminalModifiers::Ctrl) => Some("\x1b"),                                //27
-        ("\\", TerminalModifiers::Ctrl) => Some("\x1c"),                               //28
-        ("]", TerminalModifiers::Ctrl) => Some("\x1d"),                                //29
-        ("^", TerminalModifiers::Ctrl) => Some("\x1e"),                                //30
-        ("_", TerminalModifiers::Ctrl) => Some("\x1f"),                                //31
-        ("?", TerminalModifiers::Ctrl) => Some("\x7f"),                                //127
-        ("/", TerminalModifiers::Ctrl) => Some("\x1f"), //31, as xterm does
-        _ => None,
-    };
-    if let Some(esc_str) = manual_esc_str {
+    if let Some(esc_str) = manual_esc_str(keystroke.key.as_ref(), mode, &modifiers) {
         return Some(Cow::Borrowed(esc_str));
     }
 
-    // Automated bindings applying modifiers
     if modifiers.any() {
-        let modifier_code = modifier_code(keystroke);
-        let modified_esc_str = match keystroke.key.as_ref() {
-            "up" => Some(format!("\x1b[1;{}A", modifier_code)),
-            "down" => Some(format!("\x1b[1;{}B", modifier_code)),
-            "right" => Some(format!("\x1b[1;{}C", modifier_code)),
-            "left" => Some(format!("\x1b[1;{}D", modifier_code)),
-            "f1" => Some(format!("\x1b[1;{}P", modifier_code)),
-            "f2" => Some(format!("\x1b[1;{}Q", modifier_code)),
-            "f3" => Some(format!("\x1b[1;{}R", modifier_code)),
-            "f4" => Some(format!("\x1b[1;{}S", modifier_code)),
-            "f5" => Some(format!("\x1b[15;{}~", modifier_code)),
-            "f6" => Some(format!("\x1b[17;{}~", modifier_code)),
-            "f7" => Some(format!("\x1b[18;{}~", modifier_code)),
-            "f8" => Some(format!("\x1b[19;{}~", modifier_code)),
-            "f9" => Some(format!("\x1b[20;{}~", modifier_code)),
-            "f10" => Some(format!("\x1b[21;{}~", modifier_code)),
-            "f11" => Some(format!("\x1b[23;{}~", modifier_code)),
-            "f12" => Some(format!("\x1b[24;{}~", modifier_code)),
-            "f13" => Some(format!("\x1b[25;{}~", modifier_code)),
-            "f14" => Some(format!("\x1b[26;{}~", modifier_code)),
-            "f15" => Some(format!("\x1b[28;{}~", modifier_code)),
-            "f16" => Some(format!("\x1b[29;{}~", modifier_code)),
-            "f17" => Some(format!("\x1b[31;{}~", modifier_code)),
-            "f18" => Some(format!("\x1b[32;{}~", modifier_code)),
-            "f19" => Some(format!("\x1b[33;{}~", modifier_code)),
-            "f20" => Some(format!("\x1b[34;{}~", modifier_code)),
-            "insert" => Some(format!("\x1b[2;{}~", modifier_code)),
-            "delete" => Some(format!("\x1b[3;{}~", modifier_code)),
-            "pageup" => Some(format!("\x1b[5;{}~", modifier_code)),
-            "pagedown" => Some(format!("\x1b[6;{}~", modifier_code)),
-            "end" => Some(format!("\x1b[1;{}F", modifier_code)),
-            "home" => Some(format!("\x1b[1;{}H", modifier_code)),
-            _ => None,
-        };
-        if let Some(esc_str) = modified_esc_str {
+        if let Some(esc_str) = modified_esc_str(keystroke.key.as_ref(), modifier_code(keystroke)) {
             return Some(Cow::Owned(esc_str));
         }
     }
 
-    // Handling alt keys. These work for single ASCII characters.
-    if (!cfg!(target_os = "macos") || option_as_meta)
-        && keystroke.modifiers.alt
-        && keystroke.key.is_ascii()
-        && keystroke.key.len() == 1
-    {
-        let key = keystroke.key.chars().next().unwrap();
+    alt_esc_str(keystroke, modifiers, option_as_meta)
+}
 
-        if modifiers == TerminalModifiers::Alt {
-            return Some(Cow::Owned(format!("\x1b{key}")));
-        } else if keystroke.modifiers.shift {
-            return Some(Cow::Owned(format!("\x1b{}", key.to_ascii_uppercase())));
-        } else if keystroke.modifiers.control && key.is_ascii_lowercase() {
-            return Some(Cow::Owned(format!(
-                "\x1b{}",
-                (key as u8 - b'a' + 1) as char
-            )));
-        }
+fn manual_esc_str(key: &str, mode: Modes, modifiers: &TerminalModifiers) -> Option<&'static str> {
+    if matches!(modifiers, TerminalModifiers::None) {
+        return manual_unmodified_esc_str(key, mode);
     }
+    MANUAL_MODIFIED_KEYS
+        .iter()
+        .find(|entry| {
+            let (candidate, required, _) = **entry;
+            candidate == key && required.contains(modifiers)
+        })
+        .map(|entry| {
+            let (_, _, sequence) = *entry;
+            sequence
+        })
+}
 
+fn manual_unmodified_esc_str(key: &str, mode: Modes) -> Option<&'static str> {
+    if let Some(entry) = UNMODIFIED_KEYS.iter().find(|entry| {
+        let (candidate, _) = **entry;
+        candidate == key
+    }) {
+        let (_, sequence) = *entry;
+        return Some(sequence);
+    }
+    let app_cursor = mode.contains(Modes::APP_CURSOR);
+    CURSOR_KEYS
+        .iter()
+        .find(|entry| {
+            let (candidate, _, _) = **entry;
+            candidate == key
+        })
+        .map(|entry| {
+            let (_, app, normal) = *entry;
+            if app_cursor { app } else { normal }
+        })
+}
+
+fn modified_esc_str(key: &str, modifier_code: u32) -> Option<String> {
+    let entry = MODIFIED_KEYS.iter().find(|entry| {
+        let (candidate, _, _) = **entry;
+        candidate == key
+    })?;
+    let (_, prefix, final_char) = *entry;
+    Some(format!("\x1b[{prefix};{modifier_code}{final_char}"))
+}
+
+fn alt_esc_str(
+    keystroke: &Keystroke,
+    modifiers: TerminalModifiers,
+    option_as_meta: bool,
+) -> Option<Cow<'static, str>> {
+    if cfg!(target_os = "macos") && !option_as_meta {
+        return None;
+    }
+    if !keystroke.modifiers.alt {
+        return None;
+    }
+    let key = single_ascii_char(&keystroke.key)?;
+    if modifiers == TerminalModifiers::Alt {
+        return Some(Cow::Owned(format!("\x1b{key}")));
+    }
+    alt_shift_or_ctrl(key, keystroke)
+}
+
+fn alt_shift_or_ctrl(key: char, keystroke: &Keystroke) -> Option<Cow<'static, str>> {
+    if keystroke.modifiers.shift {
+        return Some(Cow::Owned(format!("\x1b{}", key.to_ascii_uppercase())));
+    }
+    if keystroke.modifiers.control && key.is_ascii_lowercase() {
+        return Some(Cow::Owned(format!(
+            "\x1b{}",
+            (key as u8 - b'a' + 1) as char
+        )));
+    }
     None
 }
+
+fn single_ascii_char(text: &str) -> Option<char> {
+    let [byte] = text.as_bytes() else {
+        return None;
+    };
+    byte.is_ascii().then(|| char::from(*byte))
+}
+
+const UNMODIFIED_KEYS: &[(&str, &str)] = &[
+    ("tab", "\x09"),
+    ("escape", "\x1b"),
+    ("enter", "\x0d"),
+    ("backspace", "\x7f"),
+    ("back", "\x7f"),
+    ("insert", "\x1b[2~"),
+    ("delete", "\x1b[3~"),
+    ("pageup", "\x1b[5~"),
+    ("pagedown", "\x1b[6~"),
+    ("f1", "\x1bOP"),
+    ("f2", "\x1bOQ"),
+    ("f3", "\x1bOR"),
+    ("f4", "\x1bOS"),
+    ("f5", "\x1b[15~"),
+    ("f6", "\x1b[17~"),
+    ("f7", "\x1b[18~"),
+    ("f8", "\x1b[19~"),
+    ("f9", "\x1b[20~"),
+    ("f10", "\x1b[21~"),
+    ("f11", "\x1b[23~"),
+    ("f12", "\x1b[24~"),
+    ("f13", "\x1b[25~"),
+    ("f14", "\x1b[26~"),
+    ("f15", "\x1b[28~"),
+    ("f16", "\x1b[29~"),
+    ("f17", "\x1b[31~"),
+    ("f18", "\x1b[32~"),
+    ("f19", "\x1b[33~"),
+    ("f20", "\x1b[34~"),
+];
+
+const CURSOR_KEYS: &[(&str, &str, &str)] = &[
+    ("home", "\x1bOH", "\x1b[H"),
+    ("end", "\x1bOF", "\x1b[F"),
+    ("up", "\x1bOA", "\x1b[A"),
+    ("down", "\x1bOB", "\x1b[B"),
+    ("right", "\x1bOC", "\x1b[C"),
+    ("left", "\x1bOD", "\x1b[D"),
+];
+
+const MANUAL_MODIFIED_KEYS: &[(&str, &[TerminalModifiers], &str)] = &[
+    ("tab", &[TerminalModifiers::Shift], "\x1b[Z"),
+    ("enter", &[TerminalModifiers::Shift], "\x0a"),
+    ("enter", &[TerminalModifiers::Alt], "\x1b\x0d"),
+    ("backspace", &[TerminalModifiers::Ctrl], "\x08"),
+    ("backspace", &[TerminalModifiers::Alt], "\x1b\x7f"),
+    ("backspace", &[TerminalModifiers::Shift], "\x7f"),
+    ("space", &[TerminalModifiers::Ctrl], "\x00"),
+    (
+        "a",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x01",
+    ),
+    (
+        "b",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x02",
+    ),
+    (
+        "c",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x03",
+    ),
+    (
+        "d",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x04",
+    ),
+    (
+        "e",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x05",
+    ),
+    (
+        "f",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x06",
+    ),
+    (
+        "g",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x07",
+    ),
+    (
+        "h",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x08",
+    ),
+    (
+        "i",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x09",
+    ),
+    (
+        "j",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x0a",
+    ),
+    (
+        "k",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x0b",
+    ),
+    (
+        "l",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x0c",
+    ),
+    (
+        "m",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x0d",
+    ),
+    (
+        "n",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x0e",
+    ),
+    (
+        "o",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x0f",
+    ),
+    (
+        "p",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x10",
+    ),
+    (
+        "q",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x11",
+    ),
+    (
+        "r",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x12",
+    ),
+    (
+        "s",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x13",
+    ),
+    (
+        "t",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x14",
+    ),
+    (
+        "u",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x15",
+    ),
+    (
+        "v",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x16",
+    ),
+    (
+        "w",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x17",
+    ),
+    (
+        "x",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x18",
+    ),
+    (
+        "y",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x19",
+    ),
+    (
+        "z",
+        &[TerminalModifiers::Ctrl, TerminalModifiers::CtrlShift],
+        "\x1a",
+    ),
+    ("@", &[TerminalModifiers::Ctrl], "\x00"),
+    ("[", &[TerminalModifiers::Ctrl], "\x1b"),
+    ("\\", &[TerminalModifiers::Ctrl], "\x1c"),
+    ("]", &[TerminalModifiers::Ctrl], "\x1d"),
+    ("^", &[TerminalModifiers::Ctrl], "\x1e"),
+    ("_", &[TerminalModifiers::Ctrl], "\x1f"),
+    ("?", &[TerminalModifiers::Ctrl], "\x7f"),
+    ("/", &[TerminalModifiers::Ctrl], "\x1f"),
+];
+
+const MODIFIED_KEYS: &[(&str, u32, char)] = &[
+    ("up", 1, 'A'),
+    ("down", 1, 'B'),
+    ("right", 1, 'C'),
+    ("left", 1, 'D'),
+    ("f1", 1, 'P'),
+    ("f2", 1, 'Q'),
+    ("f3", 1, 'R'),
+    ("f4", 1, 'S'),
+    ("f5", 15, '~'),
+    ("f6", 17, '~'),
+    ("f7", 18, '~'),
+    ("f8", 19, '~'),
+    ("f9", 20, '~'),
+    ("f10", 21, '~'),
+    ("f11", 23, '~'),
+    ("f12", 24, '~'),
+    ("f13", 25, '~'),
+    ("f14", 26, '~'),
+    ("f15", 28, '~'),
+    ("f16", 29, '~'),
+    ("f17", 31, '~'),
+    ("f18", 32, '~'),
+    ("f19", 33, '~'),
+    ("f20", 34, '~'),
+    ("insert", 2, '~'),
+    ("delete", 3, '~'),
+    ("pageup", 5, '~'),
+    ("pagedown", 6, '~'),
+    ("end", 1, 'F'),
+    ("home", 1, 'H'),
+];
 
 ///   Code     Modifiers
 /// ---------+---------------------------

@@ -140,13 +140,20 @@ impl PtyProcessInfo {
         if self.last_foreground_pid.lock().replace(pid) != Some(pid) {
             *system = System::new();
         }
-        let pids = [pid, fallback_pid];
-        let pids = if pid == fallback_pid {
-            &pids[..1]
+        if pid == fallback_pid {
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(std::slice::from_ref(&pid)),
+                true,
+                self.refresh_kind,
+            );
         } else {
-            &pids[..]
-        };
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(pids), true, self.refresh_kind);
+            let pids = [pid, fallback_pid];
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&pids),
+                true,
+                self.refresh_kind,
+            );
+        }
         drop(system);
         RwLockReadGuard::try_map(self.system.read(), |system| system.process(pid)).ok()
     }
