@@ -125,7 +125,7 @@ impl PickerDelegate for FontPickerDelegate {
         } else {
             matches
                 .iter()
-                .position(|m| fonts[m.candidate_id] == current_font)
+                .position(|m| fonts.get(m.candidate_id) == Some(&current_font))
                 .unwrap_or(0)
         };
 

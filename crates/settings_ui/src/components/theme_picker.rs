@@ -123,7 +123,7 @@ impl PickerDelegate for ThemePickerDelegate {
         } else {
             matches
                 .iter()
-                .position(|m| themes[m.candidate_id] == current_theme)
+                .position(|m| themes.get(m.candidate_id) == Some(&current_theme))
                 .unwrap_or(0)
         };
 
