@@ -445,7 +445,9 @@ class AgentTaskTest(unittest.TestCase):
         if "WITNESS_GIT" in settings:
             (tools / "git").write_text(WITNESS + f'exec {shutil.which("git")} "$@"\n')
             (tools / "git").chmod(0o755)
-        if "DYLINT_BUILD" in settings:
+        if settings.get("DYLINT_BUILD") == "no folder":
+            settings["DYLINT_BUILD"] = str(root / "dylint")
+        elif "DYLINT_BUILD" in settings:
             (root / "dylint/target").mkdir(parents=True)
             settings["DYLINT_BUILD"] = str(root / "dylint")
             for tool in ("cargo-dylint", "dylint-link"):
@@ -873,6 +875,11 @@ if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs
         result, stages, _ = self.run_task(**arguments, LINTS_BROKEN="yes")
         self.assertIn("lost }", self.candidates[0], result.stderr)
         self.assertIn("Our lints could not run", self.left["history.md"])
+        # So does a job that got no build for them. The marker makes the workflow say it as a warning.
+        result, stages, _ = self.run_task(**arguments | {"DYLINT_BUILD": "no folder"})
+        self.assertIn("lost }", self.candidates[0], result.stderr)
+        self.assertIn("Our lints could not run", self.left["history.md"], result.stderr)
+        self.assertIn("lints-not-run", self.left)
 
     def test_a_fix_that_leaves_an_old_function_far_over_the_limits_ends_the_task(self):
         seven = " ".join(f"p{number}:u8" for number in range(7))
