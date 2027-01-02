@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
 use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
@@ -46,6 +54,32 @@ pub struct BackgroundImagePaintLayer {
     pub opacity: f32,
     pub mode: BackgroundImageMode,
     pub alignment: BackgroundImageAlignment,
+}
+
+pub struct PictureFrame {
+    pub bounds: Bounds<Pixels>,
+    pub area: Bounds<Pixels>,
+    pub corner_radii: Corners<Pixels>,
+}
+
+impl BackgroundImagePaintLayer {
+    pub fn paint_picture(
+        &self,
+        picture: &Arc<RenderImage>,
+        opacity: f32,
+        frame: PictureFrame,
+        window: &mut Window,
+    ) {
+        paint_layer_picture(
+            self,
+            picture,
+            opacity,
+            frame.bounds,
+            frame.area,
+            frame.corner_radii,
+            window,
+        );
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -42,6 +42,10 @@ const BUTTON_COMPONENT_ALLOWLIST = new Map([
  */
 const GLASS_AWARE_COMPONENT_ALLOWLIST = new Map([
   [
+    "crates/background_image/src/background_image.rs",
+    "a picture painted over glass would cover the blur, so this one place skips it and no panel has to know",
+  ],
+  [
     "crates/git_ui/src/git_log/commit_table.rs",
     "a highlighted row keeps its colour at a lower opacity on glass instead of vanishing",
   ],
