@@ -14,6 +14,7 @@ members = [
     "crates/collections",
     "crates/command_palette",
     "crates/command_palette_hooks",
+    "crates/commit_button_widget",
     "crates/component",
     "crates/dap",
     "crates/db",
@@ -169,6 +170,7 @@ cloud_api_types = { path = "crates/cloud_api_types" }
 collections = { path = "crates/collections", version = "0.1.0" }
 command_palette = { path = "crates/command_palette" }
 command_palette_hooks = { path = "crates/command_palette_hooks" }
+commit_button_widget = { path = "crates/commit_button_widget" }
 component = { path = "crates/component" }
 dap = { path = "crates/dap" }
 db = { path = "crates/db" }

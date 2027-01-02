@@ -58,11 +58,12 @@ async function changedEntries(root, base) {
   if (diffOutput === null) {
     throw new Error("failed to list changed files for rule_loosening");
   }
+  if (untrackedOutput === null) {
+    throw new Error("failed to list untracked files for rule_loosening");
+  }
   const entries = parseNameStatus(diffOutput);
-  if (untrackedOutput !== null) {
-    for (const file of untrackedOutput.split("\0").filter((value) => value.length > 0)) {
-      entries.push({ status: "A", from: file, to: file });
-    }
+  for (const file of untrackedOutput.split("\0").filter((value) => value.length > 0)) {
+    entries.push({ status: "A", from: file, to: file });
   }
   return entries;
 }

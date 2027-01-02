@@ -127,7 +127,11 @@ impl Inspector {
         } else {
             format!("Send {notes_count} Notes")
         };
-        let commit_button = self.toolbar.commit_button.render(&self.thread, cx);
+        let commit_button = commit_button::render(&self.toolbar.commit_button, &self.thread, cx);
+        let working_note = self
+            .toolbar
+            .commit_button
+            .working_note(commit_button::is_working(&self.thread.read(cx)));
         let state = self.thread.read(cx).changes_state().clone();
         let shows_files_changed =
             !self.changes.is_empty() || !matches!(state, ChangesState::Reading);
@@ -241,6 +245,7 @@ impl Inspector {
             .overflow_hidden()
             .child(range_row)
             .child(div().w_full().flex_none().px(px(8.)).child(header))
+            .children(working_note)
             .children(outdated)
             .children(error_line)
             .child(self.changes_container(changes))

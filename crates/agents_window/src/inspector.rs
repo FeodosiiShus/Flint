@@ -273,7 +273,7 @@ impl Inspector {
         let changes_revision = thread.read(cx).changes_revision();
         let mut this = Self {
             directory: directory.clone(),
-            thread,
+            thread: thread.clone(),
             fs,
             language_registry: language_registry.clone(),
             changes: Vec::new(),
@@ -287,7 +287,7 @@ impl Inspector {
             active_file: None,
             changes_tab_closed: false,
             shown_before: None,
-            toolbar: PanelToolbar::new(language_registry, window, cx),
+            toolbar: PanelToolbar::new(language_registry, &thread, window, cx),
             disk_refresh: None,
             disk_sync: DiskSync::new(window, cx),
             file_actions,
@@ -650,6 +650,8 @@ impl Render for Inspector {
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 this.close_active_tab(window, cx);
             }))
+            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .debug_selector(|| "agents-inspector".into())
             .size_full()
             .child(panel);

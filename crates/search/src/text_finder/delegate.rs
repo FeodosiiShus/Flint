@@ -26,21 +26,19 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1645 lines")
 )]
-use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
-use futures::StreamExt;
 use gpui::{
     AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, StyledText, Task, prelude::*,
 };
 use gpui::{Entity, FocusHandle, WeakEntity, Window};
 use language::{Buffer, Language};
 use picker::{Picker, PickerDelegate};
-use project::{Project, ProjectPath, Search};
+use project::{Project, ProjectPath};
 use project::{SearchResults, search::SearchQuery, search::SearchResult};
 use smol::future::yield_now;
 use text::Anchor;
@@ -55,7 +53,10 @@ use crate::project_search::{ActiveSettings, ProjectSearch};
 use crate::{ProjectSearchView, SearchOption, SearchOptions};
 
 mod entries;
+mod streaming;
 pub(crate) use entries::Entry;
+
+use streaming::{StreamRequest, stream_plunder_to_picker, stream_results_to_picker};
 
 pub struct Delegate {
     pub(crate) project_search_view: Entity<ProjectSearchView>,
@@ -128,88 +129,6 @@ async fn get_ongoing_search(
     ongoing_search.await
 }
 
-fn multibuffer_ranges_to_search_matches<'a>(
-    match_ranges: &'a [Range<multi_buffer::Anchor>],
-    multi_buffer: &'a editor::MultiBuffer,
-    snapshot: MultiBufferSnapshot,
-    cx: &'a App,
-) -> impl Iterator<Item = SearchMatch> + 'a {
-    match_ranges.iter().cloned().filter_map(move |mb_range| {
-        let (buffer_snapshot, text_range) =
-            snapshot.anchor_range_to_buffer_anchor_range(mb_range)?;
-
-        let file = buffer_snapshot.file()?;
-        let path = ProjectPath {
-            worktree_id: file.worktree_id(cx),
-            path: Arc::clone(file.path()),
-        };
-        let buffer = multi_buffer.buffer(buffer_snapshot.remote_id())?;
-
-        let start_offset: usize = buffer_snapshot.summary_for_anchor(&text_range.start);
-        let end_offset: usize = buffer_snapshot.summary_for_anchor(&text_range.end);
-        let point = buffer_snapshot.offset_to_point(start_offset);
-
-        Some(SearchMatch {
-            path,
-            buffer,
-            anchor_range: text_range,
-            range: start_offset..end_offset,
-            match_start_byte_column: point.column,
-            line_number: point.row + 1,
-        })
-    })
-}
-
-/// Stream the matches already sitting in the project search's multibuffer into
-/// the picker, a chunk at a time. Inverse of [`matches_to_multibuffer`].
-async fn stream_plunder_to_picker(
-    project_search_view: Entity<ProjectSearchView>,
-    cancel_flag: Arc<AtomicBool>,
-    picker: gpui::WeakEntity<Picker<Delegate>>,
-    cx: &mut AsyncApp,
-) {
-    let chunk_size = 1000;
-    let mut n_read = 0;
-
-    loop {
-        if cancel_flag.load(Ordering::SeqCst) {
-            return; // user cancelled or changed the query
-        }
-
-        let res = picker.update(cx, |picker, cx| {
-            let new_matches: Vec<SearchMatch> = {
-                let ps = project_search_view.read(cx).entity.read(cx);
-                let len = ps.match_ranges.len();
-                if n_read >= len {
-                    return ControlFlow::Break(());
-                }
-                let end = (n_read + chunk_size).min(len);
-                let chunk = &ps.match_ranges[n_read..end];
-                let multi_buffer = ps.excerpts.read(cx);
-                let snapshot = multi_buffer.snapshot(cx);
-                let matches =
-                    multibuffer_ranges_to_search_matches(chunk, multi_buffer, snapshot, cx)
-                        .collect();
-                n_read = end;
-                matches
-            };
-
-            let delegate = &mut picker.delegate;
-            delegate.append_matches(new_matches, false);
-            cx.notify();
-            ControlFlow::Continue(())
-        });
-
-        match res {
-            Ok(ControlFlow::Continue(())) => {}
-            Ok(ControlFlow::Break(())) | Err(_) => break,
-        }
-
-        // Critical or the search transformation will hold the background thread for too long
-        yield_now().await;
-    }
-}
-
 pub(crate) enum InProgressSearch {
     Connected(Task<Option<SearchResults<SearchResult>>>),
     Disconnected(SearchResults<SearchResult>),
@@ -263,11 +182,13 @@ impl Delegate {
 
             if let Some(results_stream) = ongoing {
                 return stream_results_to_picker(
-                    cancel_flag,
-                    text_finder_turning_into_project_search,
-                    picker,
-                    results_stream,
-                    ImportedMatches::Yes,
+                    StreamRequest {
+                        cancel_flag,
+                        text_finder_turning_into_project_search,
+                        picker,
+                        search_results: results_stream,
+                        clear_existing: false,
+                    },
                     cx,
                 )
                 .await;
@@ -614,24 +535,26 @@ impl PickerDelegate for Delegate {
             SearchOption::IncludeIgnored,
         ]
         .into_iter()
-        .map(|option| {
+        .filter_map(|option| {
             let options = option.as_options();
-            let action = option.to_toggle_action();
+            let action = option.to_toggle_action()?;
+            let icon = option.icon()?;
             let label = option.label();
             let focus_handle = focus_handle.clone();
             let picker = picker.clone();
 
-            IconButton::new(
-                ("text-finder-search-option", option as usize),
-                option.icon(),
+            Some(
+                IconButton::new(("text-finder-search-option", option as usize), icon)
+                    .toggle_state(active.contains(options))
+                    .tooltip(move |_window, cx| {
+                        Tooltip::for_action_in(label, action, &focus_handle, cx)
+                    })
+                    .on_click(move |_, window, cx| {
+                        picker.update(cx, |picker, cx| {
+                            toggle_search_option(picker, options, window, cx);
+                        });
+                    }),
             )
-            .toggle_state(active.contains(options))
-            .tooltip(move |_window, cx| Tooltip::for_action_in(label, action, &focus_handle, cx))
-            .on_click(move |_, window, cx| {
-                picker.update(cx, |picker, cx| {
-                    toggle_search_option(picker, options, window, cx);
-                });
-            })
         });
 
         Some(
@@ -764,11 +687,13 @@ impl PickerDelegate for Delegate {
                 }
 
                 let res = stream_results_to_picker(
-                    cancel_flag,
-                    text_finder_turning_into_project_search,
-                    picker,
-                    search_results,
-                    ImportedMatches::No,
+                    StreamRequest {
+                        cancel_flag,
+                        text_finder_turning_into_project_search,
+                        picker,
+                        search_results,
+                        clear_existing: true,
+                    },
                     cx,
                 )
                 .await;
@@ -937,91 +862,6 @@ mod line_cut;
 mod matched_line;
 mod rows;
 
-enum ImportedMatches {
-    No,
-    Yes,
-}
-
-async fn stream_results_to_picker(
-    cancel_flag: Arc<AtomicBool>,
-    text_finder_turning_into_project_search: Arc<AtomicBool>,
-    picker: gpui::WeakEntity<Picker<Delegate>>,
-    search_results: SearchResults<SearchResult>,
-    imported_matches: ImportedMatches,
-    cx: &mut AsyncApp,
-) -> Option<SearchResults<SearchResult>> {
-    let mut results_stream = std::pin::pin!(
-        search_results
-            .rx
-            .clone()
-            .ready_chunks(SEARCH_RESULTS_BATCH_SIZE)
-    );
-
-    // Project search enforces its ranges cap per file,
-    // so one minified line slips through uncapped; cap it here.
-    let cap = Search::MAX_SEARCH_RESULT_RANGES;
-    let mut total_matches = 0;
-
-    let mut clear_existing = matches!(imported_matches, ImportedMatches::No);
-    while let Some(results) = results_stream.next().await {
-        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-            break;
-        }
-
-        let mut batch_matches = Vec::new();
-        let mut limit_reached = false;
-
-        for result in results {
-            match result {
-                SearchResult::Buffer { buffer, ranges } => {
-                    let remaining = cap.saturating_sub(total_matches + batch_matches.len());
-                    let capped = ranges.len().min(remaining);
-                    let matches = process_search_result(&buffer, &ranges[..capped], cx);
-                    batch_matches.extend(matches);
-                    if capped < ranges.len() {
-                        limit_reached = true;
-                        break;
-                    }
-                }
-                SearchResult::LimitReached => {
-                    limit_reached = true;
-                }
-                SearchResult::WaitingForScan | SearchResult::Searching => {}
-            }
-        }
-
-        total_matches += batch_matches.len();
-
-        picker
-            .update(cx, |picker, cx| {
-                let delegate = &mut picker.delegate;
-
-                if clear_existing {
-                    delegate.reset_results();
-                    clear_existing = false;
-                }
-
-                delegate.append_matches(batch_matches, true);
-                cx.notify();
-            })
-            .log_err();
-
-        if limit_reached {
-            break;
-        }
-
-        // Note the difference with the cancel flag. We need the results to be
-        // processed before taking out the search result stream. The cancel flag
-        // just needs to stop the search.
-        if text_finder_turning_into_project_search.load(Ordering::Relaxed) {
-            return Some(search_results);
-        }
-
-        smol::future::yield_now().await;
-    }
-    None
-}
-
 /// Byte range around the match to render: a bounded slice of the matched line so rendering never scales with line length.
 fn matched_line_window(
     snapshot: &language::BufferSnapshot,
@@ -1128,138 +968,4 @@ pub fn process_search_result(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-    use project::search::{SearchQuery, SearchResult};
-    use project::{FakeFs, Project};
-    use serde_json::json;
-    use settings::SettingsStore;
-    use util::path;
-    use util::paths::PathMatcher;
-
-    pub(super) fn init_test(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings = SettingsStore::test(cx);
-            cx.set_global(settings);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            crate::init(cx);
-        });
-    }
-
-    pub(super) async fn project_with_file(
-        cx: &mut TestAppContext,
-        contents: String,
-    ) -> Entity<Project> {
-        let fs = FakeFs::new(cx.background_executor.clone());
-        fs.insert_tree(path!("/dir"), json!({ "sample.js": contents }))
-            .await;
-        Project::test(fs, [path!("/dir").as_ref()], cx).await
-    }
-
-    #[gpui::test]
-    async fn test_finder_caps_matches_on_long_line(cx: &mut TestAppContext) {
-        use workspace::MultiWorkspace;
-
-        init_test(cx);
-
-        let line = "return ".repeat(Search::MAX_SEARCH_RESULT_RANGES * 2);
-        let project = project_with_file(cx, line).await;
-
-        let window =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let workspace = window
-            .read_with(cx, |mw, _| mw.workspace().clone())
-            .unwrap();
-
-        let delegate = window
-            .update(cx, |_mw, window, cx| {
-                workspace.update(cx, |workspace, cx| Delegate::new(workspace, window, cx))
-            })
-            .unwrap()
-            .await;
-        let picker = window
-            .update(cx, |_mw, window, cx| {
-                cx.new(|cx| Picker::list(delegate, window, cx))
-            })
-            .unwrap();
-
-        window
-            .update(cx, |_mw, window, cx| {
-                picker.update(cx, |picker, cx| picker.set_query("return", window, cx))
-            })
-            .unwrap();
-
-        // Search is debounced; advance past the debounce and let results stream in.
-        cx.executor()
-            .advance_clock(SEARCH_DEBOUNCE + Duration::from_millis(50));
-        cx.run_until_parked();
-
-        picker.read_with(cx, |picker, _| {
-            assert_eq!(
-                picker.delegate.matches.len(),
-                Search::MAX_SEARCH_RESULT_RANGES
-            );
-        });
-    }
-
-    #[gpui::test]
-    async fn test_builds_one_match_per_occurrence(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let line = "return ".repeat(2_000);
-        let expected_matches = line.matches("return").count();
-        let project = project_with_file(cx, line).await;
-
-        let query = SearchQuery::text(
-            "return",
-            false,
-            false,
-            false,
-            PathMatcher::default(),
-            PathMatcher::default(),
-            false,
-            None,
-        )
-        .unwrap();
-
-        let search = project.update(cx, |project, cx| project.search(query, cx));
-        let async_cx = cx.to_async();
-        let mut matches = Vec::new();
-        while let Ok(SearchResult::Buffer { buffer, ranges }) = search.rx.recv().await {
-            matches.extend(process_search_result(&buffer, &ranges, &async_cx));
-        }
-
-        assert_eq!(matches.len(), expected_matches);
-        assert!(matches.iter().all(|m| m.line_number == 1));
-        assert!(
-            matches
-                .windows(2)
-                .all(|pair| pair[0].match_start_byte_column < pair[1].match_start_byte_column)
-        );
-    }
-
-    #[gpui::test]
-    fn test_matched_line_window_is_bounded(cx: &mut gpui::TestAppContext) {
-        let long_line = "abcdefghij".repeat(1_000_000);
-        let buffer = cx.new(|cx| language::Buffer::local(long_line, cx));
-        buffer.read_with(cx, |buffer, _| {
-            let snapshot = buffer.snapshot();
-            let match_range = 5_000_000..5_000_003;
-            let column = match_range.start as u32; // single line, so column equals the offset
-            let window = matched_line_window(&snapshot, &match_range, column);
-
-            assert!(window.start <= match_range.start && window.end >= match_range.end);
-            assert!(window.len() <= 2 * MAX_MATCH_CONTEXT_BYTES + match_range.len());
-        });
-
-        let buffer = cx.new(|cx| language::Buffer::local("    let foo = bar;", cx));
-        buffer.read_with(cx, |buffer, _| {
-            let snapshot = buffer.snapshot();
-            let match_range = 8..11; // "foo"
-            let window = matched_line_window(&snapshot, &match_range, match_range.start as u32);
-            assert_eq!(window, 0..snapshot.len());
-        });
-    }
-}
+mod tests;
