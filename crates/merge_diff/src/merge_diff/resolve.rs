@@ -74,20 +74,23 @@ impl<'a> SimpleHelper<'a> {
         if range.is_empty() {
             return Some(());
         }
+        let side = self.base_side(range)?;
+        self.append(range, side)
+    }
+
+    fn base_side(&self, range: &MergeRange) -> Option<ThreeSide> {
         let policy = ComparisonPolicy::Default;
         if self.is_unchanged_range(range, policy) {
-            self.append(range, ThreeSide::Base);
-        } else {
-            let conflict_type = get_word_merge_type(range, self.text_bytes(), policy)?;
-            if conflict_type.is_change(ThreeSide::Left) {
-                self.append(range, ThreeSide::Left);
-            } else if conflict_type.is_change(ThreeSide::Right) {
-                self.append(range, ThreeSide::Right);
-            } else {
-                self.append(range, ThreeSide::Base);
-            }
+            return Some(ThreeSide::Base);
         }
-        Some(())
+        let conflict_type = get_word_merge_type(range, self.text_bytes(), policy)?;
+        if conflict_type.is_change(ThreeSide::Left) {
+            Some(ThreeSide::Left)
+        } else if conflict_type.is_change(ThreeSide::Right) {
+            Some(ThreeSide::Right)
+        } else {
+            Some(ThreeSide::Base)
+        }
     }
 
     fn append_conflict(&mut self, range: &MergeRange, policy: ComparisonPolicy) -> Option<bool> {
@@ -95,17 +98,20 @@ impl<'a> SimpleHelper<'a> {
         if conflict_type.is_conflict() {
             return Some(false);
         }
-        if conflict_type.is_change(ThreeSide::Left) {
-            self.append(range, ThreeSide::Left);
+        let side = if conflict_type.is_change(ThreeSide::Left) {
+            ThreeSide::Left
         } else {
-            self.append(range, ThreeSide::Right);
-        }
+            ThreeSide::Right
+        };
+        self.append(range, side)?;
         Some(true)
     }
 
-    fn append(&mut self, range: &MergeRange, side: ThreeSide) {
-        let text = self.texts[side.index()].as_bytes();
-        self.new_content.extend_from_slice(&text[range.side(side)]);
+    fn append(&mut self, range: &MergeRange, side: ThreeSide) -> Option<()> {
+        let text = self.texts.get(side.index())?;
+        let segment = text.as_bytes().get(range.side(side))?;
+        self.new_content.extend_from_slice(segment);
+        Some(())
     }
 
     fn is_unchanged_range(&self, range: &MergeRange, policy: ComparisonPolicy) -> bool {
@@ -194,39 +200,55 @@ impl<'a> GreedyHelper<'a> {
         };
         let fragments2 = compare_words(self.base_text, self.right_text, options)?;
         loop {
-            let Some(next_start) = self.next_base_end(&fragments1, &fragments2) else {
-                self.append_base(self.base_text.len());
-                break;
-            };
-            self.append_base(next_start);
-            let (base_offset_end, end1, end2) = self.next_change_end(&fragments1, &fragments2);
-            debug_assert!(self.index1 != end1 || self.index2 != end2);
-            let inserted1 = inserted_content(&fragments1[self.index1..end1], self.left_text);
-            let inserted2 = inserted_content(&fragments2[self.index2..end2], self.right_text);
-            self.index1 = end1;
-            self.index2 = end2;
-            self.last_base_offset = base_offset_end;
-            let inserted_input = AppendInsertedInput {
-                inserted1: &inserted1,
-                inserted2: &inserted2,
-                policy,
-            };
-            if !append_inserted(&mut self.new_content, inserted_input) {
+            let Some(continuing) = self.process_next(&fragments1, &fragments2, policy) else {
                 return Ok(None);
+            };
+            if !continuing {
+                break;
             }
         }
         Ok(String::from_utf8(std::mem::take(&mut self.new_content)).ok())
     }
 
-    fn append_base(&mut self, end_offset: usize) {
+    fn process_next(
+        &mut self,
+        fragments1: &[DiffRange],
+        fragments2: &[DiffRange],
+        policy: ComparisonPolicy,
+    ) -> Option<bool> {
+        let Some(next_start) = self.next_base_end(fragments1, fragments2) else {
+            self.append_base(self.base_text.len())?;
+            return Some(false);
+        };
+        self.append_base(next_start)?;
+        let (base_offset_end, end1, end2) = self.next_change_end(fragments1, fragments2);
+        debug_assert_ne!((self.index1, self.index2), (end1, end2));
+        let inserted1 = inserted_content(fragments1, self.index1..end1, self.left_text)?;
+        let inserted2 = inserted_content(fragments2, self.index2..end2, self.right_text)?;
+        self.index1 = end1;
+        self.index2 = end2;
+        self.last_base_offset = base_offset_end;
+        let inserted_input = AppendInsertedInput {
+            inserted1: &inserted1,
+            inserted2: &inserted2,
+            policy,
+        };
+        append_inserted(&mut self.new_content, inserted_input).then_some(true)
+    }
+
+    fn append_base(&mut self, end_offset: usize) -> Option<()> {
         if self.last_base_offset == end_offset {
-            return;
+            return Some(());
         }
         if end_offset > self.last_base_offset {
-            self.new_content
-                .extend_from_slice(&self.base_text.as_bytes()[self.last_base_offset..end_offset]);
+            let segment = self
+                .base_text
+                .as_bytes()
+                .get(self.last_base_offset..end_offset)?;
+            self.new_content.extend_from_slice(segment);
         }
         self.last_base_offset = end_offset;
+        Some(())
     }
 }
 
@@ -265,12 +287,17 @@ fn append_inserted(content: &mut Vec<u8>, input: AppendInsertedInput<'_>) -> boo
     false
 }
 
-fn inserted_content(fragments: &[DiffRange], text: &str) -> Vec<u8> {
+fn inserted_content(
+    fragments: &[DiffRange],
+    range: std::ops::Range<usize>,
+    text: &str,
+) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
     let mut content = Vec::new();
-    for fragment in fragments {
-        content.extend_from_slice(&text.as_bytes()[fragment.start2..fragment.end2]);
+    for fragment in fragments.get(range)? {
+        content.extend_from_slice(bytes.get(fragment.start2..fragment.end2)?);
     }
-    content
+    Some(content)
 }
 
 pub fn try_resolve(left: &str, base: &str, right: &str) -> Option<String> {
