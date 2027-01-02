@@ -1,8 +1,9 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use gpui::{Context, Entity, Task, Window};
+use path_matching::Candidates;
 use picker::Picker;
-use project::{Candidates, Project};
+use project::Project;
 
 use crate::delegate::{SearchEverywhereDelegate, Source};
 

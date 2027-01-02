@@ -1,0 +1,22 @@
+[package]
+name = "path_matching"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 2
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/path_matching.rs"
+doctest = false
+
+[dependencies]
+fuzzy.workspace = true
+fuzzy_nucleo.workspace = true
+util.workspace = true
+worktree.workspace = true

@@ -90,6 +90,7 @@ members = [
     "crates/open_path_prompt",
     "crates/outline",
     "crates/path",
+    "crates/path_matching",
     "crates/paths",
     "crates/performance_checks",
     "crates/picker",
@@ -258,6 +259,7 @@ notifications = { path = "crates/notifications" }
 open_path_prompt = { path = "crates/open_path_prompt" }
 outline = { path = "crates/outline" }
 path = { path = "crates/path" }
+path_matching = { path = "crates/path_matching" }
 paths = { path = "crates/paths" }
 perf = { path = "tooling/perf" }
 picker = { path = "crates/picker" }

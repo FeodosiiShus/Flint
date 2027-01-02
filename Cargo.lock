@@ -4029,6 +4029,7 @@ dependencies = [
  "language",
  "menu",
  "open_path_prompt",
+ "path_matching",
  "picker",
  "picker_preview",
  "pretty_assertions",
@@ -9004,6 +9005,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "path_matching"
+version = "0.1.0"
+dependencies = [
+ "fuzzy",
+ "fuzzy_nucleo",
+ "util",
+ "worktree",
+]
+
+[[package]]
 name = "pathfinder_geometry"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10101,8 +10112,6 @@ dependencies = [
  "file_content",
  "fs",
  "futures",
- "fuzzy",
- "fuzzy_nucleo",
  "git",
  "git_console",
  "git_hosting_providers",
@@ -10120,6 +10129,7 @@ dependencies = [
  "node_runtime",
  "parking_lot",
  "path",
+ "path_matching",
  "paths",
  "postage",
  "prettier",
@@ -11411,6 +11421,7 @@ dependencies = [
  "language",
  "lsp",
  "menu",
+ "path_matching",
  "picker",
  "picker_preview",
  "project",

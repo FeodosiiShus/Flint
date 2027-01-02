@@ -23,10 +23,9 @@ use gpui::{
 };
 use language::{BufferSnapshot, Point};
 use open_path_prompt::{OpenPathPrompt, file_finder_settings::FileFinderSettings};
+use path_matching::{Candidates, PathMatchCandidateSet};
 use picker::{Picker, PickerDelegate};
-use project::{
-    PathMatchCandidateSet, Project, ProjectPath, WorktreeId, worktree_store::WorktreeStore,
-};
+use project::{Project, ProjectPath, WorktreeId, worktree_store::WorktreeStore};
 
 use settings::{ModalWidthContent, Settings, SettingsStore};
 use std::{
@@ -860,7 +859,7 @@ pub fn history_items(workspace: &Workspace, cx: &App) -> Task<Vec<FoundPath>> {
 pub fn path_candidate_sets(
     project: &Project,
     include_ignored: Option<bool>,
-    candidates: impl Fn() -> project::Candidates,
+    candidates: impl Fn() -> Candidates,
     cx: &App,
 ) -> Vec<PathMatchCandidateSet> {
     let worktree_store = project.worktree_store();
@@ -1189,7 +1188,7 @@ impl FileFinderDelegate {
         let candidate_sets = path_candidate_sets(
             self.project.read(cx),
             self.include_ignored,
-            || project::Candidates::Files,
+            || Candidates::Files,
             cx,
         );
 

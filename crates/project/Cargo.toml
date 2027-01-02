@@ -49,8 +49,6 @@ encoding_rs.workspace = true
 file_content.workspace = true
 fs.workspace = true
 futures.workspace = true
-fuzzy.workspace = true
-fuzzy_nucleo.workspace = true
 git.workspace = true
 git_console.workspace = true
 git_hosting_providers.workspace = true
@@ -68,6 +66,7 @@ modeline.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true
 path.workspace = true
+path_matching.workspace = true
 paths.workspace = true
 postage.workspace = true
 prettier.workspace = true
@@ -129,4 +128,4 @@ worktree = { workspace = true, features = ["test-support"] }
 layer = 2
 
 [package.metadata.cargo-shear]
-ignored = ["tracing"]
+ignored = ["tracing", "path_matching"]
