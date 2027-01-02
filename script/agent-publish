@@ -174,7 +174,7 @@ refused() {
     # The token of a run can't have the permission for this:
     # https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
     if grep -qF '.github/workflows' <<< "$1"; then
-        reason+=" -- A run can't push a change of .github/workflows. The patch is in the artifact agent-task-${LABEL}-${ROUND}, and a person applies it with \`git am\`."
+        reason+=" -- A run can't push a change of .github/workflows. The patch is in the artifact agent-task-${LABEL}-${ROUND}-${attempt:-$GITHUB_RUN_ATTEMPT}, and a person applies it with \`git am\`."
     fi
     echo "::error::${reason//%/%25}"
     echo "$reason" >> "$GITHUB_STEP_SUMMARY"
@@ -301,7 +301,32 @@ report_round() {
     echo "$said" >> "$GITHUB_STEP_SUMMARY"
 }
 
-names="${LABEL}-${ROUND}-${GITHUB_RUN_ATTEMPT}"
+# The attempt of the run whose writer this publishes. It is the own one, except when only the push runs again:
+# then the writer of an earlier attempt has passed already, and its result is the one.
+producer() {
+    local earlier="" push="${work%Write the code}Push it and run the checks"
+    if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+        echo 1
+        return
+    fi
+    if [ "${PUBLISH_ONLY:-false}" != "true" ]; then
+        # A job that a re-run keeps had ended before this one began.
+        earlier="$(retried gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --jq \
+            "(.jobs | map(select(.name == \"${work}\")) | first) as \$work | (.jobs | map(select(.name == \"${push}\")) | first) as \$push
+            | if \$work.conclusion == \"success\" and \$work.completed_at < \$push.started_at then \"kept\" else empty end")" || return 1
+        if [ -z "$earlier" ]; then
+            echo "$GITHUB_RUN_ATTEMPT"
+            return
+        fi
+    fi
+    earlier="$(retried gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+        --jq '.artifacts[].name')" || return 1
+    earlier="$(sed -nE "s/^agent-task-${LABEL}-${ROUND}-([0-9]+)\$/\1/p" <<< "$earlier" | sort -n | tail -n 1)"
+    echo "${earlier:-$GITHUB_RUN_ATTEMPT}"
+}
+
+attempt="$(producer)" || unreachable
+names="${LABEL}-${ROUND}-${attempt}"
 last=0
 looks=0
 ended=""
@@ -315,7 +340,8 @@ while true; do
     fi
     artifacts="$answer"
     # The job above found the key of the model in what it was about to upload, or couldn't look.
-    id="$(awk -v name="blocked-${names}" '$1 == name { print $2; exit }' <<< "$artifacts")"
+    id="$(awk -v name="blocked-${names}" -v own="blocked-${LABEL}-${ROUND}-${GITHUB_RUN_ATTEMPT}" \
+        '$1 == name || $1 == own { print $2; exit }' <<< "$artifacts")"
     if [ -n "$id" ]; then
         download "$id" "${folder}/blocked"
         reason="$(sed 's/^::error:://' "${folder}/blocked/"* | head -c 2000)"
@@ -333,7 +359,7 @@ while true; do
         fi
         continue
     fi
-    result="$(awk -v name="agent-task-${LABEL}-${ROUND}" '$1 == name { print $2; exit }' <<< "$artifacts")"
+    result="$(awk -v name="agent-task-${names}" '$1 == name { print $2; exit }' <<< "$artifacts")"
     if [ -n "$result" ] || [ -n "$ended" ]; then break; fi
     # A session that was stopped leaves no result. What it left before it ended is found by one more look.
     if [ $((looks % 10)) != 9 ]; then
@@ -417,4 +443,6 @@ if [ "$conclusion" != "success" ]; then report_round; fi
     echo "commit=${pushed}"
     echo "checks=${run}"
     echo "result=${conclusion}"
+    # The name of what the writer left, for the next round and the merge.
+    echo "artifact=${result:+agent-task-${names}}"
 } | tee -a "$GITHUB_OUTPUT"

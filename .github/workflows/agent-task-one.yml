@@ -136,7 +136,7 @@ jobs:
       label: ${{ inputs.label }}
       ref: ${{ needs.first_again.outputs.branch || needs.first.outputs.branch }}
       merge: ${{ inputs.merge }}
-      before: ${{ needs.first_again.outputs.round || needs.first.outputs.round }}
+      before: ${{ needs.first_again.outputs.artifact || needs.first.outputs.artifact }}
       may_retry: ${{ needs.first_again.result == 'skipped' }}
       model: ${{ inputs.model }}
       review_model: ${{ inputs.review_model }}
@@ -162,7 +162,7 @@ jobs:
       again: true
       go_on: ${{ needs.second.outputs.go_on == 'true' }}
       publish_only: ${{ needs.second.outputs.publish_only == 'true' }}
-      before: ${{ needs.first_again.outputs.round || needs.first.outputs.round }}
+      before: ${{ needs.first_again.outputs.artifact || needs.first.outputs.artifact }}
       model: ${{ inputs.model }}
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
@@ -193,12 +193,13 @@ jobs:
         run: |
           jq --raw-output '
             map(select(.result == "success")) | last // error("Nothing to merge. The summary of the last round says what is wrong or what the task leaves open")
+            | if (.artifact // "") == "" then error("Nothing to merge. The round names no result of its writer") else . end
             | to_entries[] | "\(.key)=\(.value)"' <<< "$ROUNDS" | tee -a "$GITHUB_OUTPUT"
 
       - name: Fetch what the round says about its change
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: agent-task-${{ inputs.label }}-${{ steps.passed.outputs.round }}
+          name: ${{ steps.passed.outputs.artifact }}
           path: ${{ runner.temp }}/agent-task
 
       - name: Merge the change
@@ -269,12 +270,13 @@ jobs:
         run: |
           jq --raw-output '
             map(select(.result == "success")) | last // error("Nothing to merge. The summary of the last round says what is wrong or what the task leaves open")
+            | if (.artifact // "") == "" then error("Nothing to merge. The round names no result of its writer") else . end
             | to_entries[] | "\(.key)=\(.value)"' <<< "$ROUNDS" | tee -a "$GITHUB_OUTPUT"
 
       - name: Fetch what the round says about its change
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: agent-task-${{ inputs.label }}-${{ steps.passed.outputs.round }}
+          name: ${{ steps.passed.outputs.artifact }}
           path: ${{ runner.temp }}/agent-task
 
       - name: Merge the change

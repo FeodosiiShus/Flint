@@ -62,9 +62,9 @@ on:
       branch:
         description: The branch with the change, empty if there is none
         value: ${{ jobs.publish.outputs.branch }}
-      round:
-        description: Names the artifact of the session, the number of the round and "b" if it ran again
-        value: ${{ format('{0}{1}', inputs.round, inputs.again && !inputs.publish_only && 'b' || '') }}
+      artifact:
+        description: The artifact of the session that was published, with its round and attempt
+        value: ${{ jobs.publish.outputs.artifact }}
       commit:
         description: The last commit of the branch
         value: ${{ jobs.publish.outputs.commit }}
@@ -202,8 +202,12 @@ jobs:
           printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
           if [ "$ROUND" != 1 ]; then
             before="${RUNNER_TEMP}/before"
+            if [ -z "$BEFORE" ]; then
+              echo "::error::The round before names no result, so nothing is known of it."
+              exit 1
+            fi
             for attempt in 1 2 3; do
-              if gh run download "$GITHUB_RUN_ID" --name "agent-task-${LABEL}-${BEFORE}" --dir "$before"; then break; fi
+              if gh run download "$GITHUB_RUN_ID" --name "$BEFORE" --dir "$before"; then break; fi
               if [ "$attempt" = 3 ]; then
                 echo "::error::GitHub or the remote didn't answer, also when asked again."
                 exit 1
@@ -325,7 +329,7 @@ jobs:
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: agent-task-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}
+          name: agent-task-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/upload
           retention-days: 3
 
@@ -354,6 +358,7 @@ jobs:
       commit: ${{ steps.publish.outputs.commit }}
       checks: ${{ steps.publish.outputs.checks }}
       result: ${{ steps.publish.outputs.result }}
+      artifact: ${{ steps.publish.outputs.artifact }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -53,7 +53,8 @@ elif "/artifacts?" in path:
     # The newest one comes first.
     answer = {"artifacts": [{"name": name, "id": number} for number, name in enumerate(scenario["artifacts"][:shown])][::-1]}
 elif "/jobs?" in path:
-    answer = {"jobs": [{"name": "issue-1 / Round 1 / Write the code", "status": "completed"}]}
+    answer = {"jobs": [{"name": "issue-1 / Round 1 / Write the code", "status": "completed"} | scenario["work"],
+                       {"name": "issue-1 / Round 1 / Push it and run the checks", "started_at": "2027-01-01T10:00:00Z"}]}
 elif "/workflows/checks.yml/runs?" in path:
     branch = subprocess.run(["git", "ls-remote", "origin"], capture_output=True, text=True).stdout
     started = (root / "checked").read_text().split() if (root / "checked").exists() else []
@@ -118,7 +119,7 @@ class AgentPublishTest(unittest.TestCase):
             self.git("checkout", "--quiet", "main")
         (folder / "agent-task.patch").write_text(patch)
 
-    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None, push_errors=(), post=None):
+    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None, push_errors=(), post=None, attempt="1", publish_only="", work=None):
         self.git("checkout", "--quiet", "--detach")
         clone = self.root / "clone"
         self.git("clone", "--quiet", str(self.origin), str(clone), cwd=self.root)
@@ -151,12 +152,12 @@ exec "{shutil.which('git')}" "$@"
         (programs / "sleep").chmod(0o755)
         (self.root / "scenario").write_text(json.dumps(
             {"artifacts": self.artifacts, "conclusion": conclusion, "passed": list(passed),
-             "wrong": wrong or {}, "pending": pending, "limit": limit, "post": post}))
+             "wrong": wrong or {}, "pending": pending, "limit": limit, "post": post, "work": work or {}}))
         output = self.root / "output"
         output.touch()
         environment = os.environ | {
             "PATH": f"{programs}:{os.environ['PATH']}", "FAKE_GH": str(self.root), "GITHUB_REPOSITORY": "o/r",
-            "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": attempt, "PUBLISH_ONLY": publish_only, "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.root / "summary"), "LOOK_SECONDS": "0.01", "RETRY_SECONDS": "0",
             "LABEL": "issue-1", "ROUND": "1", "REF": ref,
         }
@@ -182,10 +183,11 @@ exec "{shutil.which('git')}" "$@"
     def test_each_candidate_replaces_the_one_before_and_is_checked_at_once(self):
         self.artifact("candidate-issue-1-1-1-1", "first\n")
         self.artifact("candidate-issue-1-1-1-2", "second 🙂\n")
-        self.artifact("agent-task-issue-1-1", "second 🙂\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "second 🙂\n", verdict="PASS")
         said = self.publish()
         self.assertEqual([self.code(commit) for commit in self.checked], ["first\n", "second 🙂\n"], "the end is no third run")
-        self.assertEqual(said, {"branch": "agent/issue-1-7", "commit": self.checked[1], "checks": "2", "result": "success"})
+        self.assertEqual(said, {"branch": "agent/issue-1-7", "commit": self.checked[1], "checks": "2", "result": "success",
+                                "artifact": "agent-task-issue-1-1-1"})
         self.assertEqual(self.git("rev-parse", "agent/issue-1-7"), self.checked[1])
         self.assertEqual(self.git("rev-parse", f"{self.checked[1]}~1"), self.start)
         message = self.git("log", "-1", "--format=%B", self.checked[1])
@@ -199,13 +201,13 @@ exec "{shutil.which('git')}" "$@"
             with self.subTest(verdict=verdict, conclusion=conclusion):
                 self.setUp()
                 self.artifact("candidate-issue-1-1-1-1", "new\n")
-                self.artifact("agent-task-issue-1-1", "new\n", verdict=verdict)
+                self.artifact("agent-task-issue-1-1-1", "new\n", verdict=verdict)
                 self.assertEqual(self.publish(conclusion)["result"], expected)
                 self.assertEqual(len(self.checked), runs)
 
     def test_what_came_after_the_last_candidate_is_checked_too(self):
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "newer\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "newer\n", verdict="PASS")
         said = self.publish()
         self.assertEqual([self.code(commit) for commit in self.checked], ["new\n", "newer\n"])
         self.assertEqual((said["commit"], said["result"]), (self.checked[1], "success"))
@@ -228,7 +230,7 @@ exec "{shutil.which('git')}" "$@"
                 (folder / "reason").write_text(f"::error::{blocked}\n")
                 self.artifacts.append("blocked-issue-1-1-1")
                 # Not even what a session that was blocked left.
-                self.artifact("agent-task-issue-1-1", "second\n", verdict="PASS")
+                self.artifact("agent-task-issue-1-1-1", "second\n", verdict="PASS")
                 self.assertEqual(self.publish(status=1), {})
                 self.assertIn(blocked, self.said)
                 self.assertEqual(len(self.checked), runs)
@@ -238,7 +240,7 @@ exec "{shutil.which('git')}" "$@"
                     self.assertEqual(self.code("agent/issue-1-7"), "first\n")
 
     def test_a_task_that_cannot_be_done_leaves_nothing(self):
-        self.artifact("agent-task-issue-1-1", verdict="STOPPED")
+        self.artifact("agent-task-issue-1-1-1", verdict="STOPPED")
         self.assertEqual(self.publish(), {})
         self.assertEqual(self.git("branch", "--list", "agent/*"), "")
 
@@ -246,7 +248,7 @@ exec "{shutil.which('git')}" "$@"
         foreign = self.commit("foreign", "code", "of somebody else\n")
         self.git("checkout", "--quiet", "main")
         self.artifact("candidate-issue-1-1-1-1", "new\n", start=foreign)
-        self.artifact("agent-task-issue-1-1", "new\n", start=foreign, verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", start=foreign, verdict="PASS")
         self.assertEqual(self.publish(status=1), {})
         self.assertIn("::error::The last result", self.said)
         self.assertEqual(self.checked, [])
@@ -263,7 +265,7 @@ exec "{shutil.which('git')}" "$@"
                     self.git("checkout", "--quiet", "main")
                 if before:
                     self.artifact("candidate-issue-1-1-1-1", "first\n")
-                self.artifact("agent-task-issue-1-1", "second 🙂\n", verdict=verdict)
+                self.artifact("agent-task-issue-1-1-1", "second 🙂\n", verdict=verdict)
                 folder = self.root / "artifacts" / str(len(self.artifacts) - 1)
                 if damage == "patch":
                     patch = folder / "agent-task.patch"
@@ -294,7 +296,7 @@ exec "{shutil.which('git')}" "$@"
                 self.setUp()
                 if before:
                     self.artifact("candidate-issue-1-1-1-1", "first\n")
-                self.artifact("agent-task-issue-1-1")
+                self.artifact("agent-task-issue-1-1-1")
                 said = self.publish()
                 self.assertEqual(said.get("result"), "failure" if before else None)
 
@@ -302,7 +304,7 @@ exec "{shutil.which('git')}" "$@"
         branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
         self.git("checkout", "--quiet", "main")
         self.artifact("candidate-issue-1-1-1-1", "worse\n", start=branch)
-        self.artifact("agent-task-issue-1-1", start=branch, verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", start=branch, verdict="PASS")
         said = self.publish(ref="agent/issue-1-7")
         self.assertEqual((said["commit"], said["result"]), (branch, "success"))
         self.assertEqual(self.git("rev-parse", "agent/issue-1-7"), branch)
@@ -330,7 +332,7 @@ exec "{shutil.which('git')}" "$@"
 
     def test_workflows_that_changed_on_main_come_in(self):
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS")
         main = self.commit("main", ".github/workflows/checks.yml", "on: push\n")
         said = self.publish()
         self.assertEqual(len(self.checked), 1)
@@ -339,12 +341,12 @@ exec "{shutil.which('git')}" "$@"
 
     def test_a_fetch_that_fails_once_is_made_again(self):
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS")
         self.assertEqual(self.publish(fetch_failures=1)["result"], "success")
 
     def test_a_remote_that_does_not_answer_is_said_and_stops(self):
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS")
         self.assertEqual(self.publish(fetch_failures=9, status=1), {})
         self.assertIn("::error::GitHub or the remote didn't answer", self.said)
 
@@ -368,7 +370,7 @@ exec "{shutil.which('git')}" "$@"
                     # script/agent-judge knows it by these words.
                     self.assertIn("The remote refuses the push: ", where)
                     self.assertIn(words, where)
-                    self.assertEqual("agent-task-issue-1-1" in where and "git am" in where, name == "workflows", where)
+                    self.assertEqual("agent-task-issue-1-1-1" in where and "git am" in where, name == "workflows", where)
                 self.assertNotIn("didn't answer", self.said)
         with self.subTest("a hook of a real remote"):
             self.finished()
@@ -402,7 +404,7 @@ exec "{shutil.which('git')}" "$@"
         for verdict, expected in (("UNPROVEN", "unproven"), ("PASS", "failure")):
             with self.subTest(verdict):
                 self.setUp()
-                self.artifact("agent-task-issue-1-1", "new\n", verdict=verdict)
+                self.artifact("agent-task-issue-1-1-1", "new\n", verdict=verdict)
                 self.conflict_with_main()
                 self.assertEqual(self.publish()["result"], expected)
                 self.assertEqual("conflicts with main" in self.report(), verdict == "PASS")
@@ -422,7 +424,7 @@ exec "{shutil.which('git')}" "$@"
                    "### Review: FAIL\nThe caret jumps 🙂\nin `editor.rs`.\n\nProof: none\n")
         # The reviewers began on it, so its checks ran, and nobody waits for those of a change that failed.
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="FAIL", history=history)
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="FAIL", history=history)
         self.publish("failure")
         said = self.report()
         self.assertIn("verdict FAIL", said)
@@ -431,7 +433,7 @@ exec "{shutil.which('git')}" "$@"
         self.assertIn("https://github.com/o/r/actions/runs/1", said)
 
         self.setUp()
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS", history="\n### Answer\n\n" + "Ж" * 900 + " 100%\n")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS", history="\n### Answer\n\n" + "Ж" * 900 + " 100%\n")
         self.publish("failure")
         said = self.report()
         self.assertIn("verdict PASS", said)
@@ -446,20 +448,20 @@ exec "{shutil.which('git')}" "$@"
         for verdict, history, first, then in cases:
             with self.subTest(verdict=verdict):
                 self.setUp()
-                self.artifact("agent-task-issue-1-1", verdict=verdict, history=history)
+                self.artifact("agent-task-issue-1-1-1", verdict=verdict, history=history)
                 self.assertEqual(self.publish(), {})
                 said = self.report()
                 self.assertIn(first, said)
                 self.assertIn(then, said)
         self.setUp()
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS")
         self.publish()
         self.assertNotIn("didn't pass", self.said)
 
     def finished(self):
         self.setUp()
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS")
 
     def test_github_that_never_answers_one_lookup_stops_it_after_three_requests(self):
         bad, reset = "gh: Bad Gateway (HTTP 502)", 'Get "https://api.github.com": connection reset by peer 🙂'
@@ -532,16 +534,37 @@ exec "{shutil.which('git')}" "$@"
     def test_checks_that_passed_for_the_same_commit_are_used_again(self):
         branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
         self.git("checkout", "--quiet", "main")
-        self.artifact("agent-task-issue-1-1", start=branch, verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", start=branch, verdict="PASS")
         said = self.publish(ref="agent/issue-1-7", passed=[{"id": 41}])
         self.assertEqual((said["commit"], said["checks"], said["result"]), (branch, "41", "success"))
         self.assertEqual(self.checked, [], "no checks were started")
+
+    def test_only_the_result_of_its_own_producer_completes_an_attempt(self):
+        old, new = "agent-task-issue-1-1-1", "agent-task-issue-1-1-2"
+        reused = {"conclusion": "success", "completed_at": "2027-01-01T09:00:00Z"}
+        for order in ((old, new), (new, old)):
+            with self.subTest(order=order):
+                self.setUp()
+                for name in order:
+                    self.artifact(name, f"{name}\n", verdict="PASS")
+                said = self.publish(attempt="2")
+                self.assertEqual((self.code(said["commit"]), said["artifact"]), (f"{new}\n", new))
+        # The new writer runs again and has left nothing: the old PASS says nothing about it.
+        self.setUp()
+        self.artifact(old, "old\n", verdict="PASS")
+        self.assertEqual(self.publish(attempt="2", work={"conclusion": "failure"}), {})
+        # Only the push runs again, by hand or as the retry: the writer's result is taken as it is.
+        for arguments in ({"work": reused}, {"publish_only": "true"}):
+            with self.subTest(arguments):
+                self.setUp()
+                self.artifact(old, "old\n", verdict="PASS")
+                self.assertEqual(self.publish(attempt="2", **arguments)["artifact"], old)
 
     def finished_branch(self):
         self.setUp()
         branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
         self.git("checkout", "--quiet", "main")
-        self.artifact("agent-task-issue-1-1", start=branch, verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", start=branch, verdict="PASS")
 
     def test_checks_that_run_already_are_joined_and_others_are_not(self):
         cases = [
@@ -572,7 +595,7 @@ exec "{shutil.which('git')}" "$@"
 
     def test_work_that_was_pushed_before_is_not_pushed_again(self):
         self.artifact("candidate-issue-1-1-1-1", "new\n")
-        self.artifact("agent-task-issue-1-1", "new\n", verdict="PASS")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="PASS")
         self.git("checkout", "--quiet", "--detach", self.start)
         (self.origin / "code").write_text("new\n")
         self.git("commit", "--quiet", "--all", "--message", "Agents window: a fix 🙂\n\nAgent-Task: issue-1-1-1-1")

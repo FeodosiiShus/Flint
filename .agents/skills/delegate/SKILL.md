@@ -108,7 +108,7 @@ gh api --paginate 'repos/FeodosiiShus/Flint/actions/runs/<run id>/jobs?per_page=
 gh api repos/FeodosiiShus/Flint/check-runs/<job id>/annotations --jq '.[].message'
 ```
 
-A task is merged when its job "Merge" is green. Otherwise the annotation of "Merge" or of the last "Push it and run the checks" says why. The reviews are in the artifact `agent-task-<label>-<round>`, where the round is `1`, `1b`, `2` or `2b`, for three days:
+A task is merged when its job "Merge" is green. Otherwise the annotation of "Merge" or of the last "Push it and run the checks" says why. The reviews are in the artifact `agent-task-<label>-<round>-<attempt>`, where the round is `1`, `1b`, `2` or `2b` and the attempt that of the run, for three days:
 
 ```sh
 gh api 'repos/FeodosiiShus/Flint/actions/runs/<run id>/artifacts?per_page=100' --jq '.artifacts[] | [.id, .name]'
