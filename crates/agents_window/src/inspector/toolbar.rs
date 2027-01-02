@@ -13,6 +13,7 @@ use workspace::ToolbarItemView as _;
 use super::*;
 
 use crate::inspector::commit_button::CommitButton;
+use crate::thread::{AgentThread, ThreadEvent};
 
 pub(super) struct PanelToolbar {
     pub(super) search_bar: Entity<BufferSearchBar>,
@@ -32,6 +33,7 @@ fn search_bar_of<'a, 'b>(
 impl PanelToolbar {
     pub(super) fn new(
         language_registry: Option<Arc<LanguageRegistry>>,
+        thread: &Entity<AgentThread>,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) -> Self {
@@ -40,6 +42,7 @@ impl PanelToolbar {
         search_bar.update(cx, |search_bar, cx| {
             search_bar.set_host_provides_diff_controls(true, cx);
         });
+        let commit_button = CommitButton::new(cx);
         let inspector = cx.entity();
         let subscriptions = vec![
             cx.observe_in(&inspector, window, |inspector, _, window, cx| {
@@ -48,13 +51,25 @@ impl PanelToolbar {
             cx.subscribe_in(&search_bar, window, |_, _, _: &BufferSearchEvent, _, cx| {
                 cx.notify()
             }),
+            cx.subscribe_in(
+                thread,
+                window,
+                |_: &mut Inspector, _, event: &ThreadEvent, _, cx| {
+                    if matches!(
+                        event,
+                        ThreadEvent::StatusChanged | ThreadEvent::TurnFinished
+                    ) {
+                        cx.notify();
+                    }
+                },
+            ),
         ];
         cx.defer_in(window, |inspector, window, cx| {
             inspector.sync_toolbar(window, cx);
         });
         Self {
             search_bar,
-            commit_button: CommitButton,
+            commit_button,
             shown_editor: None,
             _subscriptions: subscriptions,
         }

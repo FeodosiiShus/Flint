@@ -810,3 +810,261 @@ async fn a_commit_window_that_fails_to_open_tells_the_user(cx: &mut TestAppConte
         "the reason is shown: {detail:?}"
     );
 }
+
+fn bind_default_keymap(test: &mut AgentsTest) {
+    test.cx.update(|_, cx| {
+        let bindings = match settings::KeymapFile::load(
+            include_str!("../../../../assets/keymaps/default-macos.json"),
+            cx,
+        ) {
+            settings::KeymapFileLoadResult::Success { key_bindings }
+            | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => key_bindings,
+            settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                panic!("the default keymap does not parse: {error}")
+            }
+        };
+        cx.bind_keys(bindings);
+    });
+}
+
+fn window_text(test: &mut AgentsTest) -> String {
+    test.cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .flat_map(|node| {
+                [
+                    node.label().map(str::to_string),
+                    node.value().map(str::to_string),
+                ]
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+async fn wait_for_commit_target(test: &mut AgentsTest) {
+    test.wait("the folder's changes are read", |this, cx| {
+        this.active_session().is_some_and(|session| {
+            let thread = session.thread.read(cx);
+            *thread.changes_state() == crate::thread::ChangesState::Read
+                && crate::thread::changed_files::commit_target(&thread).has_uncommitted_changes
+        })
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn the_changes_panel_warns_while_the_agent_works_and_stops_when_it_does_not(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let tracked = fixture.app.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    wait_for_commit_target(&mut test).await;
+    test.draw();
+    assert!(
+        test.bounds("inspector-agent-working").is_some(),
+        "the Changes panel says that the agent still works"
+    );
+    let note = window_text(&mut test);
+    assert!(
+        note.contains("agent is still working") && note.contains("files may still change"),
+        "the note says why to wait: {note:?}"
+    );
+
+    crate::sidebar::tests::end_turn(&test.launcher.agent());
+    test.wait("the agent stops", |this, cx| {
+        this.active_session()
+            .is_some_and(|session| !session.thread.read(cx).status.is_running())
+    })
+    .await;
+    test.draw();
+    assert!(
+        test.bounds("inspector-agent-working").is_none(),
+        "the note is gone once the agent stops"
+    );
+    let note = window_text(&mut test);
+    assert!(
+        !note.contains("files may still change"),
+        "no warning without the agent working: {note:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_commit_button_opens_and_restores_the_keyboard_from_keys_only(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let tracked = fixture.app.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    wait_for_commit_target(&mut test).await;
+    bind_default_keymap(&mut test);
+
+    let outcome = Arc::new(Mutex::new(
+        git_ui_core::commit_window::CommitWindowOutcome {
+            closed: true,
+            may_have_changed: false,
+        },
+    ));
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let record = opened.clone();
+    let answer = outcome.clone();
+    test.cx.update(|_, cx| {
+        git_ui_core::commit_window::set_commit_window_opener(
+            move |request, window, cx| {
+                record
+                    .lock()
+                    .expect("the opener records its calls")
+                    .push(request.folder.clone());
+                window.blur(cx);
+                request
+                    .closed
+                    .send(*answer.lock().expect("the outcome is set"))
+                    .expect("the outcome receiver is alive");
+            },
+            cx,
+        );
+    });
+
+    let inspector = test.view.read_with(&test.cx, |this, cx| {
+        this.active_session()
+            .expect("a session is active")
+            .view
+            .read(cx)
+            .review_panel()
+            .expect("the review is open")
+            .clone()
+    });
+    let inspector_focus = inspector.read_with(&test.cx, |inspector, cx| {
+        use gpui::Focusable as _;
+        inspector.focus_handle(cx)
+    });
+    test.cx.update(|window, cx| {
+        window.focus(&inspector_focus, cx);
+    });
+    test.cx.run_until_parked();
+    test.draw();
+
+    let mut button_focus = None;
+    for _ in 0..30 {
+        test.cx.simulate_keystrokes("tab");
+        test.cx.run_until_parked();
+        test.draw();
+        let focused = test
+            .cx
+            .update(|window, cx| window.focused(cx))
+            .expect("Tab puts the keyboard on a control");
+        assert_ne!(
+            focused, inspector_focus,
+            "Tab leaves the panel's own handle for a control"
+        );
+        test.cx.simulate_keystrokes("enter");
+        test.cx.run_until_parked();
+        test.draw();
+        if opened.lock().expect("the opener records its calls").len() == 1 {
+            button_focus = Some(focused);
+            break;
+        }
+    }
+    let button_focus = button_focus.expect("Tab reaches the Commit button and Enter opens it");
+
+    assert_eq!(
+        opened.lock().expect("the opener records its calls").len(),
+        1,
+        "Enter on the Commit button opens the window"
+    );
+    let open_before_restore = test
+        .cx
+        .update(|window, cx| window.focused(cx))
+        .expect("a control has the keyboard");
+    assert_eq!(
+        open_before_restore, button_focus,
+        "the keyboard comes back after closing the window without a commit"
+    );
+
+    test.cx.simulate_keystrokes("shift-tab");
+    test.cx.run_until_parked();
+    test.draw();
+    let after_shift_tab = test
+        .cx
+        .update(|window, cx| window.focused(cx))
+        .expect("Shift-Tab moves the keyboard back");
+    assert_ne!(
+        after_shift_tab, button_focus,
+        "Shift-Tab leaves the Commit button backwards"
+    );
+    test.cx.simulate_keystrokes("tab");
+    test.cx.run_until_parked();
+    test.draw();
+    assert_eq!(
+        test.cx
+            .update(|window, cx| window.focused(cx))
+            .expect("Tab moves the keyboard forwards"),
+        button_focus,
+        "Tab returns to the Commit button"
+    );
+
+    *outcome.lock().expect("the outcome is set") =
+        git_ui_core::commit_window::CommitWindowOutcome {
+            closed: true,
+            may_have_changed: true,
+        };
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    test.draw();
+    assert_eq!(
+        opened.lock().expect("the opener records its calls").len(),
+        2,
+        "Enter opens the commit window again after closing without a commit"
+    );
+    let after_commit = test
+        .cx
+        .update(|window, cx| window.focused(cx))
+        .expect("the keyboard came back");
+    assert_eq!(
+        after_commit, button_focus,
+        "after a commit the keyboard returns to where it was"
+    );
+}
+
+#[gpui::test]
+async fn cmd_k_keeps_its_agents_window_behaviour(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let tracked = fixture.app.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    wait_for_commit_target(&mut test).await;
+    bind_default_keymap(&mut test);
+    let opened = install_counting_opener(&mut test);
+
+    let inspector = test.view.read_with(&test.cx, |this, cx| {
+        this.active_session()
+            .expect("a session is active")
+            .view
+            .read(cx)
+            .review_panel()
+            .expect("the review is open")
+            .clone()
+    });
+    let inspector_focus = inspector.read_with(&test.cx, |inspector, cx| {
+        use gpui::Focusable as _;
+        inspector.focus_handle(cx)
+    });
+    test.cx.update(|window, cx| {
+        window.focus(&inspector_focus, cx);
+    });
+    test.cx.run_until_parked();
+    test.draw();
+    test.cx.simulate_keystrokes("cmd-k");
+    test.cx.run_until_parked();
+    test.draw();
+    assert!(
+        opened
+            .lock()
+            .expect("the opener records its calls")
+            .is_empty(),
+        "cmd-k does not open the commit window in the Agents window"
+    );
+}
