@@ -294,5 +294,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue((SCRIPT_DIRECTORY / "check-crate-sizes").is_file())
 
 
+class WorkflowTest(unittest.TestCase):
+    def test_the_checks_run_it_with_the_pinned_tokei(self):
+        checks = (SCRIPT_DIRECTORY.parent / ".github" / "workflows" / "run-checks.yml").read_text()
+        self.assertIn(f"tool: tokei@{check_crate_sizes.TOKEI_VERSION}", checks)
+        self.assertIn("script/check-crate-sizes --base", checks)
+
 if __name__ == "__main__":
     unittest.main()
