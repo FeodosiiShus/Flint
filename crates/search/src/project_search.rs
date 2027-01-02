@@ -3542,6 +3542,10 @@ pub mod tests {
         assert_eq!(split_glob_patterns(r"\{a,b\}"), vec![r"\{a", r"b\}"]);
         assert_eq!(split_glob_patterns(r"a\\,b"), vec![r"a\\", "b"]);
         assert_eq!(split_glob_patterns(r"a\\\,b"), vec![r"a\\\,b"]);
+        assert_eq!(
+            split_glob_patterns("src/привет/🙂.rs, tests/привет/**/*.rs"),
+            vec!["src/привет/🙂.rs", " tests/привет/**/*.rs"]
+        );
     }
 
     #[perf]

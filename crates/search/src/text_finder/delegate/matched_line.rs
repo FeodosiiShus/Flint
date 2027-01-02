@@ -350,3 +350,43 @@ fn runs_for(
     }
     runs
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::super::tests::init_test;
+    use super::prepare;
+    use crate::text_finder::SearchMatch;
+
+    #[gpui::test]
+    async fn prepare_keeps_unicode_text_after_trimming(cx: &mut TestAppContext) {
+        init_test(cx);
+        let buffer = cx.new(|cx| language::Buffer::local("   привет 🙂\n", cx));
+        let path = project::ProjectPath {
+            worktree_id: project::WorktreeId::from_usize(1),
+            path: std::sync::Arc::from(util::rel_path::RelPath::from_unix_str("file.rs").unwrap()),
+        };
+        let start = "   привет ".len();
+        let end = start + "🙂".len();
+        let (anchor_range, range) = buffer.read_with(cx, |buffer, _| {
+            (
+                buffer.anchor_before(start)..buffer.anchor_after(end),
+                start..end,
+            )
+        });
+        let search_match = SearchMatch {
+            path,
+            buffer,
+            anchor_range,
+            range,
+            match_start_byte_column: start as u32,
+            line_number: 1,
+        };
+
+        let content = cx.update(|cx| prepare(&search_match, cx));
+        assert_eq!(content.line_text, "привет 🙂");
+        assert_eq!(content.match_start, "привет ".len());
+        assert_eq!(content.match_end, "привет 🙂".len());
+    }
+}

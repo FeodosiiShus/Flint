@@ -322,4 +322,28 @@ mod tests {
             assert_eq!(option.to_toggle_action().map(Action::name), Some(action));
         }
     }
+
+    #[test]
+    fn each_search_option_maps_to_its_flag() {
+        let cases = [
+            (SearchOption::WholeWord, SearchOptions::WHOLE_WORD),
+            (SearchOption::CaseSensitive, SearchOptions::CASE_SENSITIVE),
+            (SearchOption::IncludeIgnored, SearchOptions::INCLUDE_IGNORED),
+            (SearchOption::Regex, SearchOptions::REGEX),
+            (
+                SearchOption::OneMatchPerLine,
+                SearchOptions::ONE_MATCH_PER_LINE,
+            ),
+            (SearchOption::Backwards, SearchOptions::BACKWARDS),
+        ];
+
+        for (option, flag) in cases {
+            assert_eq!(option.as_options(), flag, "{option:?}");
+        }
+
+        assert!(SearchOption::OneMatchPerLine.icon().is_none());
+        assert!(SearchOption::Backwards.icon().is_none());
+        assert!(SearchOption::OneMatchPerLine.to_toggle_action().is_none());
+        assert!(SearchOption::Backwards.to_toggle_action().is_none());
+    }
 }

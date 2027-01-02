@@ -6,6 +6,7 @@ use project::search::SearchQuery;
 use std::sync::Arc;
 use util::{ResultExt as _, paths::PathMatcher};
 use workspace::searchable::{SearchableItemHandle, WeakSearchableItemHandle};
+
 pub(super) fn run_update_matches(
     search_bar: &mut BufferSearchBar,
     reuse_existing_query: bool,
@@ -19,6 +20,7 @@ pub(super) fn run_update_matches(
     search_bar.pending_search.take();
     #[cfg(target_os = "macos")]
     search_bar.pending_external_query.take();
+
     if search_bar.active_searchable_item.is_none() {
         return done_rx;
     }
@@ -32,13 +34,16 @@ pub(super) fn run_update_matches(
     search_bar.active_search = Some(query.clone());
     let query_text = query.as_str().to_string();
     let searched_query = query.clone();
+
     let Some(active_searchable_item) = search_bar.active_searchable_item.as_ref() else {
         return done_rx;
     };
     let matches_with_token = active_searchable_item.find_matches_with_token(query, window, cx);
+
     let active_searchable_item = active_searchable_item.downgrade();
     search_bar.pending_search = Some(cx.spawn_in(window, async move |this, cx| {
         let (matches, token) = matches_with_token.await;
+
         this.update_in(cx, |this, window, cx| {
             if searched_query.gave_up() {
                 this.query_error = Some(
@@ -50,7 +55,9 @@ pub(super) fn run_update_matches(
             {
                 this.searchable_items_with_matches
                     .insert(active_searchable_item.downgrade(), (matches, token));
+
                 this.update_match_index(window, cx);
+
                 if add_to_history {
                     this.search_history
                         .add(&mut this.search_history_cursor, query_text);
@@ -66,6 +73,7 @@ pub(super) fn run_update_matches(
     }));
     done_rx
 }
+
 fn build_search_query(
     search_bar: &mut BufferSearchBar,
     query: String,
@@ -73,9 +81,16 @@ fn build_search_query(
     cx: &mut Context<BufferSearchBar>,
 ) -> Option<Arc<SearchQuery>> {
     (!query.is_empty()).then_some(())?;
-    if reuse_existing_query && let Some(search) = search_bar.active_search.take() {
+
+    if let Some(search) = search_bar
+        .active_search
+        .take()
+        .filter(|_| reuse_existing_query)
+    {
         return Some(search);
     }
+    // Value doesn't matter, we only construct empty matchers with it
+
     let options = search_bar.search_options;
     match if options.contains(SearchOptions::REGEX) {
         SearchQuery::regex(
@@ -108,21 +123,28 @@ fn build_search_query(
         }
     }
 }
+
 fn apply_visible_matches(
     search_bar: &BufferSearchBar,
-    search_item: &dyn SearchableItemHandle,
+    active_searchable_item: &dyn SearchableItemHandle,
     window: &mut Window,
     cx: &mut Context<BufferSearchBar>,
 ) {
     let Some((matches, token)) = search_bar
         .searchable_items_with_matches
-        .get(&search_item.downgrade())
+        .get(&active_searchable_item.downgrade())
     else {
         return;
     };
     if matches.is_empty() {
-        search_item.clear_matches(window, cx);
+        active_searchable_item.clear_matches(window, cx);
     } else {
-        search_item.update_matches(matches, search_bar.active_match_index, *token, window, cx);
+        active_searchable_item.update_matches(
+            matches,
+            search_bar.active_match_index,
+            *token,
+            window,
+            cx,
+        );
     }
 }

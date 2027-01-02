@@ -66,22 +66,24 @@ struct LayoutInput<'a, M>(
     &'a mut u32,
     &'a [M],
 );
+
 fn set_header_match_count(entries: &mut [Entry], index: usize, count: usize) {
     if let Some(Entry::Header { match_count, .. }) = entries.get_mut(index) {
         *match_count = count;
     }
 }
+
 fn rebuild_layout<M: MatchMeta>(layout: LayoutInput<'_, M>) {
-    let LayoutInput(entries, tail_header, collapsed_paths, highest_line, matches) = layout;
+    let LayoutInput(entries, tail_header_index, collapsed_paths, max_line_number, matches) = layout;
     entries.clear();
-    *tail_header = None;
-    *highest_line = 0;
+    *tail_header_index = None;
+    *max_line_number = 0;
     let mut last_path: Option<&ProjectPath> = None;
     let mut current_header = None;
     let mut current_count = 0usize;
     for (match_index, search_match) in matches.iter().enumerate() {
         let path = search_match.path();
-        *highest_line = (*highest_line).max(search_match.line_number());
+        *max_line_number = (*max_line_number).max(search_match.line_number());
         if last_path != Some(path) {
             if let Some(header_index) = current_header {
                 set_header_match_count(entries, header_index, current_count);
@@ -105,7 +107,7 @@ fn rebuild_layout<M: MatchMeta>(layout: LayoutInput<'_, M>) {
     if let Some(header_index) = current_header {
         set_header_match_count(entries, header_index, current_count);
     }
-    *tail_header = current_header;
+    *tail_header_index = current_header;
 }
 
 fn append_layout<M: MatchMeta>(
