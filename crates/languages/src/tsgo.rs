@@ -6,10 +6,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use collections::{HashMap, HashSet};
 use gpui::{AsyncApp, SharedString};
-use language::{
-    InstalledPackage, LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, ProjectFit,
-    ServerProjectFit, Toolchain,
-};
+use language::{LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain};
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
 use node_runtime::{NodeRuntime, VersionStrategy};
 use project::Fs;
@@ -17,6 +14,7 @@ use project::lsp_store::language_server_settings;
 use regex::Regex;
 use semver::Version;
 use serde_json::{Value, json};
+use server_activation::{InstalledPackage, ProjectFit, ServerProjectFit, installed_package_in};
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -140,7 +138,7 @@ async fn find_project_tsgo(
     platform_package: &str,
 ) -> Option<PathBuf> {
     let executable = Path::new("lib").join(TSGO_EXECUTABLE_NAME);
-    for directory in language::package_resolution_directories(fs, worktree_root).await {
+    for directory in server_activation::package_resolution_directories(fs, worktree_root).await {
         let node_modules = directory.join("node_modules");
         let typescript = node_modules.join(TsgoLspAdapter::PROJECT_PACKAGE);
         let mut candidates = vec![
@@ -169,7 +167,7 @@ pub(crate) async fn find_project_typescript(
     fs: &dyn Fs,
     worktree_root: &Path,
 ) -> Option<InstalledPackage> {
-    for directory in language::package_resolution_directories(fs, worktree_root).await {
+    for directory in server_activation::package_resolution_directories(fs, worktree_root).await {
         let yarn_sdk = directory.join(YARN_TYPESCRIPT_SDK);
         if fs
             .is_file(&yarn_sdk.join("lib").join(TSSERVER_LIBRARY))
@@ -188,7 +186,7 @@ pub(crate) async fn find_project_typescript(
             });
         }
         if let Some(typescript) =
-            language::installed_package_in(fs, &directory, TsgoLspAdapter::PROJECT_PACKAGE).await
+            installed_package_in(fs, &directory, TsgoLspAdapter::PROJECT_PACKAGE).await
         {
             return Some(typescript);
         }
@@ -701,8 +699,8 @@ mod tests {
     };
     use ::fs::FakeFs;
     use gpui::TestAppContext;
-    use language::{ProjectFit, ServerProjectFit as _};
     use serde_json::json;
+    use server_activation::{ProjectFit, ServerProjectFit as _};
     use std::path::{Path, PathBuf};
     use util::path;
 

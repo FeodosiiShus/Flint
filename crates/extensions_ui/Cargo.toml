@@ -29,6 +29,7 @@ picker.workspace = true
 project.workspace = true
 schemars.workspace = true
 serde.workspace = true
+server_activation.workspace = true
 settings.workspace = true
 strum.workspace = true
 ui.workspace = true

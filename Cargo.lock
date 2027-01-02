@@ -3896,6 +3896,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "strum",
  "theme",
@@ -6452,6 +6453,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "smallvec",
  "streaming-iterator",
@@ -6620,6 +6622,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "smallvec",
  "smol",
@@ -10131,6 +10134,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "sha2 0.10.9",
  "shellexpand",
@@ -11654,6 +11658,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "server_activation"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fs",
+ "globset",
+ "gpui",
+ "log",
+ "semver",
+ "serde_json",
+ "util",
 ]
 
 [[package]]
@@ -15717,6 +15735,7 @@ dependencies = [
  "search_query",
  "serde",
  "serde_json",
+ "server_activation",
  "session",
  "settings",
  "shellexpand",
