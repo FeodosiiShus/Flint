@@ -1,6 +1,5 @@
 pub mod animation;
 mod appearance;
-mod background_image;
 mod balloon_metrics;
 mod button_metrics;
 mod chrome_size;

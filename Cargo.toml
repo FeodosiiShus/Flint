@@ -4,6 +4,7 @@ members = [
     "crates/agents_window",
     "crates/askpass",
     "crates/assets",
+    "crates/background_image",
     "crates/bench_metrics",
     "crates/breadcrumbs",
     "crates/buffer_diff",
@@ -164,6 +165,7 @@ edition = "2024"
 agents_window = { path = "crates/agents_window" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
+background_image = { path = "crates/background_image" }
 bench_metrics = { path = "crates/bench_metrics" }
 breadcrumbs = { path = "crates/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }

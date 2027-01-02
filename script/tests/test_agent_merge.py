@@ -49,7 +49,11 @@ elif arguments[:2] == ["pr", "merge"]:
     sys.exit(0 if tries > scenario["refusals"] else 1)
 if answer is not None and "--silent" not in arguments:
     if "--jq" in arguments:
-        subprocess.run(["jq", "--raw-output", arguments[arguments.index("--jq") + 1]], input=json.dumps(answer), text=True, check=True)
+        expression = arguments[arguments.index("--jq") + 1]
+        # gh reads jq with the regular expressions of Go, which has no look-around.
+        if refused := [look for look in ("(?=", "(?!", "(?<=", "(?<!") if look in expression]:
+            sys.exit(f"invalid or unsupported Perl syntax: `{refused[0]}`")
+        subprocess.run(["jq", "--raw-output", expression], input=json.dumps(answer), text=True, check=True)
     else:
         print(json.dumps(answer))
 """
