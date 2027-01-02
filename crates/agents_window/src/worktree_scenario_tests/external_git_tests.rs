@@ -1,19 +1,31 @@
 //! Git changed from outside, as by `git stash` in a terminal, shows in the open session's Changes.
 
-use std::path::Path;
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use gpui::TestAppContext;
 use serde_json::json;
 
 use super::{AgentsTest, Fixture, git, text};
-use crate::{AppState, ToggleReview};
+use crate::{AppState, ToggleReview, acp::AgentCommand, harness::Harness};
 
 const CHANGED_FILE: &str = "file-head-file-name";
 const NO_CHANGES: &str = "inspector-changes-empty";
+const COMMIT_BUTTON: &str = "inspector-commit-changes";
 
 pub(super) async fn session_with_changes_shown(
     folder: &Path,
+    cx: &mut TestAppContext,
+) -> AgentsTest {
+    session_with_harness_and_changes_shown(folder, None, cx).await
+}
+
+async fn session_with_harness_and_changes_shown(
+    folder: &Path,
+    harness: Option<Harness>,
     cx: &mut TestAppContext,
 ) -> AgentsTest {
     let mut test = AgentsTest::open(folder, cx).await;
@@ -22,6 +34,19 @@ pub(super) async fn session_with_changes_shown(
         .view
         .read_with(&test.cx, |this, _| this.app_state.clone());
     test.cx.update(|_, cx| AppState::set_global(app_state, cx));
+    if let Some(harness) = harness {
+        test.view.update_in(&mut test.cx, |this, _, _| {
+            this.installed = vec![(
+                harness,
+                Some(AgentCommand {
+                    program: PathBuf::from("/bin/kiro-cli"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                }),
+            )];
+            this.selected_harness = harness;
+        });
+    }
     test.write_task("fix the build");
     test.start().await;
     // Not a click: the start page is still leaving over the button.
@@ -475,4 +500,313 @@ impl AgentsTest {
         assert_eq!(shown, expected);
         assert_eq!(rows, expected.len(), "the files in the Changes tab");
     }
+}
+
+fn install_counting_opener(test: &mut AgentsTest) -> Arc<Mutex<Vec<PathBuf>>> {
+    let folders = Arc::new(Mutex::new(Vec::new()));
+    let recorded = folders.clone();
+    test.cx.update(|_, cx| {
+        git_ui_core::commit_window::set_commit_window_opener(
+            move |request, _, _| {
+                recorded
+                    .lock()
+                    .expect("the opener records its calls")
+                    .push(request.folder.clone());
+                request
+                    .closed
+                    .send(git_ui_core::commit_window::CommitWindowOutcome {
+                        closed: true,
+                        may_have_changed: false,
+                    })
+                    .expect("the outcome receiver is alive");
+            },
+            cx,
+        );
+    });
+    folders
+}
+
+fn codex_moves_to(test: &mut AgentsTest, call: &str, folder: &Path) {
+    test.launcher.agent().update(
+        "session-1",
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call,
+            "title": "ls",
+            "kind": "execute",
+            "status": "completed",
+            "rawInput": {"command": "ls", "cwd": text(folder)},
+        }),
+    );
+    test.cx.run_until_parked();
+}
+
+async fn wait_for_working_folder(test: &mut AgentsTest, folder: &Path) {
+    test.wait("the working folder moves", |this, cx| {
+        this.active_session()
+            .is_some_and(|session| session.thread.read(cx).working_directory() == folder)
+    })
+    .await;
+}
+
+fn hovered_tooltip(test: &mut AgentsTest, selector: &str) -> String {
+    test.hover(selector);
+    test.cx.executor().advance_clock(Duration::from_secs(2));
+    test.cx.run_until_parked();
+    test.draw();
+    test.cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .flat_map(|node| {
+                [
+                    node.label().map(str::to_string),
+                    node.value().map(str::to_string),
+                ]
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+#[gpui::test]
+async fn the_commit_button_commits_the_worktrees_file_and_keeps_the_other(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "linked");
+    let main_head = git(&fixture.app, &["rev-parse", "HEAD"]);
+    let tracked = worktree.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let other = worktree.join("notes.txt");
+    std::fs::write(&other, "notes\n").expect("the file is written");
+    git(&worktree, &["add", "packages/web/index.ts"]);
+
+    let mut test = session_with_changes_shown(&worktree, cx).await;
+    test.expect_changes(&[&tracked, &other]).await;
+    assert!(
+        test.bounds(COMMIT_BUTTON).is_some(),
+        "the Changes panel has a Commit button"
+    );
+    let expected_window = test.cx.update(|window, _| window.window_handle());
+
+    let opened = Arc::new(Mutex::new(Vec::<(PathBuf, gpui::AnyWindowHandle)>::new()));
+    let record = opened.clone();
+    test.cx.update(|_, cx| {
+        git_ui_core::commit_window::set_commit_window_opener(
+            move |request, window, _| {
+                record
+                    .lock()
+                    .expect("the opener records its calls")
+                    .push((request.folder.clone(), window.window_handle()));
+                git(
+                    &request.folder,
+                    &["commit", "-q", "-m", "From the Commit button"],
+                );
+                request
+                    .closed
+                    .send(git_ui_core::commit_window::CommitWindowOutcome {
+                        closed: true,
+                        may_have_changed: true,
+                    })
+                    .expect("the button awaits the outcome");
+            },
+            cx,
+        );
+    });
+
+    test.click(COMMIT_BUTTON);
+    {
+        let opened = opened.lock().expect("the opener records its calls");
+        assert_eq!(opened.len(), 1, "the click opens the commit window once");
+        assert_eq!(
+            opened[0].0, worktree,
+            "the worktree is the folder to commit"
+        );
+        assert_eq!(
+            opened[0].1, expected_window,
+            "the commit window opens over the Agents window"
+        );
+    }
+    test.expect_changes(&[&other]).await;
+    assert_eq!(
+        git(&worktree, &["log", "-1", "--format=%s"]),
+        "From the Commit button"
+    );
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "linked");
+    assert_eq!(
+        git(&fixture.app, &["rev-parse", "HEAD"]),
+        main_head,
+        "the main worktree is unchanged"
+    );
+    assert_eq!(
+        test.cx.cx.update(|cx| cx.active_window()),
+        Some(expected_window),
+        "the Agents window stays in front after the commit window closes"
+    );
+}
+
+#[gpui::test]
+async fn the_commit_button_is_disabled_outside_a_git_repository(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let plain = fixture.root.join("plain");
+    std::fs::create_dir_all(&plain).expect("the folder is made");
+    let mut test = session_with_changes_shown(&plain, cx).await;
+    let openings = install_counting_opener(&mut test);
+    assert!(
+        test.bounds(COMMIT_BUTTON).is_some(),
+        "the Changes panel has a Commit button"
+    );
+    test.click(COMMIT_BUTTON);
+    assert!(
+        openings
+            .lock()
+            .expect("the opener records its calls")
+            .is_empty(),
+        "the disabled button opens nothing"
+    );
+    let tooltip = hovered_tooltip(&mut test, COMMIT_BUTTON);
+    assert!(
+        tooltip.contains("not in a Git repository"),
+        "the tooltip says why it is disabled: {tooltip:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_commit_button_is_disabled_with_nothing_to_commit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    let openings = install_counting_opener(&mut test);
+    assert!(
+        test.bounds(COMMIT_BUTTON).is_some(),
+        "the Changes panel has a Commit button"
+    );
+    test.click(COMMIT_BUTTON);
+    assert!(
+        openings
+            .lock()
+            .expect("the opener records its calls")
+            .is_empty(),
+        "the disabled button opens nothing"
+    );
+    let tooltip = hovered_tooltip(&mut test, COMMIT_BUTTON);
+    assert!(
+        tooltip.contains("No changes to commit"),
+        "the tooltip says why it is disabled: {tooltip:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_commit_button_is_disabled_when_the_working_folder_moves_outside_git(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let tracked = fixture.app.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let plain = fixture.root.join("plain");
+    std::fs::create_dir_all(&plain).expect("the folder is made");
+    let mut test =
+        session_with_harness_and_changes_shown(&fixture.app, Some(Harness::Codex), cx).await;
+    test.wait_until_painted(CHANGED_FILE, "the repository change")
+        .await;
+    let openings = install_counting_opener(&mut test);
+
+    codex_moves_to(&mut test, "leave-git", &plain);
+    wait_for_working_folder(&mut test, &plain).await;
+    test.settle_reads().await;
+    test.draw();
+    assert!(
+        test.bounds(COMMIT_BUTTON).is_some(),
+        "the Changes panel has a Commit button"
+    );
+    test.click(COMMIT_BUTTON);
+    assert!(
+        openings
+            .lock()
+            .expect("the opener records its calls")
+            .is_empty(),
+        "a clean working folder outside Git opens nothing"
+    );
+    let tooltip = hovered_tooltip(&mut test, COMMIT_BUTTON);
+    assert!(
+        tooltip.contains("not in a Git repository"),
+        "the tooltip says why it is disabled: {tooltip:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_commit_button_enables_for_a_working_folder_moved_into_git(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let plain = fixture.root.join("plain");
+    std::fs::create_dir_all(&plain).expect("the folder is made");
+    let tracked = fixture.app.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let mut test = session_with_harness_and_changes_shown(&plain, Some(Harness::Codex), cx).await;
+    let openings = install_counting_opener(&mut test);
+
+    codex_moves_to(&mut test, "enter-git", &fixture.app);
+    wait_for_working_folder(&mut test, &fixture.app).await;
+    test.settle_reads().await;
+    test.wait_until_painted(CHANGED_FILE, "the repository change")
+        .await;
+    test.draw();
+    assert!(
+        test.bounds(COMMIT_BUTTON).is_some(),
+        "the Changes panel has a Commit button"
+    );
+    test.click(COMMIT_BUTTON);
+    {
+        let opened = openings.lock().expect("the opener records its calls");
+        assert_eq!(
+            opened.first(),
+            Some(&fixture.app),
+            "the button opens the commit window for the working folder"
+        );
+    }
+
+    codex_moves_to(&mut test, "back", &plain);
+    wait_for_working_folder(&mut test, &plain).await;
+    test.settle_reads().await;
+    test.click(COMMIT_BUTTON);
+    assert_eq!(
+        openings.lock().expect("the opener records its calls").len(),
+        1,
+        "moving back outside Git disables the button"
+    );
+    let tooltip = hovered_tooltip(&mut test, COMMIT_BUTTON);
+    assert!(
+        tooltip.contains("not in a Git repository"),
+        "the tooltip says why it is disabled: {tooltip:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_commit_window_that_fails_to_open_tells_the_user(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let tracked = fixture.app.join("packages/web/index.ts");
+    std::fs::write(&tracked, "export const changed = 1\n").expect("the file is written");
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    test.wait_until_painted(CHANGED_FILE, "the repository change")
+        .await;
+    test.cx.update(|_, cx| {
+        git_ui_core::commit_window::set_commit_window_opener(|request, _, _| drop(request), cx);
+    });
+    test.click(COMMIT_BUTTON);
+    test.draw();
+    test.cx.run_until_parked();
+    let (message, detail) = test
+        .cx
+        .pending_prompt()
+        .expect("the failed open is reported");
+    assert_eq!(
+        message,
+        format!(
+            "Could not open the commit window for {}",
+            fixture.app.display()
+        )
+    );
+    assert!(
+        detail.contains("closed before it opened"),
+        "the reason is shown: {detail:?}"
+    );
 }

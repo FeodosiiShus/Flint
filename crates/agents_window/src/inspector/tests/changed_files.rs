@@ -13,10 +13,15 @@ pub(super) fn computed_file(
 }
 
 pub(super) fn folder_changes(diffs: Vec<ComputedDiff>) -> FolderChangeSet {
+    let has_uncommitted_changes = !diffs.is_empty();
     FolderChangeSet {
         versions: vec![1; diffs.len()],
         diffs,
         state: ChangesState::Read,
+        commit_target: crate::thread::changed_files::CommitTarget {
+            state: ChangesState::Read,
+            has_uncommitted_changes,
+        },
     }
 }
 

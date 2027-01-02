@@ -12,8 +12,11 @@ use workspace::ToolbarItemView as _;
 
 use super::*;
 
+use crate::inspector::commit_button::CommitButton;
+
 pub(super) struct PanelToolbar {
     pub(super) search_bar: Entity<BufferSearchBar>,
+    pub(super) commit_button: CommitButton,
     shown_editor: Option<EntityId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -51,6 +54,7 @@ impl PanelToolbar {
         });
         Self {
             search_bar,
+            commit_button: CommitButton,
             shown_editor: None,
             _subscriptions: subscriptions,
         }

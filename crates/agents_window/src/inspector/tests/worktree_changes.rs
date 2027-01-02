@@ -10,7 +10,7 @@ use crate::{
     harness::Harness,
     open_agents_window,
     tests::TestServices,
-    thread::{ChangesState, FolderChangeSet, StartOptions},
+    thread::{ChangesState, FolderChangeSet, StartOptions, changed_files::CommitTarget},
     usage::{UsageEnvironment, tests::FakeCommands},
 };
 use git::status::{FileStatus, StatusCode, TrackedStatus};
@@ -881,6 +881,10 @@ async fn draw_empty_changes(
                     diffs: Vec::new(),
                     versions: Vec::new(),
                     state: state.clone(),
+                    commit_target: CommitTarget {
+                        state: state.clone(),
+                        has_uncommitted_changes: false,
+                    },
                 },
                 cx,
             );
@@ -964,6 +968,10 @@ async fn draw_old_changes_then_status_error(cx: &mut TestAppContext) {
                 diffs: vec![diff.clone()],
                 versions: vec![1],
                 state: ChangesState::Read,
+                commit_target: CommitTarget {
+                    state: ChangesState::Read,
+                    has_uncommitted_changes: true,
+                },
             },
             cx,
         );
@@ -977,6 +985,10 @@ async fn draw_old_changes_then_status_error(cx: &mut TestAppContext) {
                 diffs: vec![diff],
                 versions: vec![1],
                 state: ChangesState::Failed("fatal: git status failed".into()),
+                commit_target: CommitTarget {
+                    state: ChangesState::Failed("fatal: git status failed".into()),
+                    has_uncommitted_changes: true,
+                },
             },
             cx,
         );
@@ -1033,6 +1045,10 @@ async fn draw_while_git_reads(cx: &mut TestAppContext) {
                 diffs: Vec::new(),
                 versions: Vec::new(),
                 state: ChangesState::Reading,
+                commit_target: CommitTarget {
+                    state: ChangesState::Reading,
+                    has_uncommitted_changes: false,
+                },
             },
             cx,
         );

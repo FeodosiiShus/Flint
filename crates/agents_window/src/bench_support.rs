@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use acp::{AgentEvent, AgentTransport};
-use thread::{ChangesState, ComputedDiff, FileDiff, FolderChangeSet, ThreadEntry};
+use thread::{
+    ChangesState, ComputedDiff, FileDiff, FolderChangeSet, ThreadEntry, changed_files::CommitTarget,
+};
 use thread_view::composer::ComposerEvent;
 
 const SESSION_ID: &str = "session";
@@ -228,10 +230,15 @@ impl AgentsScenario {
     }
 
     fn folder_changes(&self) -> FolderChangeSet {
+        let has_uncommitted_changes = !self.changes.is_empty();
         FolderChangeSet {
             diffs: self.changes.clone(),
             versions: self.versions.clone(),
             state: ChangesState::Read,
+            commit_target: CommitTarget {
+                state: ChangesState::Read,
+                has_uncommitted_changes,
+            },
         }
     }
 
