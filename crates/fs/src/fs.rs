@@ -45,8 +45,8 @@ use std::mem::MaybeUninit;
 use async_tar::Archive;
 use futures::{AsyncRead, Stream, StreamExt, future::BoxFuture};
 use git::DOT_GIT;
-use git::console::GitConsoleSink;
 use git::repository::{GitRepository, RealGitRepository};
+use git_console::GitConsoleSink;
 #[cfg(windows)]
 use is_executable::IsExecutable;
 use rope::Rope;
