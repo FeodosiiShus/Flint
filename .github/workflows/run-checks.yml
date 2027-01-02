@@ -143,9 +143,6 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
         run: script/check-code-rules cargo clippy --locked --workspace
 
-      - name: Time a second clippy run (temporary)
-        run: script/check-code-rules cargo clippy --locked --workspace
-
       - name: Install cargo-shear
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
@@ -175,9 +172,6 @@ jobs:
           cache-key: macos-check
 
       - name: Run clippy on the code for macOS
-        run: script/clippy-for-macos
-
-      - name: Time a second clippy run (temporary)
         run: script/clippy-for-macos
 
   dylint:
