@@ -25,6 +25,7 @@ test-support = [
     "settings/test-support",
     "gpui/test-support",
     "fs/test-support",
+    "modal_layer/test-support",
 ]
 
 [dependencies]
@@ -50,6 +51,7 @@ language.workspace = true
 log.workspace = true
 menu.workspace = true
 markdown.workspace = true
+modal_layer.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true
 postage.workspace = true
@@ -90,6 +92,7 @@ session = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 lsp = { workspace = true, features = ["test-support"] }
+modal_layer = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
 proptest.workspace = true
 proptest-derive.workspace = true

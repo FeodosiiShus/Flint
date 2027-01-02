@@ -9,9 +9,9 @@ use futures::{
 };
 use git::{
     DOT_GIT,
-    console::GitConsoleSink,
     repository::{GitRepository, RepoPath},
 };
+use git_console::GitConsoleSink;
 use gpui::{Context, SharedString, Task, WeakEntity};
 use util::{paths::PathStyle, rel_path::RelPath};
 

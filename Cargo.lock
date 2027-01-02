@@ -4274,6 +4274,7 @@ dependencies = [
  "fs",
  "futures",
  "git",
+ "git_console",
  "gpui",
  "ignore",
  "is_executable",
@@ -4560,6 +4561,7 @@ dependencies = [
  "derive_more",
  "file_content",
  "futures",
+ "git_console",
  "gpui",
  "hashbrown 0.17.2",
  "http_client",
@@ -4585,6 +4587,16 @@ dependencies = [
  "util",
  "uuid",
  "ztracing",
+]
+
+[[package]]
+name = "git_console"
+version = "0.1.0"
+dependencies = [
+ "async-channel 2.5.0",
+ "gpui",
+ "pretty_assertions",
+ "time",
 ]
 
 [[package]]
@@ -4631,6 +4643,7 @@ dependencies = [
  "fuzzy",
  "fuzzy_nucleo",
  "git",
+ "git_console",
  "git_hosting_providers",
  "git_ui_core",
  "gpui",
@@ -7779,6 +7792,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "modal_layer"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "ui",
+]
+
+[[package]]
 name = "modeline"
 version = "0.1.0"
 dependencies = [
@@ -10052,6 +10073,7 @@ dependencies = [
  "fuzzy",
  "fuzzy_nucleo",
  "git",
+ "git_console",
  "git_hosting_providers",
  "globset",
  "gpui",
@@ -15669,6 +15691,7 @@ dependencies = [
  "lsp",
  "markdown",
  "menu",
+ "modal_layer",
  "node_runtime",
  "parking_lot",
  "paths",

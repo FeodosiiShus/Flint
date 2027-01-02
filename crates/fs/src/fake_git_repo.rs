@@ -9,7 +9,6 @@ use collections::{HashMap, HashSet};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::{self, BoxFuture, join_all};
-use git::console::GitConsoleSink;
 use git::repository::GitCommitTemplate;
 use git::{
     Oid, RunHook,
@@ -31,6 +30,7 @@ use git::{
         UnmergedStatus, UnmergedStatusCode,
     },
 };
+use git_console::GitConsoleSink;
 use gpui::{AsyncApp, BackgroundExecutor, SharedString, Task};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use parking_lot::Mutex;
