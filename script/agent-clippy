@@ -10,6 +10,8 @@
 # Usage: script/agent-clippy <folder with that build in "target"> <folder for the log>
 set -euo pipefail
 
+# Resolved here: in the copy, HEAD is the commit of the change itself.
+since="$(git rev-parse "${AGENT_TASK_SINCE:-${AGENT_TASK_BASE:-HEAD}}")"
 copy="$1/code"
 log="$2/clippy.log"
 
@@ -28,8 +30,9 @@ git checkout --quiet --detach "$commit"
 
 # The job sets these for the tests.
 unset CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION GPUI_LEAK_DETECTION RUSTC RUSTDOC RUSTUP_TOOLCHAIN
+# The run of the job itself, so that it finds what is new and goes on with that build.
 passes() {
-    cargo clippy --workspace --all-targets -- --deny warnings > "$log" 2>&1
+    COMPARE_WITH="$since" script/check-code-rules cargo clippy --workspace > "$log" 2>&1
 }
 
 # The code doesn't compile. The log of a runner has colors.
@@ -51,8 +54,17 @@ correct() {
             > "$2/clippy-fix.log" 2>&1 || return 1
     fi
     # It can't hand arguments on to Clippy, and without these the check would have to build everything again.
-    printf '%s\n' '#!/usr/bin/env bash' \
-        'if [ "$1" = clippy ]; then exec cargo "$@" -- --deny warnings; fi' 'exec cargo "$@"' > "$cargo"
+    # The forced warnings of the code rules are kept from it: it would rewrite old code that they point at.
+    local arguments forced
+    arguments="$(script/check-code-rules --arguments)"
+    forced="$(sed -n 's/^--force-warn=clippy:://p' <<< "$arguments" | paste -sd '|')"
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'set -o pipefail'
+        echo 'if [ "$1" != clippy ]; then exec cargo "$@"; fi'
+        printf 'cargo "$@" -- %s | { grep -Ev %q || true; }\n' "$(paste -sd ' ' <<< "$arguments")" \
+            "\"code\":\\{\"code\":\"clippy::(${forced})\""
+    } > "$cargo"
     chmod +x "$cargo"
     CARGO="$cargo" "${tools}/bin/cargo-fixit" fixit --clippy --broken-code --allow-dirty --workspace --all-targets \
         > "$2/clippy-fix.log" 2>&1 || true
@@ -89,7 +101,7 @@ if [ -z "$clean" ]; then
     echo "Clippy says:"
     # Each error comes for the crate and once more for its tests.
     sed 's/\x1b\[[0-9;]*m//g' "$log" | awk '
-        /^(error|warning)/ { block = ""; wanted = /^error/ && !/could not compile/ }
+        /^(error|warning)/ { block = ""; wanted = /^error/ && !/could not compile|the compiler ended/ }
         wanted { block = block $0 "\n" }
         /^$/ && wanted { if (!seen[block]++) printf "%s", block; wanted = 0 }
         END { if (wanted && !seen[block]++) printf "%s", block }' | start_of -c 16000

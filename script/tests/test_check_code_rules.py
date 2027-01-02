@@ -1,0 +1,115 @@
+"""Runs script/check-code-rules with the real Clippy on a small crate: one run both denies warnings
+and reports the code rules."""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+MANIFEST = """[package]
+name = "small"
+version = "0.1.0"
+edition = "2021"
+
+[lints.clippy]
+unwrap_used = "deny"
+"""
+
+OLD = """#[expect(clippy::unwrap_used)]
+pub fn old(a: Option<u8>) -> u8 {
+    a.unwrap()
+}
+"""
+
+HIDDEN = """
+#[expect(clippy::unwrap_used)]
+pub fn fresh(b: Option<u8>) -> u8 {
+    b.unwrap()
+}
+"""
+
+
+class OneRunTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="code-rules-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        (self.root / "script").mkdir()
+        shutil.copy2(ROOT / "script" / "check-code-rules", self.root / "script")
+        for folder in ("bin", "src"):
+            path = Path("tooling/fast-lints") / folder
+            shutil.copytree(ROOT / path, self.root / path)
+        self.write("tooling/fast-lints/package.json", '{"type": "module"}')
+        self.write("Cargo.toml", MANIFEST)
+        self.write("src/lib.rs", OLD)
+        self.write(".gitignore", "target\n")
+        self.run_in_root("cargo", "generate-lockfile", "--offline")
+        self.run_in_root("git", "init", "--quiet")
+        self.run_in_root("git", "add", "-A")
+        identity = ("-c", "user.name=test", "-c", "user.email=test@test", "-c", "commit.gpgsign=false")
+        self.run_in_root("git", *identity, "commit", "--quiet", "-m", "old")
+
+    def write(self, path, content):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+
+    def run_in_root(self, *command):
+        subprocess.run(command, cwd=self.root, check=True, capture_output=True)
+
+    def check(self):
+        environment = {**os.environ, "COMPARE_WITH": "HEAD", "CARGO_TARGET_DIR": str(self.root / "target")}
+        return subprocess.run(
+            ["bash", "script/check-code-rules", "cargo", "clippy"],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_an_old_expect_is_fulfilled_by_a_forced_warning(self):
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_what_fails_the_one_run(self):
+        for name, path, content, words in (
+            ("hidden by an expect", "src/lib.rs", OLD + HIDDEN, "unwrap_used"),
+            ("in a helper of an integration test", "tests/it.rs", HIDDEN + "#[test]\nfn t() {}\n", "unwrap_used"),
+            ("another warning", "src/lib.rs", OLD + "pub fn f() {\n    let unused = 1;\n}\n", "unused"),
+            ("code that doesn't compile", "src/lib.rs", OLD + "fn\n", "error"),
+        ):
+            with self.subTest(name):
+                self.write(path, content)
+                result = self.check()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(words, result.stderr)
+                self.write("src/lib.rs", OLD)
+                shutil.rmtree(self.root / "tests", ignore_errors=True)
+
+    def commit(self):
+        self.run_in_root("git", "add", "-A")
+        identity = ("-c", "user.name=test", "-c", "user.email=test@test", "-c", "commit.gpgsign=false")
+        self.run_in_root("git", *identity, "commit", "--quiet", "-m", "next")
+
+    def test_a_forbidden_rule_fails_on_a_line_nobody_changed(self):
+        forbid = "#![forbid(\n    clippy::mod_module_files,\n    clippy::unwrap_used\n)]\n"
+        self.write("src/lib.rs", forbid + "pub fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n")
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unwrap_used", result.stderr)
+
+    def test_a_removed_expect_fails_for_the_old_unwrap(self):
+        self.write("src/lib.rs", OLD.replace("#[expect(clippy::unwrap_used)]\n", ""))
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unwrap_used", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -97,17 +97,22 @@ FILTER_SCRIPTS = (
     "tooling/fast-lints/bin/new-violations.js",
     "tooling/fast-lints/bin/rule-arguments.js",
     "tooling/fast-lints/src/code-rules.js",
+    "tooling/fast-lints/src/lint-levels.js",
     "tooling/fast-lints/src/git.js",
+    "tooling/fast-lints/src/rust/attribute-text.js",
     "tooling/fast-lints/src/rust/items.js",
+    "tooling/fast-lints/src/rust/statements.js",
+    "tooling/fast-lints/src/rust/tokens.js",
     "tooling/fast-lints/src/rust/test-code.js",
     "tooling/fast-lints/src/rust/test-modules.js",
     "tooling/fast-lints/src/tools/run.js",
 )
 JOB_SCRIPTS = {
     "format": ("script/check-crate-sizes",),
+    "clippy": ("script/check-code-rules", *FILTER_SCRIPTS),
     "clippy-macos": ("script/clippy-for-macos", "script/check-code-rules", *FILTER_SCRIPTS),
     "dylint": ("script/install-dylint", "script/lint-own-rules", *FILTER_SCRIPTS),
-    "lint-tests": ("script/install-dylint",),
+    "lint-tests": ("script/install-dylint", "script/check-code-rules", *FILTER_SCRIPTS),
 }
 # What the job "format" runs and tests: the checks of the hooks of the coding agents.
 HOOK_PREFIXES = (

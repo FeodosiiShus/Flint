@@ -117,11 +117,11 @@ A panic closes the whole app, with every window. New and changed lines of the co
 
 `.expect("why")` is still allowed for what the code around it guarantees. Tests, benchmarks, examples and `test-support` code may panic.
 
-No attribute switches this off. [`script/check-code-rules`](../script/check-code-rules) lets Clippy report every such place in the job "Clippy for macOS", also under an `#[expect]`, and fails for those on a line that the pull request adds or changes. The job "Dylint" does the same with our own lint `disguised_indexing`, which finds what Clippy doesn't see. Older code stays as it is until someone changes its line. Code that moves to another file counts as new.
+No attribute switches this off. [`script/check-code-rules`](../script/check-code-rules) lets Clippy report every such place in the jobs "Clippy" and "Clippy for macOS", in the same run that denies warnings, also under an `#[expect]`, and fails for those on a line that the pull request adds or changes. The job "Dylint" does the same with our own lint `disguised_indexing`, which finds what Clippy doesn't see. Older code stays as it is until someone changes its line. Code that moves to another file counts as new. `unwrap` and `todo!` also fail when the `#[expect]` above them is removed.
 
 A place that becomes able to panic although its line didn't change, because a type changed elsewhere, isn't found. Only a crate that forbids the rule is safe from that.
 
-To look for new places on your own machine: `script/check-code-rules cargo check -p <crate>`.
+To look for new places on your own machine: `script/check-code-rules cargo clippy -p <crate>`.
 
 ### Checks before an agent finishes
 
