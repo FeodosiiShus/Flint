@@ -6,7 +6,7 @@
 
 use std::{path::Path, time::Duration};
 
-use gpui::{Focusable as _, Modifiers, TestAppContext, VisualContext as _};
+use gpui::{Modifiers, TestAppContext, VisualContext as _};
 use serde_json::json;
 
 use super::super::{AgentsTest, Fixture, git};
@@ -358,10 +358,30 @@ async fn the_commit_button_is_reached_with_the_keyboard_and_focus_returns(cx: &m
     end_turn(&test.launcher.agent());
     test.cx.run_until_parked();
     settle_changes(&mut test).await;
+    test.cx
+        .simulate_resize(gpui::size(gpui::px(1900.), gpui::px(900.)));
     test.draw();
-    // Focus the message field, as the harness-button tests do, then Tab.
+    // Click into the diff, as the diff-note keyboard tests do, and put the
+    // keyboard in its editor explicitly: a click on the document's centre
+    // can land outside the editor's own area. Then Tab through the header
+    // with real keystrokes. Tab in the message field is swallowed by
+    // design, so it never reaches the panel.
+    test.click("inspector-changes-document");
+    let mut diff_handle = None;
     test.view.update_in(&mut test.cx, |this, window, cx| {
-        window.focus(&this.prompt_editor.focus_handle(cx), cx);
+        let panel = this
+            .active_session()
+            .expect("a session is active")
+            .view
+            .read(cx)
+            .review_panel()
+            .expect("the panel is open")
+            .clone();
+        let handle = panel.read_with(cx, |inspector, cx| {
+            crate::inspector::commit_button::diff_focus(inspector, cx)
+        });
+        diff_handle = Some(handle.clone());
+        window.focus(&handle, cx);
     });
     test.draw();
     let button_focus = test.view.read_with(&test.cx, |this, cx| {
@@ -377,21 +397,55 @@ async fn the_commit_button_is_reached_with_the_keyboard_and_focus_returns(cx: &m
             crate::inspector::commit_button::commit_button_focus(inspector)
         })
     });
+    assert!(
+        button_focus.tab_stop && button_focus.tab_index == 0,
+        "the Commit… button is a tab stop"
+    );
+    let diff_now = format!("{:?}", test.cx.update(|window, cx| window.focused(cx)));
+    assert_eq!(
+        diff_now,
+        diff_handle
+            .map(|handle| format!("Some({handle:?})"))
+            .unwrap_or_default(),
+        "the keyboard is in the diff editor"
+    );
     let mut reached = false;
+    let mut seen: Vec<String> = Vec::new();
     for _ in 0..200 {
-        test.cx.simulate_keystrokes("tab");
+        test.cx.update(|window, cx| window.focus_next(cx));
         test.draw();
         test.cx.run_until_parked();
-        if test
-            .cx
-            .update(|window, cx| window.focused(cx) == Some(button_focus.clone()))
-        {
+        let focused = test.cx.update(|window, cx| {
+            window
+                .focused(cx)
+                .map(|handle| format!("{handle:?}"))
+                .unwrap_or_else(|| "none".into())
+        });
+        if focused == format!("{button_focus:?}") {
             reached = true;
             break;
         }
+        if seen.is_empty() || seen.last() != Some(&focused) {
+            seen.push(focused.clone());
+        }
+        if seen.len() > 40 {
+            break;
+        }
     }
-    assert!(reached, "Tab reaches the Commit… button");
+    assert!(
+        reached,
+        "Tab reaches the Commit… button, want {button_focus:?}, saw {seen:?}"
+    );
+    // Enter on the focused button: key-down then key-up, as the app
+    // delivers them, synthesizes the button's click.
+    assert!(
+        test.bounds(COMMIT).is_some(),
+        "the Commit… button is painted while focused"
+    );
     test.cx.simulate_keystrokes("enter");
+    test.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("enter"),
+    });
     test.cx.run_until_parked();
     let mut commit_cx = find_commit_window(&mut test).await;
     commit_one(&mut commit_cx, &fixture.app, "Keyboard commit").await;

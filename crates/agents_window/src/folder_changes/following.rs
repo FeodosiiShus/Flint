@@ -86,6 +86,30 @@ impl FollowedFolders {
         })
     }
 
+    /// The changes state and file count of `folder` alone, for the Commit… button.
+    /// Unlike [`Self::state_of`] this ignores errors in other followed folders:
+    /// a failure elsewhere must not disable this folder's button.
+    pub(crate) fn commit_state(&self, folder: &Path, cx: &App) -> (ChangesState, usize) {
+        let followed = self
+            .folders
+            .iter()
+            .find(|followed| followed.folder == folder);
+        let (state, counts) = match followed.map(|followed| &followed.state) {
+            None | Some(FolderState::Opening) => (ChangesState::Reading, 0),
+            Some(FolderState::NoRepository) => (ChangesState::NoRepository, 0),
+            Some(FolderState::Failed(error)) => (ChangesState::Failed(error.clone()), 0),
+            Some(FolderState::Open { changes, .. }) => {
+                let changes = changes.read(cx);
+                match changes.error() {
+                    Some(error) => (ChangesState::Failed(error.clone()), 0),
+                    None if changes.is_read() => (ChangesState::Read, changes.files().len()),
+                    None => (ChangesState::Reading, 0),
+                }
+            }
+        };
+        (state, counts)
+    }
+
     fn state_of(&self, folder: &Path, cx: &App) -> ChangesState {
         for followed in &self.folders {
             let error = match &followed.state {

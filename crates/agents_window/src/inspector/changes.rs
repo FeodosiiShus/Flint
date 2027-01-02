@@ -128,18 +128,9 @@ impl Inspector {
             format!("Send {notes_count} Notes")
         };
         let state = self.thread.read(cx).changes_state().clone();
-        let commit_button = self.toolbar.commit_button(
-            super::commit_button::CommitRequest {
-                folder: self.directory.clone(),
-                state: state.clone(),
-                counts: self.thread.read(cx).uncommitted_file_count(),
-                working: matches!(
-                    self.thread.read(cx).status,
-                    crate::thread::ThreadStatus::Working { .. }
-                ),
-            },
-            cx,
-        );
+        let commit_button = self
+            .toolbar
+            .commit_button(super::commit_button::request_for(&self.thread, cx), cx);
         let shows_files_changed =
             !self.changes.is_empty() || !matches!(state, ChangesState::Reading);
         let error_line = if let ChangesState::Failed(error) = &state
