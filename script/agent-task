@@ -769,9 +769,11 @@ reviewed_whole() { grep -qsxF "$whole_review" "$history"; }
 
 # What our own lints find, before CI gets the code. Without them the notes say so: silence is no finding.
 lint_findings() {
-    if [ ! -d "${DYLINT_BUILD:-}" ]; then return; fi
-    if ! "${pipeline}/agent-dylint" "$DYLINT_BUILD" "$AGENT_TASK_WORK"; then
-        echo "::warning::Our lints could not run, so only CI checks them." >&2
+    if [ -z "${DYLINT_BUILD:-}" ]; then return; fi
+    if [ ! -d "$DYLINT_BUILD" ] || ! "${pipeline}/agent-dylint" "$DYLINT_BUILD" "$AGENT_TASK_WORK"; then
+        echo "Our lints could not run, so only CI checks them." >&2
+        # The log has the time before each line, so the workflow turns this into its warning.
+        touch "${AGENT_TASK_WORK}/lints-not-run"
         printf '\n### Our lints could not run\n\nOnly CI checked them for this change.\n' >> "$history"
     fi
 }

@@ -312,6 +312,9 @@ jobs:
           # more. A refusal is a limit that is reached, a wrong key or a model that isn't there: the next round
           # would be refused too, so it stops the task, and nobody takes this for a failure of the model.
           trap 'code=$?; touch "${RUNNER_TEMP}/done"
+            if [ -e "${RUNNER_TEMP}/agent-task/lints-not-run" ]; then
+              echo "::warning::Our lints could not run, so only CI checks them in this round."
+            fi
             if [ "$code" != 0 ] && [ -e "${RUNNER_TEMP}/agent-task/service-failed" ]; then
               echo "::error::The model'\''s service answered with an error, also when asked again."
             fi
