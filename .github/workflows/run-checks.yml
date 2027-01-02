@@ -101,6 +101,17 @@ jobs:
           bun test tooling/fast-lints
           ast-grep test --config sgconfig.yml --skip-snapshot-tests
 
+      - name: Install tokei
+        id: tokei
+        if: ${{ !cancelled() && inputs.format }}
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: tokei@13.0.0
+
+      - name: Check that no crate grows too large
+        if: ${{ !cancelled() && steps.tokei.outcome == 'success' }}
+        run: script/check-crate-sizes --base "$(git merge-base HEAD "$COMPARE_WITH")"
+
       - name: Install cargo-audit
         if: ${{ !cancelled() && inputs.audit }}
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
