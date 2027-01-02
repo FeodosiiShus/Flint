@@ -652,6 +652,8 @@ class MeasuredCodeTest(PlanTest):
             'dependencies = ["panel"]\n',
         )
         self.write("script/ci-performance", "one")
+        for path in ("rust-toolchain.toml", ".cargo/config.toml", ".github/actions/setup-rust/action.yml"):
+            self.write(path, "one")
         self.base = self.snapshot()
 
     def codes(self):
@@ -677,6 +679,9 @@ class MeasuredCodeTest(PlanTest):
         for path in (
             "script/ci-performance",
             ".github/workflows/performance.yml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".github/actions/setup-rust/action.yml",
             "crates/performance_checks/src/performance_checks.rs",
         ):
             self.append(path)
@@ -894,6 +899,20 @@ class RepositoryTest(unittest.TestCase):
             text = (workflows / workflow).read_text()
             for measurement in ci_plan.MEASUREMENTS:
                 self.assertNotIn(measurement, text)
+
+    def test_the_script_tests_run_from_a_workflow_that_retests_no_package(self):
+        workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
+        running = [
+            path.name
+            for path in workflows.glob("*.yml")
+            if "unittest discover --start-directory script/tests" in path.read_text()
+        ]
+        self.assertEqual(running, ["script-tests.yml"])
+        self.assertNotIn(f".github/workflows/{running[0]}", ci_plan.FULL_RUN_FILES)
+        checks = (workflows / "checks.yml").read_text()
+        self.assertIn(f"  scripts:\n    name: Test the scripts\n    uses: ./.github/workflows/{running[0]}\n", checks)
+        self.assertIn("      - scripts\n", checks)
+        self.assertIn("needs.scripts.result != 'success'", checks)
 
     def test_every_planned_job_runs_and_is_recorded(self):
         workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
