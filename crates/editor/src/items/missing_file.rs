@@ -93,17 +93,14 @@ impl WorkspaceError for RemovedFile {
 mod tests {
     use std::path::PathBuf;
 
+    use editor_db::{EditorDb, SavedFile, SerializedEditor};
     use fs::MTime;
     use gpui::TestAppContext;
     use project::{FakeFs, Project};
     use util::path;
     use workspace::{ItemId, MultiWorkspace, item::SerializableItem as _};
 
-    use crate::{
-        Editor,
-        editor_tests::init_test,
-        persistence::{EditorDb, SerializedEditor},
-    };
+    use crate::{Editor, editor_tests::init_test};
 
     #[gpui::test]
     async fn a_removed_file_is_not_restored_as_an_empty_one(cx: &mut TestAppContext) {
@@ -128,8 +125,7 @@ mod tests {
                     abs_path: Some(PathBuf::from(path!("/project/gone.txt"))),
                     contents: None,
                     language: None,
-                    mtime: Some(MTime::from_seconds_and_nanos(100, 0)),
-                    saved_digest: None,
+                    saved: SavedFile::new(Some(MTime::from_seconds_and_nanos(100, 0)), None),
                 },
             )
             .await

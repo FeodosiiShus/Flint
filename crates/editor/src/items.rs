@@ -4,6 +4,7 @@
 )]
 mod entry_colors;
 mod missing_file;
+mod serialization;
 mod tab_icon;
 mod tab_title;
 
@@ -19,12 +20,12 @@ use crate::{
     SelectionEffects, ToOffset as _, ToPoint as _,
     display_map::HighlightKey,
     editor_settings::{BreadcrumbsPlacement, SeedQuerySetting},
-    persistence::{EditorDb, SerializedEditor},
     save_caret::SaveCaretProtection,
     scroll::{ScrollAnchor, ScrollOffset},
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
+use editor_db::{EditorDb, SavedFile, SerializedEditor};
 use file_icons::FileIcons;
 use fs::{ContentDigest, MTime};
 use futures::{channel::oneshot, future::try_join_all};
@@ -1345,8 +1346,7 @@ impl SerializableItem for Editor {
                         abs_path: serialized_editor.abs_path,
                         contents: None,
                         language: None,
-                        mtime: serialized_editor.mtime,
-                        saved_digest: None,
+                        saved: SavedFile::new(serialized_editor.saved.mtime, None),
                     }
                 }
             }
@@ -1363,134 +1363,17 @@ impl SerializableItem for Editor {
             "Deserialized editor {item_id:?} in workspace {workspace_id:?}, {serialized_editor:?}"
         );
 
-        match serialized_editor {
-            SerializedEditor {
-                abs_path: None,
-                contents: Some(contents),
-                language,
-                ..
-            } => window.spawn(cx, {
-                let project = project.clone();
-                async move |cx| {
-                    let buffer = create_untitled_buffer(&project, contents, language, cx).await?;
-
-                    cx.update(|window, cx| {
-                        cx.new(|cx| {
-                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
-
-                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                            editor
-                        })
-                    })
-                }
-            }),
-            SerializedEditor {
-                abs_path: Some(abs_path),
-                contents,
-                language,
-                mtime,
-                saved_digest,
-            } => {
-                let opened_buffer = project.update(cx, |project, cx| {
-                    let (worktree, path) = project.find_worktree(&abs_path, cx)?;
-                    let project_path = ProjectPath {
-                        worktree_id: worktree.read(cx).id(),
-                        path,
-                    };
-                    Some(project.open_path(project_path, cx))
-                });
-
-                window.spawn(cx, async move |cx| {
-                    let mut unopened_file = None;
-                    let buffer = match opened_buffer {
-                        Some(opened_buffer) => opened_buffer
-                            .await
-                            .map(|(_, buffer)| buffer)
-                            .context("Failed to open path in project"),
-                        // File is not in any worktree (e.g., opened as a standalone file).
-                        // Open the buffer directly via the project rather than through
-                        // workspace.open_abs_path(), which has the side effect of adding
-                        // the item to a pane. The caller (deserialize_to) will add the
-                        // returned item to the correct pane.
-                        None => project
-                            .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
-                            .await
-                            .with_context(|| format!("Failed to open buffer for {abs_path:?}")),
-                    };
-                    let buffer = match (buffer, contents) {
-                        (Ok(buffer), Some(contents)) => {
-                            buffer.update(cx, |buffer, cx| {
-                                restore_serialized_buffer_contents(
-                                    buffer,
-                                    contents,
-                                    mtime,
-                                    saved_digest,
-                                    cx,
-                                );
-                            });
-                            buffer
-                        }
-                        (Err(error), Some(contents)) => {
-                            log::error!("Showing unsaved edits without their file: {error:#}");
-                            let buffer =
-                                create_untitled_buffer(&project, contents, language, cx).await?;
-                            let file = UnopenedFile {
-                                abs_path,
-                                mtime,
-                                saved_digest,
-                            };
-                            unopened_file = Some(file.clone());
-                            workspace
-                                .update(cx, |workspace, cx| {
-                                    workspace
-                                        .show_error(UnsavedEditsWithoutFile { file, error }, cx)
-                                })
-                                .log_err();
-                            buffer
-                        }
-                        (buffer, None) => {
-                            let buffer = buffer?;
-                            refuse_removed_file(&buffer, abs_path, mtime, &workspace, cx)?;
-                            buffer
-                        }
-                    };
-
-                    cx.update(|window, cx| {
-                        cx.new(|cx| {
-                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
-                            editor.unopened_file = unopened_file;
-                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                            editor
-                        })
-                    })
-                })
-            }
-            SerializedEditor {
-                abs_path: None,
-                contents: None,
-                language,
-                ..
-            } => window.spawn(cx, async move |cx| {
-                let buffer = project
-                    .update(cx, |project, cx| project.create_buffer(None, true, cx))
-                    .await
-                    .context("Failed to create buffer")?;
-                if language.is_none() {
-                    buffer.update(cx, |buffer, _| {
-                        buffer.set_content_language_detection_enabled(true);
-                    });
-                }
-
-                cx.update(|window, cx| {
-                    cx.new(|cx| {
-                        let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
-
-                        editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                        editor
-                    })
-                })
-            }),
-        }
+        serialization::deserialize_state(
+            serialization::DeserializeContext {
+                project,
+                workspace,
+                workspace_id,
+                item_id,
+            },
+            serialized_editor,
+            window,
+            cx,
+        )
     }
 
     fn serialize(
@@ -1503,33 +1386,14 @@ impl SerializableItem for Editor {
         let buffer_serialization = self.buffer_serialization?;
         let project = self.project.clone()?;
 
-        let serialize_dirty_buffers = match buffer_serialization {
-            // Always serialize dirty buffers, including for worktree-less windows.
-            // This enables hot-exit functionality for empty windows and single files.
-            BufferSerialization::All => true,
-            BufferSerialization::NonDirtyBuffers => false,
-        };
-
-        if closing && !serialize_dirty_buffers {
-            return None;
-        }
+        let serialize_dirty_buffers =
+            serialization::serialize_dirty_buffers(buffer_serialization, closing)?;
 
         let workspace_id = workspace.database_id()?;
 
         let buffer = self.buffer().read(cx).as_singleton()?;
 
-        let abs_path = buffer.read(cx).file().and_then(|file| {
-            let worktree_id = file.worktree_id(cx);
-            project
-                .read(cx)
-                .worktree_for_id(worktree_id, cx)
-                .map(|worktree| worktree.read(cx).absolutize(file.path()))
-                .or_else(|| {
-                    let full_path = file.full_path(cx);
-                    let project_path = project.read(cx).find_project_path(&full_path, cx)?;
-                    project.read(cx).absolute_path(&project_path, cx)
-                })
-        });
+        let abs_path = serialization::absolute_path_for_buffer(&buffer, &project, cx);
 
         let is_dirty = buffer.read(cx).is_dirty();
         // Stored with the path, the edits return to their file once it can be opened again.
@@ -1551,28 +1415,21 @@ impl SerializableItem for Editor {
 
         let snapshot = buffer.read(cx).snapshot();
 
+        let contents_options = serialization::SerializedBufferOptions {
+            serialize_dirty_buffers,
+            is_dirty,
+            content_language_detection_enabled,
+        };
         let db = EditorDb::global(cx);
         Some(cx.background_spawn(async move {
-            let (contents, language) = if serialize_dirty_buffers && is_dirty {
-                let contents = snapshot.text();
-                let language = snapshot.language().and_then(|language| {
-                    if content_language_detection_enabled && *language == *PLAIN_TEXT {
-                        None
-                    } else {
-                        Some(language.name().to_string())
-                    }
-                });
-                (Some(contents), language)
-            } else {
-                (None, None)
-            };
+            let (contents, language) =
+                serialization::serialized_buffer_contents(&snapshot, &contents_options);
 
             let editor = SerializedEditor {
                 abs_path,
                 contents,
                 language,
-                mtime,
-                saved_digest,
+                saved: SavedFile::new(mtime, saved_digest),
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             db.save_serialized_editor(item_id, workspace_id, editor)
@@ -2874,273 +2731,283 @@ mod tests {
     }
 
     #[gpui::test]
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deserialize(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
 
         let fs = FakeFs::new(cx.executor());
         fs.insert_file(path!("/file.rs"), Default::default()).await;
 
-        // Test case 1: Deserialize with path and contents
-        {
-            let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
-            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-                MultiWorkspace::test_new(project.clone(), window, cx)
-            });
-            let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-            let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
-            let workspace_id = db.next_id().await.unwrap();
-            let editor_db = cx.update(|_, cx| EditorDb::global(cx));
-            let item_id = 1234 as ItemId;
-            let mtime = fs
-                .metadata(Path::new(path!("/file.rs")))
-                .await
-                .unwrap()
-                .unwrap()
-                .mtime;
+        deserialize_case_path_and_contents(fs.clone(), cx).await;
+        deserialize_case_path_only(fs.clone(), cx).await;
+        deserialize_case_untitled_with_contents(fs.clone(), cx).await;
+        deserialize_case_path_with_old_mtime(fs.clone(), cx).await;
+        deserialize_case_empty_untitled(fs.clone(), cx).await;
+        deserialize_case_standalone_file(cx).await;
+    }
 
-            let serialized_editor = SerializedEditor {
-                abs_path: Some(PathBuf::from(path!("/file.rs"))),
-                contents: Some("fn main() {}".to_string()),
-                language: Some("Rust".to_string()),
-                mtime: Some(mtime),
-                saved_digest: None,
-            };
+    async fn deserialize_case_path_and_contents(fs: Arc<FakeFs>, cx: &mut gpui::TestAppContext) {
+        let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let editor_db = cx.update(|_, cx| EditorDb::global(cx));
+        let item_id = 1234 as ItemId;
+        let mtime = fs
+            .metadata(Path::new(path!("/file.rs")))
+            .await
+            .unwrap()
+            .unwrap()
+            .mtime;
 
-            editor_db
-                .save_serialized_editor(item_id, workspace_id, serialized_editor.clone())
-                .await
-                .unwrap();
+        let serialized_editor = SerializedEditor {
+            abs_path: Some(PathBuf::from(path!("/file.rs"))),
+            contents: Some("fn main() {}".to_string()),
+            language: Some("Rust".to_string()),
+            saved: SavedFile::new(Some(mtime), None),
+        };
 
-            let deserialized =
-                deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+        editor_db
+            .save_serialized_editor(item_id, workspace_id, serialized_editor.clone())
+            .await
+            .unwrap();
 
-            deserialized.update(cx, |editor, cx| {
-                assert_eq!(editor.text(cx), "fn main() {}");
-                assert!(editor.is_dirty(cx));
-                assert!(!editor.has_conflict(cx));
-                let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
-                assert!(buffer.file().is_some());
-            });
-        }
+        let deserialized = deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
 
-        // Test case 2: Deserialize with only path
-        {
-            let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
-            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-                MultiWorkspace::test_new(project.clone(), window, cx)
-            });
-            let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-            let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
-            let editor_db = cx.update(|_, cx| EditorDb::global(cx));
+        deserialized.update(cx, |editor, cx| {
+            assert_deserialized_path_and_contents(editor, cx);
+        });
+    }
 
-            let workspace_id = db.next_id().await.unwrap();
+    fn assert_deserialized_path_and_contents(editor: &mut Editor, cx: &mut Context<Editor>) {
+        assert_eq!(editor.text(cx), "fn main() {}");
+        assert!(editor.is_dirty(cx));
+        assert!(!editor.has_conflict(cx));
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
+        assert!(buffer.file().is_some());
+    }
 
-            let item_id = 5678 as ItemId;
-            let serialized_editor = SerializedEditor {
-                abs_path: Some(PathBuf::from(path!("/file.rs"))),
-                contents: None,
-                language: None,
-                mtime: None,
-                saved_digest: None,
-            };
+    async fn deserialize_case_path_only(fs: Arc<FakeFs>, cx: &mut gpui::TestAppContext) {
+        let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let editor_db = cx.update(|_, cx| EditorDb::global(cx));
 
-            editor_db
-                .save_serialized_editor(item_id, workspace_id, serialized_editor)
-                .await
-                .unwrap();
+        let workspace_id = db.next_id().await.unwrap();
 
-            let deserialized =
-                deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+        let item_id = 5678 as ItemId;
+        let serialized_editor = SerializedEditor {
+            abs_path: Some(PathBuf::from(path!("/file.rs"))),
+            contents: None,
+            language: None,
+            saved: SavedFile::new(None, None),
+        };
 
-            deserialized.update(cx, |editor, cx| {
-                assert_eq!(editor.text(cx), ""); // The file should be empty as per our initial setup
-                assert!(!editor.is_dirty(cx));
-                assert!(!editor.has_conflict(cx));
+        editor_db
+            .save_serialized_editor(item_id, workspace_id, serialized_editor)
+            .await
+            .unwrap();
 
-                let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
-                assert!(buffer.file().is_some());
-            });
-        }
+        let deserialized = deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
 
-        // Test case 3: Deserialize with no path (untitled buffer, with content and language)
-        {
-            let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
-            // Add Rust to the language, so that we can restore the language of the buffer
-            project.read_with(cx, |project, _| {
-                project.languages().add(languages::rust_lang())
-            });
+        deserialized.update(cx, |editor, cx| {
+            assert_deserialized_path_only(editor, cx);
+        });
+    }
 
-            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-                MultiWorkspace::test_new(project.clone(), window, cx)
-            });
-            let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-            let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
-            let editor_db = cx.update(|_, cx| EditorDb::global(cx));
+    fn assert_deserialized_path_only(editor: &mut Editor, cx: &mut Context<Editor>) {
+        assert_eq!(editor.text(cx), ""); // The file should be empty as per our initial setup
+        assert!(!editor.is_dirty(cx));
+        assert!(!editor.has_conflict(cx));
 
-            let workspace_id = db.next_id().await.unwrap();
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
+        assert!(buffer.file().is_some());
+    }
 
-            let item_id = 9012 as ItemId;
-            let serialized_editor = SerializedEditor {
-                abs_path: None,
-                contents: Some("hello".to_string()),
-                language: Some("Rust".to_string()),
-                mtime: None,
-                saved_digest: None,
-            };
+    async fn deserialize_case_untitled_with_contents(
+        fs: Arc<FakeFs>,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
+        // Add Rust to the language, so that we can restore the language of the buffer
+        project.read_with(cx, |project, _| {
+            project.languages().add(languages::rust_lang())
+        });
 
-            editor_db
-                .save_serialized_editor(item_id, workspace_id, serialized_editor)
-                .await
-                .unwrap();
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let editor_db = cx.update(|_, cx| EditorDb::global(cx));
 
-            let deserialized =
-                deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+        let workspace_id = db.next_id().await.unwrap();
 
-            deserialized.update(cx, |editor, cx| {
-                assert_eq!(editor.text(cx), "hello");
-                assert!(editor.is_dirty(cx)); // The editor should be dirty for an untitled buffer
+        let item_id = 9012 as ItemId;
+        let serialized_editor = SerializedEditor {
+            abs_path: None,
+            contents: Some("hello".to_string()),
+            language: Some("Rust".to_string()),
+            saved: SavedFile::new(None, None),
+        };
 
-                let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
-                assert_eq!(
-                    buffer.language().map(|lang| lang.name()),
-                    Some("Rust".into())
-                ); // Language should be set to Rust
-                assert!(!buffer.content_language_detection_enabled());
-                assert!(buffer.file().is_none()); // The buffer should not have an associated file
-            });
-        }
+        editor_db
+            .save_serialized_editor(item_id, workspace_id, serialized_editor)
+            .await
+            .unwrap();
 
-        // Test case 4: Deserialize with path, content, and old mtime
-        {
-            let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
-            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-                MultiWorkspace::test_new(project.clone(), window, cx)
-            });
-            let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-            let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
-            let editor_db = cx.update(|_, cx| EditorDb::global(cx));
+        let deserialized = deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
 
-            let workspace_id = db.next_id().await.unwrap();
+        deserialized.update(cx, |editor, cx| {
+            assert_deserialized_untitled_with_contents(editor, cx);
+        });
+    }
 
-            let item_id = 9345 as ItemId;
-            let old_mtime = MTime::from_seconds_and_nanos(0, 50);
-            let serialized_editor = SerializedEditor {
-                abs_path: Some(PathBuf::from(path!("/file.rs"))),
-                contents: Some("fn main() {}".to_string()),
-                language: Some("Rust".to_string()),
-                mtime: Some(old_mtime),
-                saved_digest: None,
-            };
+    fn assert_deserialized_untitled_with_contents(editor: &mut Editor, cx: &mut Context<Editor>) {
+        assert_eq!(editor.text(cx), "hello");
+        assert!(editor.is_dirty(cx)); // The editor should be dirty for an untitled buffer
 
-            editor_db
-                .save_serialized_editor(item_id, workspace_id, serialized_editor)
-                .await
-                .unwrap();
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
+        assert_eq!(
+            buffer.language().map(|lang| lang.name()),
+            Some("Rust".into())
+        ); // Language should be set to Rust
+        assert!(!buffer.content_language_detection_enabled());
+        assert!(buffer.file().is_none()); // The buffer should not have an associated file
+    }
 
-            let deserialized =
-                deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+    async fn deserialize_case_path_with_old_mtime(fs: Arc<FakeFs>, cx: &mut gpui::TestAppContext) {
+        let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let editor_db = cx.update(|_, cx| EditorDb::global(cx));
 
-            deserialized.update(cx, |editor, cx| {
-                assert_eq!(editor.text(cx), "fn main() {}");
-                assert!(editor.has_conflict(cx)); // The editor should have a conflict
-            });
-        }
+        let workspace_id = db.next_id().await.unwrap();
 
-        // Test case 5: Deserialize with no path, no content, no language, and no old mtime (new, empty, unsaved buffer)
-        {
-            let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
-            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-                MultiWorkspace::test_new(project.clone(), window, cx)
-            });
-            let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-            let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
-            let editor_db = cx.update(|_, cx| EditorDb::global(cx));
+        let item_id = 9345 as ItemId;
+        let old_mtime = MTime::from_seconds_and_nanos(0, 50);
+        let serialized_editor = SerializedEditor {
+            abs_path: Some(PathBuf::from(path!("/file.rs"))),
+            contents: Some("fn main() {}".to_string()),
+            language: Some("Rust".to_string()),
+            saved: SavedFile::new(Some(old_mtime), None),
+        };
 
-            let workspace_id = db.next_id().await.unwrap();
+        editor_db
+            .save_serialized_editor(item_id, workspace_id, serialized_editor)
+            .await
+            .unwrap();
 
-            let item_id = 10000 as ItemId;
-            let serialized_editor = SerializedEditor {
-                abs_path: None,
-                contents: None,
-                language: None,
-                mtime: None,
-                saved_digest: None,
-            };
+        let deserialized = deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
 
-            editor_db
-                .save_serialized_editor(item_id, workspace_id, serialized_editor)
-                .await
-                .unwrap();
+        deserialized.update(cx, |editor, cx| {
+            assert_deserialized_path_with_old_mtime(editor, cx);
+        });
+    }
 
-            let deserialized =
-                deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+    fn assert_deserialized_path_with_old_mtime(editor: &mut Editor, cx: &mut Context<Editor>) {
+        assert_eq!(editor.text(cx), "fn main() {}");
+        assert!(editor.has_conflict(cx)); // The editor should have a conflict
+    }
 
-            deserialized.update(cx, |editor, cx| {
-                assert_eq!(editor.text(cx), "");
-                assert!(!editor.is_dirty(cx));
-                assert!(!editor.has_conflict(cx));
+    async fn deserialize_case_empty_untitled(fs: Arc<FakeFs>, cx: &mut gpui::TestAppContext) {
+        let project = Project::test(fs.clone(), [path!("/file.rs").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let editor_db = cx.update(|_, cx| EditorDb::global(cx));
 
-                let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
-                assert!(buffer.file().is_none());
-                assert!(buffer.content_language_detection_enabled());
-            });
-        }
+        let workspace_id = db.next_id().await.unwrap();
 
-        // Test case 6: Deserialize with path and contents in an empty workspace (no worktree)
-        // This tests the hot-exit scenario where a file is opened in an empty workspace
-        // and has unsaved changes that should be restored.
-        {
-            let fs = FakeFs::new(cx.executor());
-            fs.insert_file(path!("/standalone.rs"), "original content".into())
-                .await;
+        let item_id = 10000 as ItemId;
+        let serialized_editor = SerializedEditor {
+            abs_path: None,
+            contents: None,
+            language: None,
+            saved: SavedFile::new(None, None),
+        };
 
-            // Create an empty project with no worktrees
-            let project = Project::test(fs.clone(), [], cx).await;
-            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-                MultiWorkspace::test_new(project.clone(), window, cx)
-            });
-            let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-            let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
-            let editor_db = cx.update(|_, cx| EditorDb::global(cx));
+        editor_db
+            .save_serialized_editor(item_id, workspace_id, serialized_editor)
+            .await
+            .unwrap();
 
-            let workspace_id = db.next_id().await.unwrap();
-            let item_id = 11000 as ItemId;
+        let deserialized = deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
 
-            let mtime = fs
-                .metadata(Path::new(path!("/standalone.rs")))
-                .await
-                .unwrap()
-                .unwrap()
-                .mtime;
+        deserialized.update(cx, |editor, cx| {
+            assert_deserialized_empty_untitled(editor, cx);
+        });
+    }
 
-            // Simulate serialized state: file with unsaved changes
-            let serialized_editor = SerializedEditor {
-                abs_path: Some(PathBuf::from(path!("/standalone.rs"))),
-                contents: Some("modified content".to_string()),
-                language: Some("Rust".to_string()),
-                mtime: Some(mtime),
-                saved_digest: None,
-            };
+    fn assert_deserialized_empty_untitled(editor: &mut Editor, cx: &mut Context<Editor>) {
+        assert_eq!(editor.text(cx), "");
+        assert!(!editor.is_dirty(cx));
+        assert!(!editor.has_conflict(cx));
 
-            editor_db
-                .save_serialized_editor(item_id, workspace_id, serialized_editor)
-                .await
-                .unwrap();
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
+        assert!(buffer.file().is_none());
+        assert!(buffer.content_language_detection_enabled());
+    }
 
-            let deserialized =
-                deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+    // Test case 6: Deserialize with path and contents in an empty workspace (no worktree)
+    // This tests the hot-exit scenario where a file is opened in an empty workspace
+    // and has unsaved changes that should be restored.
+    async fn deserialize_case_standalone_file(cx: &mut gpui::TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_file(path!("/standalone.rs"), "original content".into())
+            .await;
 
-            deserialized.update(cx, |editor, cx| {
-                // The editor should have the serialized contents, not the disk contents
-                assert_eq!(editor.text(cx), "modified content");
-                assert!(editor.is_dirty(cx));
-                assert!(!editor.has_conflict(cx));
+        // Create an empty project with no worktrees
+        let project = Project::test(fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let editor_db = cx.update(|_, cx| EditorDb::global(cx));
 
-                let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
-                assert!(buffer.file().is_some());
-            });
-        }
+        let workspace_id = db.next_id().await.unwrap();
+        let item_id = 11000 as ItemId;
+
+        let mtime = fs
+            .metadata(Path::new(path!("/standalone.rs")))
+            .await
+            .unwrap()
+            .unwrap()
+            .mtime;
+
+        // Simulate serialized state: file with unsaved changes
+        let serialized_editor = SerializedEditor {
+            abs_path: Some(PathBuf::from(path!("/standalone.rs"))),
+            contents: Some("modified content".to_string()),
+            language: Some("Rust".to_string()),
+            saved: SavedFile::new(Some(mtime), None),
+        };
+
+        editor_db
+            .save_serialized_editor(item_id, workspace_id, serialized_editor)
+            .await
+            .unwrap();
+
+        let deserialized = deserialize_editor(item_id, workspace_id, workspace, project, cx).await;
+
+        deserialized.update(cx, |editor, cx| {
+            assert_deserialized_standalone_file(editor, cx);
+        });
+    }
+
+    fn assert_deserialized_standalone_file(editor: &mut Editor, cx: &mut Context<Editor>) {
+        // The editor should have the serialized contents, not the disk contents
+        assert_eq!(editor.text(cx), "modified content");
+        assert!(editor.is_dirty(cx));
+        assert!(!editor.has_conflict(cx));
+
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap().read(cx);
+        assert!(buffer.file().is_some());
     }
 
     // Verify that renaming an open file emits EditorEvent::FileHandleChanged so that
@@ -3246,8 +3113,7 @@ mod tests {
             abs_path: Some(PathBuf::from(path!("/outside/settings.json"))),
             contents: None,
             language: None,
-            mtime: None,
-            saved_digest: None,
+            saved: SavedFile::new(None, None),
         };
 
         editor_db

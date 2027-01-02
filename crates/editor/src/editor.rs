@@ -47,7 +47,6 @@ mod linked_editing_ranges;
 mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
-mod persistence;
 mod project_transaction_save;
 mod project_transaction_tab;
 mod project_transaction_undo;
@@ -150,6 +149,7 @@ pub use display_map::{
 };
 use document_colors::LspColorData;
 use document_links::LspDocumentLinks;
+use editor_db::EditorDb;
 use editor_settings::GoToDefinitionFallback;
 pub use editor_settings::{
     CompletionDetailAlignment, CompletionMenuItemKind, CurrentLineHighlight, DiffViewStyle,
@@ -231,7 +231,6 @@ use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,
     MultiBufferRow,
 };
-use persistence::EditorDb;
 use project::{
     BreakpointWithPosition, CodeAction, Completion, CompletionDisplayOptions, CompletionIntent,
     CompletionResponse, CompletionSource, DocumentHighlight, InlayHint, InvalidationStrategy,
