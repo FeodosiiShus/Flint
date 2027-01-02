@@ -150,6 +150,7 @@ dependencies = [
  "commit_button_widget",
  "db",
  "editor",
+ "file_diff",
  "file_icons",
  "fs",
  "futures",
@@ -3955,6 +3956,18 @@ dependencies = [
  "encoding_rs",
  "futures-lite",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "file_diff"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "buffer_diff",
+ "gpui",
+ "language",
+ "settings",
+ "util",
 ]
 
 [[package]]

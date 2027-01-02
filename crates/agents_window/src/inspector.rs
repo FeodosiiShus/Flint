@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use editor::{Editor, SplittableEditor};
+use file_diff::TextDiff;
 use file_icons::FileIcons;
 use fs::Fs;
 use futures::StreamExt as _;
@@ -47,6 +48,9 @@ mod disk_sync;
 mod disk_watch;
 mod editor_files;
 mod file_actions;
+mod file_diff_sync;
+mod file_disk;
+mod file_loading;
 pub(crate) mod file_tree;
 mod file_view;
 mod media;
@@ -57,7 +61,6 @@ mod outdated_notes;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
-mod text_diff;
 mod toolbar;
 mod working_folder_sync;
 
@@ -67,13 +70,15 @@ use file_actions::FileActions;
 pub(crate) use file_actions::{
     DraggedFiles, PathMenuAction, PathMenuActions, path_menu, reveal_in_file_manager,
 };
+use file_diff_sync::FileDiffSync;
+use file_disk::DiskFile;
+use file_loading::FileLoading;
 use file_tree::FileTree;
 #[cfg(test)]
 pub(crate) use file_tree::Listing;
 pub(crate) use file_tree::{Folder, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata};
 use messages::loading_message;
 use moved_files::FileIdentity;
-use text_diff::TextDiff;
 use toolbar::PanelToolbar;
 
 pub const INSPECTOR_WIDTH: f32 = 640.;
@@ -152,19 +157,10 @@ impl PartialEq for FileTabBase {
 struct FileTab {
     path: PathBuf,
     content: FileContent,
-    /// The file that was read last, to find it again under another name.
-    identity: Option<FileIdentity>,
-    is_deleted: bool,
-    is_loading: bool,
-    /// The file changed while it was being read.
-    is_outdated: bool,
+    disk: DiskFile,
+    loading: FileLoading,
+    diff_sync: FileDiffSync,
     place: Option<FileTabPlace>,
-    text_revision: u64,
-    synced_text: u64,
-    synced_base: Option<FileTabBase>,
-    _editor_sides: Option<Subscription>,
-    _diff_sync: Task<()>,
-    _load: Task<()>,
 }
 
 #[derive(Clone)]
@@ -545,8 +541,7 @@ impl Inspector {
         let is_loaded = matches!(&content, FileContent::Loaded { .. });
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
             if is_loaded {
-                tab.text_revision += 1;
-                tab.synced_base = None;
+                tab.diff_sync.text_loaded();
             }
             tab.content = content;
         }

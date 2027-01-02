@@ -500,7 +500,9 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
         Some("renamed\n")
     );
     assert!(
-        !inspector.read_with(&window.cx, |inspector, _| inspector.tabs[0].is_loading),
+        !inspector.read_with(&window.cx, |inspector, _| inspector.tabs[0]
+            .loading
+            .is_loading()),
         "the tab is not left loading"
     );
 }

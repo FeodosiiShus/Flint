@@ -14,6 +14,7 @@ use editor::{
     actions::ToggleGitBlameInline,
     display_map::{Block, DisplayRow},
 };
+use file_diff::{DiffPath, NormalizedText, TextDiff, note_buffer, relative_path};
 use fs::Fs;
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use gpui::{
@@ -32,7 +33,6 @@ use super::{
     ChangedFile, Inspector, InspectorEvent,
     diff_notes::DiffNotes,
     file_actions::{PathMenuAction, PathMenuActions, extend_path_menu, reveal_in_file_manager},
-    text_diff::{NormalizedText, TextDiff, note_buffer, relative_path},
 };
 use crate::{
     open_in_editor,
@@ -454,9 +454,11 @@ impl ChangesView {
         });
         let was_folded = old_buffer_id.is_some_and(|id| is_folded(&editor, id, cx));
         let note_buffer = note_buffer(
-            &desired.path,
-            desired.renamed_from.as_deref(),
-            &self.directory,
+            DiffPath::new(
+                &desired.path,
+                desired.renamed_from.as_deref(),
+                &self.directory,
+            ),
             note_text.to_string(),
             cx,
         );
@@ -583,9 +585,11 @@ impl ChangesView {
                     .await;
                 this.update(cx, |this, cx| {
                     let (text_diff, colors) = TextDiff::new(
-                        &update.desired.path,
-                        update.desired.renamed_from.as_deref(),
-                        &this.directory,
+                        DiffPath::new(
+                            &update.desired.path,
+                            update.desired.renamed_from.as_deref(),
+                            &this.directory,
+                        ),
                         text,
                         this.language_registry.clone(),
                         cx,

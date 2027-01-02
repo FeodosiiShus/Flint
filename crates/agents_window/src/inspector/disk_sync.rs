@@ -5,6 +5,7 @@ use smol::channel::Sender;
 use super::{
     disk_watch::{ChangeCollector, Changes, watch_folders},
     editor_files::EditorFiles,
+    file_loading::LoadNext,
     moved_files::MovedFiles,
     *,
 };
@@ -64,17 +65,10 @@ impl FileTab {
         Self {
             path,
             content: FileContent::Loading,
-            identity: None,
-            is_deleted: false,
-            is_loading: false,
-            is_outdated: false,
+            disk: DiskFile::new(),
+            loading: FileLoading::new(),
+            diff_sync: FileDiffSync::new(),
             place: None,
-            text_revision: 0,
-            synced_text: 0,
-            synced_base: None,
-            _editor_sides: None,
-            _diff_sync: Task::ready(()),
-            _load: Task::ready(()),
         }
     }
 }
@@ -239,48 +233,42 @@ impl Inspector {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
             return;
         };
-        if tab.is_loading {
-            tab.is_outdated = true;
-        } else {
+        if tab.loading.request_again() {
             self.start_load(path, window, cx);
         }
     }
 
     pub(super) fn start_load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(started_at) = self.tabs.iter().position(|tab| tab.path == path) else {
+        let Some((started_at, tab)) = self
+            .tabs
+            .iter_mut()
+            .enumerate()
+            .find(|(_, tab)| tab.path == path)
+        else {
             return;
         };
-        let previous_identity = self.tabs[started_at].identity;
-        self.tabs[started_at].is_loading = true;
-        self.tabs[started_at].is_outdated = false;
+        let previous_identity = tab.disk.identity();
+        tab.loading.begin();
         let fs = self.fs.clone();
         let path = path.to_path_buf();
         let spawned = cx.spawn_in(window, async move |this, cx| {
             let metadata = fs.metadata(&path).await;
-            let is_missing = matches!(metadata, Ok(None));
+            let is_missing = metadata.as_ref().is_ok_and(Option::is_none);
             let identity = metadata.log_err().flatten().as_ref().map(FileIdentity::of);
             let load = this.update_in(cx, |this, window, cx| {
-                let index = this.loading_tab_index(&path, started_at, previous_identity)?;
-                let tab = this.tabs.get_mut(index)?;
-                if tab.path != path {
-                    let current = tab.path.clone();
-                    let outdated = tab.is_outdated;
-                    tab.is_loading = false;
-                    tab.is_outdated = false;
-                    if outdated {
-                        this.start_load(&current, window, cx);
+                let Some(tab) = this.loading_tab(&path, started_at, previous_identity) else {
+                    return None;
+                };
+                let next = tab.after_metadata(&path, is_missing, cx);
+                match next {
+                    LoadNext::Restart(Some(current)) => this.start_load(&current, window, cx),
+                    LoadNext::Restart(None) => {}
+                    LoadNext::FindMoved(identity) => {
+                        this.look_for_moved_file(path.clone(), identity, window, cx);
                     }
-                    return None;
+                    LoadNext::Read => return Some(this.load_file(path.clone(), window, cx)),
                 }
-                if is_missing && let Some(identity) = tab.identity.take() {
-                    this.look_for_moved_file(path.clone(), identity, window, cx);
-                    return None;
-                }
-                if tab.is_deleted != is_missing {
-                    tab.is_deleted = is_missing;
-                    cx.notify();
-                }
-                Some(this.load_file(path.clone(), window, cx))
+                None
             });
             // Whoever looks for the file reads it afterwards.
             let Ok(Some(load)) = load else {
@@ -288,39 +276,31 @@ impl Inspector {
             };
             load.await;
             this.update_in(cx, |this, window, cx| {
-                let Some(index) = this.loading_tab_index(&path, started_at, previous_identity)
+                let Some(current) = this
+                    .loading_tab(&path, started_at, previous_identity)
+                    .and_then(|tab| tab.finish_load(identity))
                 else {
                     return;
                 };
-                let Some(tab) = this.tabs.get_mut(index) else {
-                    return;
-                };
-                let current = tab.path.clone();
-                let outdated = tab.is_outdated;
-                tab.identity = identity;
-                tab.is_loading = false;
-                tab.is_outdated = false;
-                if outdated {
-                    this.start_load(&current, window, cx);
-                }
+                this.start_load(&current, window, cx);
             })
             .log_err();
         });
-        self.tabs[started_at]._load = spawned;
+        tab.loading.keep_load(spawned);
     }
 
-    fn loading_tab_index(
-        &self,
+    fn loading_tab(
+        &mut self,
         path: &Path,
         started_at: usize,
         previous_identity: Option<FileIdentity>,
-    ) -> Option<usize> {
+    ) -> Option<&mut FileTab> {
         if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
-            return Some(index);
+            return self.tabs.get_mut(index);
         }
-        let tab = self.tabs.get(started_at)?;
-        (tab.is_loading && tab.path != path && tab.identity == previous_identity)
-            .then_some(started_at)
+        let tab = self.tabs.get_mut(started_at)?;
+        (tab.loading.is_loading() && tab.path != path && tab.disk.identity() == previous_identity)
+            .then_some(tab)
     }
 
     pub(super) fn handle_thread_event(

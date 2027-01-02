@@ -1,0 +1,24 @@
+[package]
+name = "file_diff"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 2
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/file_diff.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+buffer_diff.workspace = true
+gpui.workspace = true
+language.workspace = true
+settings.workspace = true
+util.workspace = true
