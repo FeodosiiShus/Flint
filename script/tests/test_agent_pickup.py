@@ -314,6 +314,24 @@ class AgentPickupTest(unittest.TestCase):
         self.assertEqual(pick["concurrency"], {"group": "agent-pickup", "queue": "max"})
         self.assertEqual(self.workflow["jobs"]["task"]["concurrency"]["queue"], "max")
 
+    def test_a_place_is_held_only_by_a_task_that_started(self):
+        self.approved(11, 12, 13)
+        self.read()["broken"] = "issues/12/labels"
+        self.save()
+        first = self.sweep()
+        self.assertEqual(list(first["tasks"]), ["11"])
+        self.read()["broken"] = None
+        self.save()
+        # The first run still works. The label of #12 stayed, so it is checked again like any other.
+        self.assertEqual(list(self.sweep()["tasks"]), ["12"])
+        self.assertEqual(self.sweep()["tasks"], {}, "two run now")
+        # Without the final record nothing says which of the two of a run started, so both places count.
+        for artifacts, attempt in ((["agent-holds-auto-8-9"], 1), (["agent-holds-auto-8-9", "agent-claimed-8"], 2)):
+            with self.subTest(artifacts=artifacts, attempt=attempt):
+                self.read()["runs"] = {"7": {"status": "in_progress", "artifacts": artifacts, "run_attempt": attempt}}
+                self.save()
+                self.assertEqual(self.sweep()["tasks"], {})
+
     def test_the_same_approval_starts_once(self):
         self.approved(11)
         first = self.labeled(11)
