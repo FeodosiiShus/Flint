@@ -307,6 +307,25 @@ test("a lost_error finding fails on a new line outside tests and is skipped in t
   });
 });
 
+test("a fixed_wait_in_test finding fails on a new line, also in test code", () => {
+  const fixedWait = (file, line) =>
+    finding(file, line, {
+      code: "fixed_wait_in_test",
+      message: "a test waits for a fixed time instead of for the end of the work",
+    });
+  const oldTest = "#[test]\nfn old() {\n    std::thread::sleep(std::time::Duration::from_millis(1));\n}\n";
+  const freshTest =
+    "#[test]\nfn fresh() {\n    std::thread::sleep(std::time::Duration::from_millis(1));\n}\n";
+  inRepo({ "crates/a/src/a.rs": oldTest }, (repo, newViolations) => {
+    expect(newViolations([fixedWait("crates/a/src/a.rs", 3)]).status).toBe(0);
+    repo.write("crates/a/src/a.rs", oldTest + freshTest);
+    const fresh = newViolations([fixedWait("crates/a/src/a.rs", 7)]);
+    expect(fresh.status).toBe(1);
+    expect(fresh.stderr).toContain("error: crates/a/src/a.rs:7: fixed_wait_in_test:");
+    expect(fresh.stderr).toContain("Wait for the end itself");
+  });
+});
+
 test("an update_inside_own_update finding fails on a new line, also in test code", () => {
   const own = (file, line) =>
     finding(file, line, {

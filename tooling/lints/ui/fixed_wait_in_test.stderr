@@ -1,0 +1,112 @@
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:18:5
+   |
+LL |     std::thread::sleep(Duration::from_millis(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn fixed-wait-in-test`
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:19:5
+   |
+LL |     thread::sleep(Duration::from_secs(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:24:5
+   |
+LL |     std::thread::sleep(Duration::from_millis(10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:30:9
+   |
+LL |         std::thread::sleep(std::time::Duration::from_millis(5));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:37:9
+   |
+LL |         std::thread::sleep(Duration::from_millis(5));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:44:9
+   |
+LL |         thread::sleep(Duration::from_millis(1));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:53:9
+   |
+LL |         thread::sleep(Duration::from_secs(1));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:60:5
+   |
+LL |     executor.timer(Duration::from_millis(10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:62:5
+   |
+LL |     executor.timer(Duration::from_secs(2));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:69:5
+   |
+LL |     executor.timer(PAUSE);
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:70:5
+   |
+LL |     executor.timer(Duration::from_millis(2 * 10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:71:5
+   |
+LL |     executor.timer(Duration::from_mins(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:72:5
+   |
+LL |     executor.timer(Duration::from_hours(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:73:5
+   |
+LL |     executor.timer(Duration::from_nanos_u128(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:74:5
+   |
+LL |     executor.timer(Duration::from_secs_f32(1.0));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:75:5
+   |
+LL |     executor.timer(Duration::from_secs_f64(1.0));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:85:5
+   |
+LL |     executor.timer(Duration::from_millis(10));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:173:9
+   |
+LL |         executor.timer(Duration::from_millis(10));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 18 warnings emitted
+
