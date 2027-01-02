@@ -175,10 +175,28 @@ impl PopupFixture {
             {
                 return;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for rows for {query:?}"
-            );
+            if std::time::Instant::now() >= deadline {
+                let picker = self.picker();
+                let (popup_query, remote_branches) =
+                    picker.read_with(&self.fixture.cx, |picker, _| {
+                        (
+                            picker.delegate.query.clone(),
+                            picker
+                                .delegate
+                                .data
+                                .remote
+                                .iter()
+                                .map(|branch| branch.name().to_string())
+                                .collect::<Vec<_>>(),
+                        )
+                    });
+                panic!(
+                    "timed out waiting for rows for {query:?}; rows: {:?}, popup query: {:?}, remote branches: {:?}",
+                    self.rows(),
+                    popup_query,
+                    remote_branches
+                );
+            }
             self.fixture
                 .cx
                 .executor()
