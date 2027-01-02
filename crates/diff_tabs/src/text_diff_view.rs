@@ -42,7 +42,7 @@ pub struct TextDiffView {
 
 const RECALCULATE_DIFF_DEBOUNCE: Duration = Duration::from_millis(250);
 
-pub(crate) fn register(workspace: &mut Workspace) {
+pub fn register(workspace: &mut Workspace) {
     workspace.register_action(
         |workspace, action: &DiffClipboardWithSelectionData, window, cx| {
             if let Some(task) = TextDiffView::open(action, workspace, window, cx) {

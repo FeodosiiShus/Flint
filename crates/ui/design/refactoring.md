@@ -56,7 +56,7 @@ Where a table names no split, this still applies.
 | Branches | `git_ui/src/branches_popup.rs`, `branches_popup/`, `branch_picker.rs`, `stash_picker.rs`, `repository_selector.rs`, `picker_prompt.rs` | rows, spinner | #213 |
 | Git log | `git_ui/src/git_log/` without the dialogs of wave 1, `git_tool_window/`, `git_log.rs` | rows, table, fields, resize handle, spinner | groups 2, 3, 5 |
 | Git graph | `git_ui/src/git_graph.rs`, `git_ui.rs` | rows, field, spinner, split button | the split of these files |
-| Comparisons | `git_ui/src/*_diff.rs`, `diff_multibuffer.rs`, `multi_diff_view.rs`, `text_diff_view.rs`, `solo_diff_view.rs`, `commit_view.rs`, `commit_tooltip.rs`, `blame_ui.rs`, `branch_operations/compare_view.rs` | one bar for a change instead of two, rows, spinner | groups 1, 3, 5 |
+| Comparisons | `git_ui/src/*_diff.rs`, `diff_multibuffer.rs`, `diff_tabs/src/multi_diff_view.rs`, `diff_tabs/src/text_diff_view.rs`, `solo_diff_view.rs`, `commit_view.rs`, `commit_tooltip.rs`, `blame_ui.rs`, `branch_operations/compare_view.rs` | one bar for a change instead of two, rows, spinner | groups 1, 3, 5 |
 | Settings | `settings_ui/` without `page_data.rs` | delete its own field, combo box and number field; rows, links | groups 1 to 3, #216 |
 | Search | `search/` | fields, toggles, empty state, spinner | groups 1, 2, 5, the split of `project_search.rs` |
 | Title row | `title_bar/`, `platform_title_bar/` | buttons, menus | groups 1, 4 |
