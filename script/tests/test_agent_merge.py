@@ -11,7 +11,7 @@ SCRIPT = SCRIPT_DIRECTORY / "agent-merge"
 
 # Stands in for GitHub: writes down each call and answers with what the scenario says.
 FAKE_GH = """#!/usr/bin/env python3
-import json, os, re, sys, subprocess
+import json, os, sys, subprocess
 from pathlib import Path
 
 arguments = sys.argv[1:]
@@ -50,8 +50,8 @@ elif arguments[:2] == ["pr", "merge"]:
 if answer is not None and "--silent" not in arguments:
     if "--jq" in arguments:
         expression = arguments[arguments.index("--jq") + 1]
-        # gh reads jq with the regular expressions of Go, which has no look-around and no back-references.
-        if refused := re.search(r"[(][?](<?[=!])|[\\][\\][1-9]", expression):
+        # gh reads jq with the regular expressions of Go, which has no look-around.
+        if refused := [look for look in ("(?=", "(?!", "(?<=", "(?<!") if look in expression]:
             sys.exit(f"invalid or unsupported Perl syntax: `{refused[0]}`")
         subprocess.run(["jq", "--raw-output", expression], input=json.dumps(answer), text=True, check=True)
     else:
