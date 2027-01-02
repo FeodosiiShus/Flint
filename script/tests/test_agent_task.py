@@ -375,7 +375,7 @@ WHOLE = "review review"
 
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, message=None, left=None, branch=None, **settings):
+    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, message=None, left=None, branch=None, start=None, **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -437,10 +437,9 @@ class AgentTaskTest(unittest.TestCase):
         if "DYLINT_BUILD" in settings:
             (root / "dylint/target").mkdir(parents=True)
             settings["DYLINT_BUILD"] = str(root / "dylint")
-            if not settings.pop("WITHOUT_DYLINT", False):
-                for tool in ("cargo-dylint", "dylint-link"):
-                    (tools / tool).write_text("#!/bin/sh\n")
-                    (tools / tool).chmod(0o755)
+            for tool in ("cargo-dylint", "dylint-link"):
+                (tools / tool).write_text("#!/bin/sh\n")
+                (tools / tool).chmod(0o755)
         if "CLIPPY_BUILD" in settings:
             (root / "clippy/target").mkdir(parents=True)
             settings["CLIPPY_BUILD"] = str(root / "clippy")
@@ -459,6 +458,11 @@ class AgentTaskTest(unittest.TestCase):
             date = {"GIT_AUTHOR_DATE": "2027-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2027-01-01T00:00:00Z"}
             subprocess.run(["git", *identity, *arguments], cwd=repository, check=True, env=os.environ | date)
 
+        for name, text in (start or {}).items():
+            (repository / name).parent.mkdir(parents=True, exist_ok=True)
+            (repository / name).write_text(text)
+            if text.startswith("#!"):
+                (repository / name).chmod(0o755)
         git("init", "--quiet")
         git("add", ".")
         git("commit", "--quiet", "--message", "Start")
@@ -829,10 +833,11 @@ class AgentTaskTest(unittest.TestCase):
     def test_what_our_lints_find_goes_back_to_the_writer_before_ci_gets_the_code(self):
         # Stands in for the script of the job "Dylint", as the repository has it.
         lints = """#!/usr/bin/env bash
+if [ -n "${LINTS_BROKEN:-}" ]; then echo "the driver does not load" >&2; exit 1; fi
 test "$*" = "--all-targets -p editor" || { echo "error: asked for $*"; exit 1; }
 if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs:1: lost_error: thrown away 🙂\\n\\n'; exit 1; fi
 """
-        start = {"script/lint-own-rules": lints, "script/ci-source-times": "#!/bin/sh\n", "crates/editor/save.rs": "fn save() {}\n"}
+        start = {"script/lint-own-rules": lints, "crates/editor/save.rs": "fn save() {}\n"}
         writes = "echo 'fn save() { lost }' > crates/editor/save.rs; echo done > code"
         fix = "echo 'fn save() { kept }' > crates/editor/save.rs"
         arguments = {"start": start, "FAKE_WRITES": writes, "FAKE_FIXES": 'echo "$prompt" >> "$FAKE_STAGES.message"\n' + fix,
@@ -841,8 +846,8 @@ if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs
         self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
         self.assertIn("lost_error: thrown away 🙂", self.received)
         self.assertEqual(["lost }" in patch for patch in self.candidates], [False], "CI never got the code with the finding")
-        # Without the tool CI gets the code, and the notes say that nothing was looked at here.
-        result, stages, _ = self.run_task(**arguments, WITHOUT_DYLINT=True)
+        # If they are broken CI gets the code, and the notes say that nothing was looked at here.
+        result, stages, _ = self.run_task(**arguments, LINTS_BROKEN="yes")
         self.assertIn("lost }", self.candidates[0], result.stderr)
         self.assertIn("Our lints could not run", self.left["history.md"])
 
