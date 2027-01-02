@@ -297,6 +297,15 @@ FAKE_LINTER = WITNESS + """echo "a linter says something"
 if [ -n "${FAKE_LINTER_FINDS:-}" ] || grep -qs "too long" code; then echo "the finding of the linter"; exit 1; fi
 """
 
+# Stands in for lizard: a line "fn name" with "/* complexity a:u8 b:u8 */" says what is counted of the function.
+FAKE_LIZARD = """#!/usr/bin/env python3
+import re, sys
+for number, line in enumerate(open(sys.argv[-1], errors="replace"), 1):
+    if found := re.search(r"fn (\\w+).*?/\\* (\\d+)((?: \\w+:u8)*) \\*/", line):
+        parameters = " , ".join(part.replace(":", " : ") for part in found[3].split())
+        print(f'1,{found[2]},1,0,1,"x","{sys.argv[-1]}","{found[1]}","{found[1]} {parameters}",{number},{number}')
+"""
+
 # Stands in for Clippy and for cargo-fixit, which corrects the clone and not the name.
 FAKE_CARGO = WITNESS + """says() { printf '\\033[1;31merror%s\\n  --> code:1\\n\\n' "$1" >&2; failed=101; }
 case "$1" in
@@ -387,6 +396,8 @@ class AgentTaskTest(unittest.TestCase):
             (tools / name).chmod(0o755)
         (tools / "rustfmt").write_text(FAKE_RUSTFMT)
         (tools / "rustfmt").chmod(0o755)
+        (tools / "lizard").write_text(FAKE_LIZARD)
+        (tools / "lizard").chmod(0o755)
         for linter in ("loq", "bun"):
             (tools / linter).write_text(FAKE_LINTER)
             (tools / linter).chmod(0o755)
@@ -862,6 +873,34 @@ if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs
         result, stages, _ = self.run_task(**arguments, LINTS_BROKEN="yes")
         self.assertIn("lost }", self.candidates[0], result.stderr)
         self.assertIn("Our lints could not run", self.left["history.md"])
+
+    def test_a_fix_that_leaves_an_old_function_far_over_the_limits_ends_the_task(self):
+        seven = " ".join(f"p{number}:u8" for number in range(7))
+        path = "crates/editor/paint.rs"
+        plain = "# Fix the code.\nNew paint on the menu 🙂."
+        for name, complexity, parameters, stops, task in (
+            # A common word of the task isn't the name of the function.
+            ("far over both limits", 30, seven, True, plain),
+            ("a little over them", 10, "a:u8 b:u8 c:u8 d:u8", False, plain),
+            ("far over one of them only", 30, "a:u8", False, plain),
+            ("the task is about it", 30, seven, False, "# Split `paint`.\nIt is too long."),
+            ("the task calls it", 30, seven, False, "# Fix the code.\npaint() draws too much."),
+        ):
+            with self.subTest(name):
+                function = f"fn paint() {{}} /* {complexity} {parameters} */"
+                writes = f"echo '{function} // меню 🙂' > {path}; echo done > code"
+                result, stages, _ = self.run_task(
+                    start={path: function + "\n"}, FAKE_WRITES=writes, review="FAIL", MOST_FIXES="1", task=task)
+                self.assertEqual(" ".join(stages), f"write {WHOLE} fix" + ("" if stops else " review"), result.stderr)
+                self.assertEqual(self.left["verdict"], "STOPPED\n" if stops else "PASS\n", result.stderr)
+                if not stops and parameters == seven:
+                    self.assertNotIn("without changing that function", self.prompts["fix"])
+                if stops:
+                    said = self.left["history.md"].partition("### The task has to change first")[2]
+                    for word in ("`paint`", path, "7 counted parameters", "complexity of 30"):
+                        self.assertIn(word, said)
+                    for word in ("without changing that function", "The task has to change first"):
+                        self.assertIn(word, self.prompts["fix"])
 
     def test_ci_gets_no_code_that_the_fast_checks_reject_and_says_nothing_about_it(self):
         # CI answers for the first candidate only while the next code is written, and that is rejected here.

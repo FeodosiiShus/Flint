@@ -39,7 +39,7 @@ unreachable() {
 # names this run, as the text below does.
 merged_pull() {
     retried gh api "${repository}/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&state=closed&per_page=100" \
-        --jq "[.[] | select(.merged_at and ((.body // \"\") | test(\"/actions/runs/${GITHUB_RUN_ID}(?![0-9])\")))] | .[0].number // empty"
+        --jq "[.[] | select(.merged_at and ((.body // \"\") | test(\"/actions/runs/${GITHUB_RUN_ID}([^0-9]|$)\")))] | .[0].number // empty"
 }
 
 # follows <workflow> <time>: whether it has run for main since then
