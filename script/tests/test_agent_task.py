@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -16,7 +17,7 @@ SCRIPT = SCRIPT_DIRECTORY / "agent-task"
 WITNESS = """#!/usr/bin/env bash
 if [ -n "${FAKE_STARTED:-}" ]; then
   basename "$0" >> "$FAKE_STARTED"
-  if env | grep -qF "the key"; then basename "$0" >> "$FAKE_LEAKS"; fi
+  if env | grep -qE "the key|opencode-secret-value|commandcode-secret-value|vercel-secret-value"; then basename "$0" >> "$FAKE_LEAKS"; fi
 fi
 """
 
@@ -219,9 +220,11 @@ with open(os.environ["FAKE_OMP"], "a") as record:
         "model": value("--model"),
         "effort": value("--thinking"),
         "tools": value("--tools"),
-        "key": any("the-key" in text for text in os.environ.values()),
+        "key": any(secret in text for secret in ("the-key", "the key", "opencode-secret-value", "commandcode-secret-value", "vercel-secret-value") for text in os.environ.values()),
         "models": (Path(os.environ["PI_CODING_AGENT_DIR"]) / "models.yml").read_text(),
         "token": os.environ.get("AGENT_OMP_TOKEN", ""),
+        "endpoints_env": os.environ.get("AGENT_OMP_ENDPOINTS"),
+        "hide": os.environ.get("AGENT_OMP_HIDE", ""),
     }) + "\n")
 call = ["claude", "-p", "--model", value("--model").removeprefix("opencode-go/"), "--effort", value("--thinking"),
         "--append-system-prompt-file", value("--append-system-prompt"), "--settings", '{"claudeMdExcludes": []}',
@@ -280,9 +283,12 @@ listener.join()
 
 # Stands in for nginx, which script/agent-adapter starts: it keeps its configuration, and runs until it is stopped.
 FAKE_NGINX = '''#!/usr/bin/env bash
-cp "$4" "$FAKE_NGINX"
+printf '\\n=== nginx %s\\n' "$2" >> "$FAKE_NGINX"
+cat "$4" >> "$FAKE_NGINX"
 sleep 300 > /dev/null 2>&1 &
-echo "$!" | tee "$2/nginx.pid" > "$FAKE_NGINX.pid"
+child="$!"
+echo "$child" > "$2/nginx.pid"
+echo "$child" >> "$FAKE_NGINX.pid"
 '''
 
 # Stands in for bubblewrap: the program runs without a namespace.
@@ -492,11 +498,16 @@ class AgentTaskTest(unittest.TestCase):
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
         # A session of the pipeline runs this test with the settings of its own job.
-        its_own = ("CLIPPY_BUILD", "DYLINT_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
+        its_own = ("AGENT_FACTORY_PYTHON", "AGENT_OMP_ENDPOINTS", "AGENT_OMP_HIDE", "AGENT_OMP_HOME", "AGENT_OMP_TOKEN",
+                   "AI_GATEWAY_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLIPPY_BUILD", "COMMAND_CODE_KEY",
+                   "DYLINT_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MODEL", "MOST_FIXES", "OPENAI_API_KEY",
+                   "OPENCODE_API_KEY", "REVIEW_EFFORT", "REVIEW_MODEL")
         # The loop is the same with both programs, so its tests take the one that needs nothing beside it.
         settings.setdefault("HARNESS", "claude")
         settings.setdefault("ANTHROPIC_AUTH_TOKEN", "the key")
         settings.setdefault("MODEL", "test/model")
+        settings.setdefault("AGENT_FACTORY_PYTHON", sys.executable)
+        settings.setdefault("OPENCODE_API_KEY", "opencode-secret-value")
         inherited = {k: v for k, v in os.environ.items() if k not in its_own}
         environment = dict(
             inherited,
@@ -551,64 +562,107 @@ class AgentTaskTest(unittest.TestCase):
         built = root / "built"
         self.built = built.read_text().splitlines() if built.exists() else []
         self.omp = [json.loads(line) for line in (root / "omp").read_text().splitlines()] if (root / "omp").exists() else []
+        self.endpoints = [dict(re.findall(r"(?m)^\s+([\w-]+):\s*\n\s+baseUrl: (\S+)", session["models"])) for session in self.omp]
         self.nginx = (root / "nginx").read_text() if (root / "nginx").exists() else ""
-        self.adapter = int((root / "nginx.pid").read_text()) if (root / "nginx.pid").exists() else None
+        self.adapters = [int(pid) for pid in (root / "nginx.pid").read_text().split()] if (root / "nginx.pid").exists() else []
         self.candidates = [path.read_text() for path in sorted(work.glob("candidate/*/agent-task.patch"))]
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
-    def test_a_task_runs_in_omp_and_the_key_stays_with_the_adapter(self):
-        """omp gives its commands all that it has itself, so it gets a token that only the adapter of this run takes."""
-        result, stages, patch = self.run_task(review="FAIL", HARNESS="omp", ANTHROPIC_AUTH_TOKEN="the-key")
-        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+    def test_each_provider_key_reaches_only_its_own_adapter_in_omp(self):
+        providers = {
+            "opencode-go": ("opencode.ai:443", "opencode-secret-value", "/inference/go"),
+            "commandcode": ("api.commandcode.ai:443", "commandcode-secret-value", "/provider"),
+            "vercel-ai-gateway": ("ai-gateway.vercel.sh:443", "vercel-secret-value", ""),
+        }
+        result, _, _ = self.run_task(
+            task="# Fix the code.\nIn crates/editor/editor.rs", FAKE_CRATE="editor",
+            HARNESS="omp", MODEL="commandcode/deepseek/deepseek-v4.1-flash",
+            REVIEW_MODEL="vercel-ai-gateway/deepseek/deepseek-v4.1-flash",
+            OPENCODE_API_KEY=providers["opencode-go"][1], COMMAND_CODE_KEY=providers["commandcode"][1],
+            AI_GATEWAY_API_KEY=providers["vercel-ai-gateway"][1], CLIPPY_BUILD="a build", WITNESS_GIT="yes")
         self.assertEqual(self.left["verdict"], "PASS\n", result.stderr)
-        self.assertIn("\n+fixed\n", patch)
-        # The fix goes on where the writer stopped, as with Claude Code.
-        self.assertEqual(self.sessions, ["write=new", "review=new", "review=new", "fix=continued", "review=new"])
-        self.assertEqual([(session["model"], session["effort"]) for session in self.omp],
-                         [("opencode-go/test/model", effort) for effort in ("medium", "high", "high", "medium", "high")])
-        self.assertEqual(["edit" in session["tools"].split(",") for session in self.omp], [True, False, False, True, False])
-        self.assertEqual([session["key"] for session in self.omp], [False] * 5)
+        vercel = "vercel-ai-gateway/deepseek/deepseek-v4.1-flash"
+        command_code = "commandcode/deepseek/deepseek-v4.1-flash"
+        writers = [session for session in self.omp if "edit" in session["tools"].split(",")]
+        reviewers = [session for session in self.omp if "edit" not in session["tools"].split(",")]
+        self.assertTrue(writers)
+        self.assertTrue(reviewers)
+        self.assertEqual({session["model"] for session in writers}, {command_code})
+        self.assertEqual({session["model"] for session in reviewers}, {vercel})
+        self.assertEqual([session["key"] for session in self.omp], [False] * len(self.omp))
+        endpoints = self.endpoints[0]
+        self.assertEqual(self.endpoints, [endpoints] * len(self.omp))
+        self.assertEqual(set(endpoints), set(providers))
+        self.assertEqual([session["endpoints_env"] for session in self.omp], [None] * len(self.omp))
+        self.assertEqual(len({session["token"] for session in self.omp}), 1)
+        self.assertEqual(len({session["hide"] for session in self.omp}), 1)
         # nginx has the key, and omp asks it with a token.
-        self.assertIn('proxy_set_header Authorization "Bearer the-key";', self.nginx)
-        self.assertIn("proxy_pass https://provider/inference/go/v1/responses;", self.nginx)
-        port = re.search(r"listen 127\.0\.0\.1:(\d+);", self.nginx).group(1)
+        blocks = re.split(r"(?m)^=== nginx (.+)$", self.nginx)
+        configs = list(zip(blocks[1::2], blocks[2::2]))
+        self.assertEqual(len(configs), 3)
+        self.assertEqual(len({folder for folder, _ in configs}), 3)
+        self.assertEqual({str(Path(folder).parent) for folder, _ in configs}, {self.omp[0]["hide"]})
+        for provider, (host, secret, path) in providers.items():
+            with self.subTest(provider):
+                matching = [config for _, config in configs if f"server {host};" in config]
+                self.assertEqual(len(matching), 1)
+                config = matching[0]
+                self.assertIn(f'proxy_set_header Authorization "Bearer {secret}";', config)
+                self.assertIn(f"proxy_pass https://provider{path}/v1/responses;", config)
+                for _, other_secret, _ in providers.values():
+                    if other_secret != secret:
+                        self.assertNotIn(other_secret, config)
+                port = re.search(r"listen 127\.0\.0\.1:(\d+);", config).group(1)
+                self.assertEqual(re.search(r"127\.0\.0\.1:(\d+)", endpoints[provider]).group(1), port)
         for session in self.omp:
-            self.assertIn(f"baseUrl: http://127.0.0.1:{port}/v1", session["models"])
+            for provider, url in endpoints.items():
+                self.assertRegex(session["models"], rf"(?m)^\s*{re.escape(provider)}:\s*\n\s*baseUrl: {re.escape(url)}")
+            self.assertIn("apiKey: AGENT_OMP_TOKEN", session["models"])
             self.assertRegex(session["token"], r"^[\w-]{22}\.\d+$")
-        self.assertIn("=== write (effort medium)", result.stdout)
-        self.assertIn("working on write", result.stdout, "the log shows what the session says")
+            for _, secret, _ in providers.values():
+                self.assertNotIn(secret, session["models"])
+        everyone = {"git", "rustfmt", "bun", "local-ci-tests", "cargo", "ci-source-times"}
+        self.assertEqual(self.started & everyone, everyone, "each of them ran")
+        self.assertEqual(self.leaks, set())
+        self.assertEqual(len(self.adapters), 3)
         # It is stopped with the task.
         for _ in range(50):
-            if subprocess.run(["kill", "-0", str(self.adapter)], capture_output=True).returncode:
+            if all(subprocess.run(["kill", "-0", str(adapter)], capture_output=True).returncode for adapter in self.adapters):
                 break
             time.sleep(0.1)
         else:
-            self.fail("the adapter still runs")
+            self.fail("an adapter still runs")
 
-    def test_a_model_of_command_code_gets_its_requests_to_command_code(self):
-        model = "commandcode/deepseek/deepseek-v4.1-flash"
-        result, stages, _ = self.run_task(HARNESS="omp", ANTHROPIC_AUTH_TOKEN="the-key", MODEL=model)
+    def test_a_run_needs_only_the_key_of_the_models_it_uses(self):
+        result, stages, _ = self.run_task(
+            HARNESS="omp", MODEL="test/model", COMMAND_CODE_KEY="", AI_GATEWAY_API_KEY="")
         self.assertEqual(self.left.get("verdict"), "PASS\n", result.stderr)
-        self.assertEqual({session["model"] for session in self.omp}, {model})
-        self.assertEqual([session["key"] for session in self.omp], [False] * len(stages))
-        self.assertIn("server api.commandcode.ai:443;", self.nginx)
-        self.assertIn("proxy_pass https://provider/provider/v1/responses;", self.nginx)
-        self.assertNotIn("opencode", self.nginx)
+        self.assertEqual([session["model"] for session in self.omp], ["opencode-go/test/model"] * len(stages))
+        self.assertEqual(set(self.endpoints[0]), {"opencode-go"})
+        self.assertEqual([session["endpoints_env"] for session in self.omp], [None] * len(stages))
+        self.assertEqual(len(self.adapters), 1)
+        self.assertIn("server opencode.ai:443;", self.nginx)
+        self.assertIn('proxy_set_header Authorization "Bearer opencode-secret-value";', self.nginx)
 
-    def test_a_run_has_one_provider_and_its_key(self):
-        """The key of one provider must never be sent to another one."""
-        ours, theirs = "commandcode/deepseek/deepseek-v4.1-flash", "test/model"
+    def test_a_model_whose_provider_has_no_key_starts_no_session(self):
+        vercel = "vercel-ai-gateway/deepseek/deepseek-v4.1-flash"
         cases = (
-            ("the reviews use another provider", {"MODEL": ours, "REVIEW_MODEL": theirs}, "same provider"),
-            ("only the reviews use Command Code", {"MODEL": theirs, "REVIEW_MODEL": ours}, "same provider"),
-            ("Claude Code has no way to Command Code", {"MODEL": ours, "HARNESS": "claude"}, "only omp"),
-            ("no key of Command Code", {"MODEL": ours, "ANTHROPIC_AUTH_TOKEN": ""}, "COMMAND_CODE_KEY"),
-            ("no key of OpenCode Go", {"MODEL": theirs, "ANTHROPIC_AUTH_TOKEN": ""}, "OPENCODE_API_KEY"),
+            ("the writing model is of Command Code",
+             {"MODEL": "commandcode/deepseek/deepseek-v4.1-flash", "COMMAND_CODE_KEY": ""}, "COMMAND_CODE_KEY"),
+            ("the reviewing model is of Vercel",
+             {"MODEL": "test/model", "REVIEW_MODEL": vercel, "AI_GATEWAY_API_KEY": ""}, "AI_GATEWAY_API_KEY"),
+            ("the writing model is bare",
+             {"MODEL": "test/model", "OPENCODE_API_KEY": ""}, "OPENCODE_API_KEY"),
+            ("Claude Code has no way to Command Code",
+             {"MODEL": "commandcode/deepseek/deepseek-v4.1-flash", "HARNESS": "claude",
+              "COMMAND_CODE_KEY": "commandcode-secret-value"}, "only omp"),
+            ("Claude Code has no way to Vercel",
+             {"MODEL": vercel, "HARNESS": "claude", "AI_GATEWAY_API_KEY": "vercel-secret-value"}, "only omp"),
         )
         for name, settings, reason in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(**{"HARNESS": "omp", "ANTHROPIC_AUTH_TOKEN": "the-key"} | settings)
+                result, stages, _ = self.run_task(**({"HARNESS": "omp"} | settings))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((stages, self.nginx), ([], ""))
                 # The workflow shows this line and doesn't try again.
@@ -1685,6 +1739,24 @@ echo "test an_old_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
                 for told in ("a bug fix isn't merged without one test that fails", "the test shows nothing 🙂", "it never failed"):
                     self.assertIn(told, self.received.partition("The task:")[0])
                 self.assertNotIn("worse", patch)
+
+    def test_recorded_review_answers_are_decided_as_expected(self):
+        def answers(part, text):
+            return f'if [ "$part" = {part} ]; then printf \'%b\' "{text}" > "$AGENT_TASK_WORK/review-$part.md"; fi'
+
+        feature = STEPS + f"code 'close();' '{ASSERTION}'\n" + 'rm "$AGENT_TASK_WORK/cause.md"\n'
+        cases = (
+            ("use-review-without-a-proof-line", "PASS", "the reviewer of the use judges no proof",
+             {"FAKE_WRITES": STEPS + bug(RED), "FAKE_PROOF": SHOWN, "FAKE_REVIEWS": answers("use", "PASS\\n")}),
+            ("pass-with-a-finding", "NONE", "a finding contradicts the verdict",
+             {"FAKE_WRITES": feature, "FAKE_REVIEWS": answers("task", "PASS\\n- editor.rs:1 loses text 🙂\\nProof: no bug\\n")}),
+            ("not-pass", "NONE", "no exact verdict",
+             {"FAKE_WRITES": feature, "FAKE_REVIEWS": answers("task", "NOT PASS\\nProof: no bug\\n")}),
+        )
+        for name, expected, reason, settings in cases:
+            with self.subTest(name):
+                self.run_task(**settings)
+                self.assertEqual(self.left.get("verdict", "NONE\n").strip(), expected, reason)
 
 
 if __name__ == "__main__":

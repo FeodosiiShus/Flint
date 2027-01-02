@@ -36,7 +36,7 @@ const github = {
   },
 };
 await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`,
-  candidate: "candidate-", branch: "b", key: "synthetic-canary-0123456789", staging: `${work}/staging`, blocked: "blocked", prefix: "To 7/issue-1: ", since: "2026-01-01T12:00:00Z", seconds: 0.01, log() {} });
+  candidate: "candidate-", branch: "b", keys: ["synthetic-canary-0123456789"], staging: `${work}/staging`, blocked: "blocked", prefix: "To 7/issue-1: ", since: "2026-01-01T12:00:00Z", seconds: 0.01, log() {} });
 console.log(JSON.stringify(calls));
 """
 
@@ -62,7 +62,7 @@ const github = {
 };
 const ended = setInterval(() => { if (existsSync(`${work}/ci/2/result`)) { writeFileSync(`${work}/done`, ""); clearInterval(ended); } }, 5);
 await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "2026-01-01T12:00:00Z",
-  candidate: "candidate-issue-1-1-1-", branch: "b", key: "synthetic-canary-0123456789", staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience, log: console.error });
+  candidate: "candidate-issue-1-1-1-", branch: "b", keys: ["synthetic-canary-0123456789"], staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience, log: console.error });
 console.log(JSON.stringify({ uploads, looks }));
 """
 
@@ -71,7 +71,8 @@ console.log(JSON.stringify({ uploads, looks }));
 BLOCKED = """
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { live } from "%s";
-const [work, key] = process.argv.slice(2);
+const [work, keysJson] = process.argv.slice(2);
+const keys = JSON.parse(keysJson);
 const uploads = {};
 let looks = 0;
 const artifact = {
@@ -88,41 +89,59 @@ const github = {
   },
 };
 await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "",
-  candidate: "candidate-", branch: "b", key, staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience: 0, log() {} });
+  candidate: "candidate-", branch: "b", keys, staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience: 0, log() {} });
 console.log(JSON.stringify(uploads));
 """
 
 KEY = "synthetic-canary-0123456789"
+KEYS = [KEY, "command-canary-0123456789-abcdefghij", "vercel-canary-0123456789-abcdefghij"]
 
 
 class AgentLiveTest(unittest.TestCase):
-    def test_nothing_with_the_key_of_the_model_is_uploaded(self):
-        clean, dirty = "Привет 🙂", f"Bearer {KEY}"
+    def run_blocked(self, work, log, patch, keys):
+        (work / "candidate/1").mkdir(parents=True)
+        (work / "candidate/1/agent-task.patch").write_text(patch)
+        (work / "live.log").write_text(log)
+        (work / "driver.mjs").write_text(BLOCKED % (SCRIPT_DIRECTORY / "agent-live.mjs").as_uri())
+        ran = subprocess.run(["node", str(work / "driver.mjs"), str(work), json.dumps(keys)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return json.loads(ran.stdout)
+
+    def test_nothing_with_a_key_of_a_provider_is_uploaded(self):
+        clean, dirty = "Привет 🙂", f"Bearer {KEYS[0]}"
         cases = [
-            ("both are clean", clean, clean, KEY, {"live": clean, "candidate-1": clean}, None),
-            ("the log has the key", dirty, clean, KEY, {}, "live.log"),
-            ("the candidate has it", clean, dirty, KEY, {"live": clean}, "agent-task.patch"),
-            ("there is no key to search for", clean, clean, "", {}, "there is no key"),
+            ("both are clean", clean, clean, KEYS, {"live": clean, "candidate-1": clean}, None),
+            ("the log has a key", dirty, clean, KEYS, {}, "live.log"),
+            ("there is no key to search for", clean, clean, [], {}, "there is no key"),
         ]
-        for name, log, patch, key, uploaded, reason in cases:
+        for name, log, patch, keys, uploaded, reason in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 work = Path(folder).resolve()
-                (work / "candidate/1").mkdir(parents=True)
-                (work / "candidate/1/agent-task.patch").write_text(patch)
-                (work / "live.log").write_text(log)
-                (work / "driver.mjs").write_text(BLOCKED % (SCRIPT_DIRECTORY / "agent-live.mjs").as_uri())
-                ran = subprocess.run(["node", str(work / "driver.mjs"), str(work), key], capture_output=True, text=True, timeout=30)
-                self.assertEqual(ran.returncode, 0, ran.stderr)
-                said = json.loads(ran.stdout)
+                said = self.run_blocked(work, log, patch, keys)
                 told = said.pop("blocked", None)
                 self.assertEqual(said, uploaded)
                 if reason:
                     self.assertIn(reason, told)
-                    self.assertNotIn(KEY, told)
+                    for leaked in keys:
+                        self.assertNotIn(leaked, told)
+                        self.assertNotIn(leaked[:20], told)
                     # The session doesn't wait for a candidate that never runs.
                     self.assertEqual((work / "ci/1/result").read_text(), "never started\n")
                 else:
                     self.assertIsNone(told)
+
+    def test_each_provider_key_blocks_the_candidate_upload(self):
+        clean = "Привет 🙂"
+        for canary in KEYS:
+            with self.subTest(canary[:12]), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder).resolve()
+                said = self.run_blocked(work, clean, f"Bearer {canary}", KEYS)
+                told = said.pop("blocked", None)
+                self.assertEqual(said, {"live": clean})
+                self.assertIn("agent-task.patch", told)
+                self.assertNotIn(canary, told)
+                self.assertNotIn(canary[:20], told)
+                self.assertNotIn(canary[-20:], told)
 
     def test_ci_says_what_is_wrong_with_the_last_candidate(self):
         runs = [[9, "Fix\n\nAgent-Task: issue-1-1-1-1"], [8, "Fix\n\nAgent-Task: issue-1-1-1-2"]]

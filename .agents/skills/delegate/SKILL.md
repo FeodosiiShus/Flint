@@ -150,7 +150,15 @@ Then take the next batch.
 
 ## Models
 
-The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the reviews. More effort for the reviews was tried: it takes about twice as long and finds hardly more. The names are those of OpenCode Go, whose key pays for the runs (the repository secret `OPENCODE_API_KEY`). The sessions run in omp (oh-my-pi), which needed about a third of the requests of Claude Code for the same task.
+The default is OpenCode Go `muse-ember-1.1`, at `medium` for writing and at `high` for reviews. In **Settings → Secrets and variables → Actions**, add these repository secrets:
+
+| Secret | Provider | Model used as fallback |
+|---|---|---|
+| `OPENCODE_API_KEY` | OpenCode Go | `muse-ember-1.1` |
+| `COMMAND_CODE_KEY` | Command Code | `deepseek/deepseek-v4.1-flash` |
+| `AI_GATEWAY_API_KEY` | Vercel AI Gateway | `meta/muse-ember-1.1` |
+
+OMP starts with the model selected for the stage. On a quota limit, it tries the other configured providers in table order and returns to the preferred model after its cooldown expires. It skips providers without a key. The Claude Code harness still uses OpenCode Go only.
 
 | Task                                       | Add                                                                |
 | ------------------------------------------ | ------------------------------------------------------------------ |
@@ -161,7 +169,7 @@ The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the r
 | Claude Code runs the sessions, not omp     | `-f 'inputs[harness]=claude'`                                      |
 | DeepSeek V4.1 Flash 1214 of Command Code   | `-f 'inputs[model]=commandcode/deepseek/deepseek-v4.1-flash'`      |
 
-A name that begins with `commandcode/` is a model of [Command Code](https://commandcode.ai/docs/plans/goat), whose key is the repository secret `COMMAND_CODE_KEY`. Such a run needs omp, and its reviews need a model of Command Code too. `deepseek/deepseek-v4.1-flash` is always the latest version there, 1214 in January 2027. The plan GOAT allows $20 of use in 5 hours, $50 in a week and $100 in a month, and the model costs twice as much from 01 to 04 and from 06 to 10 UTC, Monday to Friday.
+Model names beginning with `commandcode/` or `vercel-ai-gateway/` require OMP. Unqualified names select OpenCode Go. `review_model` can choose a different configured provider from the writer.
 
 To find out which model is good enough, see [models.md](models.md).
 

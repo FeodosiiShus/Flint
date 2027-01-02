@@ -10,11 +10,13 @@
 # end, the workflow comes back with GO_ON=true.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
-# HARNESS is the program that runs the sessions: omp (oh-my-pi), or claude (Claude Code). ANTHROPIC_AUTH_TOKEN is
-# the key of the provider for both, and ANTHROPIC_BASE_URL says where Claude Code sends its requests.
+# HARNESS is the program that runs the sessions: omp (oh-my-pi), or claude (Claude Code). For omp the job passes
+# OPENCODE_API_KEY, COMMAND_CODE_KEY or AI_GATEWAY_API_KEY, and each reaches only its adapter; for Claude Code
+# ANTHROPIC_AUTH_TOKEN is the key, and ANTHROPIC_BASE_URL says where Claude Code sends its requests.
 # On Linux both need bubblewrap, Claude Code socat as well and omp nginx, see script/agent-install.
-# MODEL picks the model of OpenCode Go, or with commandcode/ in front one of Command Code, which only omp can use.
-# REVIEW_MODEL is another one of the same provider for the reviews. EFFORT is how long it thinks while it writes,
+# MODEL picks the model: a bare name or opencode-go/ for OpenCode Go, commandcode/ for Command Code,
+# vercel-ai-gateway/ for Vercel AI Gateway; the last two only omp can use. REVIEW_MODEL is another model for the
+# reviews, of any provider whose key the job passes. EFFORT is how long it thinks while it writes,
 # REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
 # findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
@@ -35,6 +37,12 @@
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
 # For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
+if [ "${1:-}" != "--worker" ]; then
+    exec "${AGENT_FACTORY_PYTHON:-python3}" -I -B "$(dirname -- "$0")/agent_factory.py" "$0" "$@"
+fi
+shift
+exec 3>&1 1>&"${AGENT_FACTORY_LOG_FD:-2}"
+
 set -euo pipefail
 
 # The job sets the nightly toolchain of the tests, which has no formatter. script/local-ci-tests
@@ -43,8 +51,9 @@ unset RUSTUP_TOOLCHAIN
 
 # The key of the model reaches only Claude Code, or for omp the adapter, see run_session and hold_the_key:
 # whatever else starts here doesn't inherit it, neither a build nor a test nor a linter.
-declare +x model_key="${ANTHROPIC_AUTH_TOKEN:-}"
-unset ANTHROPIC_AUTH_TOKEN
+declare +x model_key="${ANTHROPIC_AUTH_TOKEN:-}" opencode_key="${OPENCODE_API_KEY:-}" \
+    commandcode_key="${COMMAND_CODE_KEY:-}" vercel_key="${AI_GATEWAY_API_KEY:-}"
+unset ANTHROPIC_AUTH_TOKEN OPENCODE_API_KEY COMMAND_CODE_KEY AI_GATEWAY_API_KEY OPENAI_API_KEY
 
 task="$1"
 export AGENT_TASK_WORK="$2"
@@ -87,19 +96,53 @@ if [ "$harness" != omp ] && [ "$harness" != claude ]; then
 fi
 
 provider_of() {
-    case "$1" in commandcode/*) echo "Command Code" ;; *) echo "OpenCode Go" ;; esac
+    case "$1" in
+        commandcode/*) echo "commandcode" ;;
+        vercel-ai-gateway/*) echo "vercel-ai-gateway" ;;
+        *) echo "opencode-go" ;;
+    esac
 }
-# A run has one provider and only its key, so what can't work with it ends before the first stage.
+
+key_of() {
+    case "$1" in
+        commandcode) printf '%s' "$commandcode_key" ;;
+        vercel-ai-gateway) printf '%s' "$vercel_key" ;;
+        *) printf '%s' "$opencode_key" ;;
+    esac
+}
+
+key_name_of() {
+    case "$1" in
+        commandcode) echo "COMMAND_CODE_KEY" ;;
+        vercel-ai-gateway) echo "AI_GATEWAY_API_KEY" ;;
+        *) echo "OPENCODE_API_KEY" ;;
+    esac
+}
+
+provider_name_of() {
+    case "$1" in
+        commandcode) echo "Command Code" ;;
+        vercel-ai-gateway) echo "Vercel AI Gateway" ;;
+        *) echo "OpenCode Go" ;;
+    esac
+}
+# A stage runs only with the key of its provider, so a missing one ends the run before the first stage.
 provider="$(provider_of "$model")"
-key_name=OPENCODE_API_KEY
-if [ "$provider" = "Command Code" ]; then key_name=COMMAND_CODE_KEY; fi
+review_model="${REVIEW_MODEL:-$model}"
+review_provider="$(provider_of "$review_model")"
 refused=""
-if [ "$(provider_of "${REVIEW_MODEL:-$model}")" != "$provider" ]; then
-    refused="The model that writes and the one that reviews have to be of the same provider."
-elif [ "$provider" = "Command Code" ] && [ "$harness" != omp ]; then
-    refused="With models of Command Code only omp runs the sessions."
-elif [ -z "$model_key" ]; then
-    refused="The secret ${key_name} of the repository is missing, and ${model} needs it."
+if [ "$harness" = claude ]; then
+    if [ "$provider" != "opencode-go" ]; then
+        refused="With models of $(provider_name_of "$provider") only omp runs the sessions."
+    elif [ -n "${REVIEW_MODEL:-}" ] && [ "$review_provider" != "opencode-go" ]; then
+        refused="With models of $(provider_name_of "$review_provider") only omp runs the sessions."
+    elif [ -z "$model_key" ]; then
+        refused="The secret OPENCODE_API_KEY of the repository is missing, and ${model} needs it."
+    fi
+elif [ -z "$(key_of "$provider")" ]; then
+    refused="The secret $(key_name_of "$provider") of the repository is missing, and ${model} needs it."
+elif [ -n "${REVIEW_MODEL:-}" ] && [ -z "$(key_of "$review_provider")" ]; then
+    refused="The secret $(key_name_of "$review_provider") of the repository is missing, and ${review_model} needs it."
 fi
 if [ -n "$refused" ]; then
     echo "$refused" | tee "$service_refused" >&2
@@ -108,7 +151,7 @@ fi
 
 # For omp: the folder where nginx has the key, how a session reaches it, and where omp keeps its settings and
 # its sessions. See hold_the_key.
-adapter="" adapter_url="" adapter_token="" omp_home=""
+adapter="" adapter_endpoints="" adapter_token="" omp_home=""
 # The commit is named after the task: it ends up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
@@ -294,23 +337,35 @@ new_session() {
 # it never gets the key: nginx holds it and adds it to the requests of whoever has the token of this run
 # (script/agent-adapter), and script/agent-omp runs omp where neither nginx nor its folder can be seen.
 hold_the_key() {
-    local port secret upstream=(opencode.ai:443 /inference/go)
-    if [ "$provider" = "Command Code" ]; then upstream=(api.commandcode.ai:443 /provider); fi
+    local secret name key port folder endpoints="{" first=1 upstream_host upstream_path
     adapter="$(mktemp -d)"
     omp_home="$(mktemp -d)"
-    port="$(python3 -c 'import socket; print(socket.create_server(("127.0.0.1", 0)).getsockname()[1])')"
     secret="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-    ADAPTER_KEY="$model_key" ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" start "$adapter" "$port" "${upstream[@]}" >&2
     # As long as a job of GitHub may take at most.
     adapter_token="$(ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" token 21600)"
-    adapter_url="http://127.0.0.1:${port}/v1"
+    for name in opencode-go commandcode vercel-ai-gateway; do
+        key="$(key_of "$name")"
+        if [ -z "$key" ]; then continue; fi
+        case "$name" in
+            commandcode) upstream_host=api.commandcode.ai:443; upstream_path=/provider ;;
+            vercel-ai-gateway) upstream_host=ai-gateway.vercel.sh:443; upstream_path="" ;;
+            *) upstream_host=opencode.ai:443; upstream_path=/inference/go ;;
+        esac
+        port="$(python3 -c 'import socket; print(socket.create_server(("127.0.0.1", 0)).getsockname()[1])')"
+        folder="${adapter}/${name}"
+        ADAPTER_KEY="$key" ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" start "$folder" "$port" "$upstream_host" "$upstream_path" >&2
+        if [ "$first" = 0 ]; then endpoints+=","; fi
+        first=0
+        endpoints+="\"${name}\":\"http://127.0.0.1:${port}/v1\""
+    done
+    adapter_endpoints="${endpoints}}"
 }
 
 # run_session <call>: the call of a session with what its program needs around it. $uses is the model of the
 # stage, see ask.
 run_session() {
     if [ "$harness" = omp ]; then
-        AGENT_OMP_HOME="$omp_home" AGENT_OMP_URL="$adapter_url" AGENT_OMP_TOKEN="$adapter_token" AGENT_OMP_HIDE="$adapter" "$@"
+        AGENT_OMP_HOME="$omp_home" AGENT_OMP_ENDPOINTS="$adapter_endpoints" AGENT_OMP_TOKEN="$adapter_token" AGENT_OMP_HIDE="$adapter" "$@"
         return
     fi
     # The scrub keeps the key from what the session itself starts:
@@ -554,26 +609,28 @@ if [ -n "$AGENT_TASK_CRATES" ]; then
     packages=()
     for crate in $AGENT_TASK_CRATES; do packages+=(-p "$crate"); done
     env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" \
-        > "${AGENT_TASK_WORK}/early-build.log" 2>&1 &
+        > "${AGENT_TASK_WORK}/early-build.log" 2>&1 </dev/null 3>&- &
     early_build="$!"
 fi
 
 finish() {
     if [ -n "$early_build" ]; then kill "$early_build" 2> /dev/null || true; fi
-    save
     rm -rf "$experiments"
     if [ -n "$adapter" ]; then
-        if [ -s "${adapter}/nginx.pid" ]; then kill "$(cat "${adapter}/nginx.pid")" 2> /dev/null || true; fi
+        for pidfile in "${adapter}"/*/nginx.pid; do
+            if [ -s "$pidfile" ]; then kill "$(cat "$pidfile")" 2> /dev/null || true; fi
+        done
         rm -rf "$adapter" "$omp_home"
     fi
+    save
     if [ -s "${AGENT_TASK_WORK}/leftovers" ]; then
         printf '\n### Left in the project\n\nGit repositories that are not part of the change:\n%s\n' "$(sed 's/^/- /' "${AGENT_TASK_WORK}/leftovers")" |
             tee -a "$history" >&2
     fi
 }
 # Whatever stops the task, the agent that gave it out can go on with what is there.
-trap finish EXIT
-if [ "$harness" = omp ]; then hold_the_key; fi
+trap 'finish </dev/null 3>&-' EXIT
+if [ "$harness" = omp ]; then hold_the_key </dev/null 3>&-; fi
 
 # Lines that often make a check quiet or an error disappear. They can be right, so a reviewer judges them.
 suspicious() {
@@ -830,14 +887,13 @@ far_over() {
 
 # After a fix that had this warning: the task ends if such a function is still changed, or the writer says so.
 stop_for_far_over() {
-    if [ -z "$warned" ]; then return; fi
+    if [ -z "$warned" ]; then return 1; fi
     local left
     left="$("${pipeline}/agent-far-over" "$AGENT_TASK_SINCE" "$task" || true)"
-    if [ -z "$left" ] && [ ! -s "$stopped" ]; then return; fi
+    if [ -z "$left" ] && [ ! -s "$stopped" ]; then return 1; fi
     echo "=== The task has to change first: a function was far over the limits before it"
     printf '\n### The task has to change first\n\n%s\n%s\n' "${left:-$warned}" "$(cat "$stopped" 2> /dev/null || true)" >> "$history"
-    echo STOPPED > "${AGENT_TASK_WORK}/verdict"
-    exit 0
+    return 0
 }
 
 # check <tree before the fix> <what was wrong before>, both empty when there was no fix.
@@ -948,7 +1004,6 @@ If you answer PASS and you are sure that this change can't break any of them, ad
     if [ -n "$unrelated" ]; then
         printf '\n### A test fails that the change doesn'"'"'t break\n\n%s\nThe reviewer: %s\n' \
             "$(red_tests_with_jobs "$red_in")" "$unrelated" >> "$history"
-        echo UNRELATED > "${AGENT_TASK_WORK}/verdict"
         return
     fi
     # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
@@ -962,6 +1017,12 @@ If you answer PASS and you are sure that this change can't break any of them, ad
     if [ -n "$ci" ]; then found+=$'\n\n'"$ci"; fi
     only_linters=""
     if [ "$(head -n 1 "$review")" = "PASS" ] && [ ! -s "${AGENT_TASK_WORK}/failed-tests" ] && ! red_beyond_linters; then only_linters=1; fi
+    check_outcome="findings"
+    if [ "$(head -n 1 "$review")" = "PASS" ]; then
+        if [ -z "${found//[[:space:]]/}" ]; then
+            if [ -s "$corrected" ]; then check_outcome="correction"; else check_outcome="pass"; fi
+        elif [ -n "$only_linters" ]; then check_outcome="lint"; fi
+    fi
     if [ -n "$found" ] || [ -s "$corrected" ]; then
         { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
@@ -974,23 +1035,6 @@ corrected="${AGENT_TASK_WORK}/clippy.patch"
 judged=""
 wrong=""
 unknown=""
-if [ "${GO_ON:-false}" = "true" ]; then
-    # A branch without notes of an earlier round: no writer has named a cause, and no reviewer has said whether
-    # this is a bug. The first reviewer needs the proof to judge it.
-    if [ ! -s "$history" ]; then unknown=1; fi
-    if nothing_to_go_by; then
-        printf '\n### The failed checks can'"'"'t be read\n\nNo fix was started. Start the task again once this can be read:\n%s\n' \
-            "$(cat "${AGENT_TASK_WORK}/checks/unavailable.md")" >> "$history"
-        echo STOPPED > "${AGENT_TASK_WORK}/verdict"
-        exit 0
-    fi
-    # It also says what CI said.
-    if [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
-        wrong="$(tail -n +2 "$review")"
-    elif [ -d "${AGENT_TASK_WORK}/checks" ]; then
-        wrong="$(failed_checks "${AGENT_TASK_WORK}/checks")"
-    fi
-fi
 
 # Nobody takes the task for a bug fix, and the last reviewer has said so. Its words are in the notes of an earlier round too.
 taken_for_a_feature() {
@@ -1025,16 +1069,6 @@ Don't do the same again. $2"
     rm -f "$red"
     writer=""
     after=""
-}
-
-still_not_right() {
-    echo "=== Still not right after ${fixes} fixes"
-    echo FAIL > "${AGENT_TASK_WORK}/verdict"
-    exit 0
-}
-
-no_more_fixes() {
-    [ "$fixes" -ge "$((${MOST_FIXES:-3} + not_counted))" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
 }
 
 # Whether the writer has changed nothing in the project. It may be working in it at the same time.
@@ -1105,27 +1139,62 @@ worth_a_review() {
     if [ "$proving" = "now" ]; then [ -n "$("$AGENT_TASK_PROOF" shown)" ]; else [ -s "$answers" ]; fi
 }
 
-conflicts=""
-if [ -s "${AGENT_TASK_WORK}/conflicts" ]; then
-    conflicts="The branch conflicts with main, and the marks of git are in the code. Keep what both sides want, \`git diff ${AGENT_TASK_SINCE}\` shows yours. The files:
-$(cat "${AGENT_TASK_WORK}/conflicts")"
-    if [ "${GO_ON:-false}" = "true" ]; then wrong="${conflicts}"$'\n\n'"${wrong}"; fi
-fi
-
 before=""
-if [ "${GO_ON:-false}" != "true" ]; then
+taken_back=""
+proving=""
+fail_writes_review=""
+check_outcome=""
+correction_pending=""
+conflicts=""
+response=""
+
+op_begin() {
+    local argument="${1:-}"
+    before=""
+    taken_back=""
+    proving=""
+    fail_writes_review=""
+    check_outcome=""
+    correction_pending=""
+    conflicts=""
+    if [ -s "${AGENT_TASK_WORK}/conflicts" ]; then
+        conflicts="The branch conflicts with main, and the marks of git are in the code. Keep what both sides want, \`git diff ${AGENT_TASK_SINCE}\` shows yours. The files:
+$(cat "${AGENT_TASK_WORK}/conflicts")"
+    fi
+    if [ "$argument" = "resume" ] || [ "${GO_ON:-false}" = "true" ]; then
+        if [ ! -s "$history" ]; then unknown=1; fi
+        if nothing_to_go_by; then
+            printf '\n### The failed checks can'"'"'t be read\n\nNo fix was started. Start the task again once this can be read:\n%s\n' \
+                "$(cat "${AGENT_TASK_WORK}/checks/unavailable.md")" >> "$history"
+            response="STOPPED"
+            return
+        fi
+        if [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
+            wrong="$(tail -n +2 "$review")"
+        elif [ -d "${AGENT_TASK_WORK}/checks" ]; then
+            wrong="$(failed_checks "${AGENT_TASK_WORK}/checks")"
+        fi
+        if [ -n "$conflicts" ]; then wrong="${conflicts}"$'\n\n'"${wrong}"; fi
+        if [ -n "$wrong" ] || [ -s "$corrected" ]; then
+            response="fix"
+            return
+        fi
+        response="check"
+        return
+    fi
+    response="write"
+}
+
+op_write() {
     rm -f "$stopped" "$cause"
     writing_since="$SECONDS"
     ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests, and ${summary}. For a bug also ${cause}.
 If the task can't be done as it is, write only ${stopped}.
 
 ${conflicts}"
-    # A git repository that the writer left behind is no change.
     "$AGENT_TASK_LEFTOVERS"
     give_up_twice
     forget_red
-    # One ran out of time with one of three tests red and called that a task that can't be done. 32 minutes of
-    # work were thrown away, which the next stages could have finished.
     if [ -s "$stopped" ] && [ -s "$red" ]; then
         echo "=== The change isn't finished and goes on to the others"
         printf '\nThe writer ended with red tests and left this:\n%s\n' "$(cat "$stopped")" >> "$summary"
@@ -1133,100 +1202,128 @@ ${conflicts}"
     fi
     if [ -s "$stopped" ]; then
         echo "=== The task can't be done as it is"
-        # Nothing half-done goes on.
         git read-tree --reset -u "$base"
         git clean --force -d --quiet
         printf '\n### The task has to change first\n\n%s\n' "$(cat "$stopped")" >> "$history"
-        echo STOPPED > "${AGENT_TASK_WORK}/verdict"
-        exit 0
+        response="STOPPED"
+        return
     fi
     if untouched; then
         echo "=== The writer changed nothing"
         printf '\n### The writer changed nothing\n\n%s\n' "$(cat "$summary" "$cause" 2> /dev/null || true)" >> "$history"
-        echo FAIL | tee "${AGENT_TASK_WORK}/verdict" > "$review"
+        echo FAIL > "$review"
         echo "No file of the project has changed, so nothing of the task is done." >> "$review"
-        exit 0
+        response="FAIL"
+        return
     fi
-fi
-fixes=0
-not_counted=0
-corrections=0
-only_linters=""
-taken_back=""
-# "now" in the one fix that is only for the proof of a bug fix, and then "over".
-proving=""
-while true; do
+    response="check"
+}
+
+op_fix() {
+    local argument="${1:-}" feature="" broken=""
+    if [ "$argument" = "proof" ]; then proving="now"; fi
     if [ -s "$corrected" ]; then
         add_all
         before="$(git write-tree)"
         git apply --index "$corrected"
+        correction_pending=1
         printf '\n### Corrected by Clippy itself\n\n```diff\n%s\n```\n' "$(head -c 20000 "$corrected")" >> "$history"
     fi
     if [ -z "$wrong" ] && [ -s "$corrected" ]; then
-        # Nothing is left for a session.
         echo "=== Clippy has corrected the rest by itself"
-        corrections=$((corrections + 1))
         echo "Nobody wrote this fix. It is what Clippy itself suggests and can apply." > "$answers"
-    elif [ -n "$wrong" ]; then
-        if [ "$proving" != "now" ]; then fixes=$((fixes + 1)); fi
-        add_all
-        if [ ! -s "$corrected" ]; then before="$(git write-tree)"; fi
-        began="$(mktemp)"
-        fixing_since="$SECONDS"
-        feature=""
-        if taken_for_a_feature; then feature=1; fi
-        rm -f "$answers"
-        if [ -e "$summary" ]; then cp "$summary" "${summary}.before"; fi
-        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong or wants more than the task. If a finding is about what an earlier fix added, don't add one more condition: take it out, or replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
+        response="check"
+        return
+    fi
+    if [ -z "$wrong" ]; then
+        response="check"
+        return
+    fi
+    add_all
+    if [ ! -s "$corrected" ]; then before="$(git write-tree)"; fi
+    began="$(mktemp)"
+    fixing_since="$SECONDS"
+    if taken_for_a_feature; then feature=1; fi
+    rm -f "$answers"
+    if [ -e "$summary" ]; then cp "$summary" "${summary}.before"; fi
+    ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong or wants more than the task. If a finding is about what an earlier fix added, don't add one more condition: take it out, or replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
 
 ${wrong}${taken_back}"
+    add_all
+    after="$(git write-tree)"
+    if [ "$after" = "$before" ]; then
+        ask_for_an_edit
         add_all
         after="$(git write-tree)"
-        if [ "$after" = "$before" ]; then
-            ask_for_an_edit
-            add_all
-            after="$(git write-tree)"
-        fi
-        # A fix names the cause of a mistake that the change itself made. That doesn't turn the task into a bug
-        # fix, which could never be proven: the reviewer of the fix still decides that from the task.
-        if [ -n "$feature" ]; then rm -f "$cause"; fi
-        printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
-        stop_for_far_over
-        broken="$(broken_by_the_fix "$after")"
-        if [ "$after" = "$before" ] && ! worth_a_review; then
-            echo "=== The fix changed nothing"
-            printf '\n### The fix changed nothing\n' >> "$history"
-            writer=""
-            after=""
-        # Who looks only for what was wrong before finds nothing of it in a change that is gone, and an empty one passes.
-        elif [ "$after" != "$before" ] && git diff --cached --quiet "$AGENT_TASK_SINCE"; then
-            take_back "it threw the whole change away, and nothing of the task was done after it." "Correct the change that is there."
-        elif [ -n "$broken" ]; then
-            take_back "these tests passed before and were red after it:
+    fi
+    if [ -n "$feature" ]; then rm -f "$cause"; fi
+    printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
+    if stop_for_far_over; then
+        response="STOPPED"
+        return
+    fi
+    broken="$(broken_by_the_fix "$after")"
+    if [ "$after" = "$before" ] && ! worth_a_review; then
+        echo "=== The fix changed nothing"
+        printf '\n### The fix changed nothing\n' >> "$history"
+        writer=""
+        after=""
+    elif [ "$after" != "$before" ] && git diff --cached --quiet "$AGENT_TASK_SINCE"; then
+        take_back "it threw the whole change away, and nothing of the task was done after it." "Correct the change that is there."
+    elif [ -n "$broken" ]; then
+        take_back "these tests passed before and were red after it:
 $broken" "Fix one finding after the other and run these tests after each. If one can't be fixed without breaking them, leave the code as it is there and write why."
-        fi
-        # The code is as it was before the fix.
-        if [ -z "$after" ]; then
-            # Nothing was wrong with this code but the proof, and that is still missing.
-            if [ "$proving" = "now" ]; then break; fi
-            if no_more_fixes; then
-                { echo FAIL; echo "$wrong"; } > "$review"
-                still_not_right
-            fi
-            continue
-        fi
-        taken_back=""
     fi
-    check "$before" "${wrong:-${before:+Clippy rejected the lines that this replaces.}}"
+    if [ -z "$after" ]; then
+        fail_writes_review=1
+        response="unchanged"
+        return
+    fi
+    taken_back=""
+    response="check"
+}
+
+op_check() {
+    local argument="${1:-}" what apply_correction=""
+    fail_writes_review=""
+    if [ "$argument" = "correction" ] && [ -s "$corrected" ] && [ -z "$correction_pending" ]; then apply_correction=1; fi
+    correction_pending=""
+    if [ -n "$apply_correction" ]; then
+        add_all
+        before="$(git write-tree)"
+        git apply --index "$corrected"
+        printf '\n### Corrected by Clippy itself\n\n```diff\n%s\n```\n' "$(head -c 20000 "$corrected")" >> "$history"
+        echo "=== Clippy has corrected the rest by itself"
+        echo "Nobody wrote this fix. It is what Clippy itself suggests and can apply." > "$answers"
+    fi
+    what="${wrong:-${before:+Clippy rejected the lines that this replaces.}}"
+    check "$before" "$what"
     if [ -n "$unrelated" ]; then
-        echo "=== A test fails that the change doesn't break"
-        exit 0
+        response="UNRELATED"
+        return
     fi
-    if [ "$(head -n 1 "$review")" = "PASS" ]; then
-        missing="$(no_proof)"
-        # Seven of the 32 red runs of a day ended here. The writer had not heard of it, unless it took the task for a
-        # bug itself, and a round without proof gets no second one.
-        if [ -z "$missing" ] || [ -n "$proving" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ] || left_to_a_person; then break; fi
+    if [ -n "$proving" ] && [ "$check_outcome" != "pass" ]; then proving="over"; fi
+    case "$check_outcome" in
+        pass) wrong=""; response="pass" ;;
+        correction) wrong=""; response="correction" ;;
+        lint) wrong="$(tail -n +2 "$review" | sed '/./,$!d')"; response="lint" ;;
+        *) wrong="$(tail -n +2 "$review" | sed '/./,$!d')"; response="findings" ;;
+    esac
+}
+
+op_proof() {
+    local argument="${1:-}" missing
+    missing="$(no_proof)"
+    if [ -z "$missing" ]; then
+        response="PASS"
+        return
+    fi
+    if left_to_a_person; then
+        printf '\n### No test was seen to fail\n\nOnly tests of Rust are recorded, and this change has no code of the app. Whoever merges it has to look whether its tests prove it.\n' >> "$history"
+        response="PASS"
+        return
+    fi
+    if [ "$argument" = "offer" ] && [ -z "$proving" ] && [ "$SECONDS" -lt "${LAST_FIX:-2700}" ]; then
         echo "=== Nothing is wrong, and the writer is asked once for the proof"
         printf '\n### The proof is missing, so the writer is asked for it once\n' >> "$history"
         proving="now"
@@ -1235,30 +1332,50 @@ $broken" "Fix one finding after the other and run these tests after each. If one
 ${missing}
 
 ${how_to_prove}"
-        continue
+        response="fix"
+        return
     fi
-    if [ -n "$proving" ]; then proving="over"; fi
-    # The change is right and a lint is left over. Five second rounds ended there after 8 to 21 minutes, and the
-    # next run began with the whole change again. Three times at most, for a lint that the model can't solve.
-    if [ "$fixes" -gt 0 ] && [ -n "$only_linters" ] && [ "$not_counted" -lt 3 ]; then not_counted=$((not_counted + 1)); fi
-    wrong="$(tail -n +2 "$review" | sed '/./,$!d')"
-    # A correction without a session costs no fix, but it can't go on without end. Without a correction either, the
-    # next look would be at the same code.
-    if [ -z "$wrong" ]; then
-        if [ ! -s "$corrected" ] || [ "$corrections" -ge 3 ]; then still_not_right; fi
-        continue
-    fi
-    if no_more_fixes; then still_not_right; fi
-    # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
-    if [ "$fixes" = 2 ]; then writer=""; fi
-done
-if [ -n "$missing" ] && left_to_a_person; then
-    printf '\n### No test was seen to fail\n\nOnly tests of Rust are recorded, and this change has no code of the app. Whoever merges it has to look whether its tests prove it.\n' >> "$history"
-elif [ -n "$missing" ]; then
     echo "=== Nothing is wrong, but nothing proves that the bug is fixed"
     printf '\n### No proof of the bug fix\n\n%s\n' "$missing" | tee -a "$history"
-    echo UNPROVEN > "${AGENT_TASK_WORK}/verdict"
-    exit 0
-fi
-echo "=== Nothing is wrong any more"
-echo PASS > "${AGENT_TASK_WORK}/verdict"
+    response="UNPROVEN"
+}
+
+op_budget() {
+    if [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]; then response="closed"; else response="open"; fi
+}
+
+op_fail() {
+    local count="${1:-0}"
+    echo "=== Still not right after ${count} fixes"
+    if [ -n "$fail_writes_review" ]; then
+        { echo FAIL; echo "$wrong"; } > "$review"
+    fi
+    response="FAIL"
+}
+
+op_fresh_writer() {
+    writer=""
+    response=""
+}
+
+op_finish() {
+    echo "$1" > "${AGENT_TASK_WORK}/verdict"
+    response="$1"
+}
+
+while IFS=' ' read -r operation argument || [ -n "${operation:-}" ]; do
+    response=""
+    case "$operation" in
+        begin) op_begin "$argument" </dev/null 3>&- ;;
+        write) op_write </dev/null 3>&- ;;
+        fix) op_fix "$argument" </dev/null 3>&- ;;
+        check) op_check "$argument" </dev/null 3>&- ;;
+        proof) op_proof "$argument" </dev/null 3>&- ;;
+        budget) op_budget </dev/null 3>&- ;;
+        fail) op_fail "$argument" </dev/null 3>&- ;;
+        fresh_writer) op_fresh_writer </dev/null 3>&- ;;
+        finish) op_finish "$argument" </dev/null 3>&- ;;
+        *) echo "unknown operation ${operation}" >&2; exit 1 ;;
+    esac
+    printf '%s\n' "$response" >&3
+done

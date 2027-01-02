@@ -44,13 +44,14 @@ jobs:
       - name: Install the test runner
         run: |
           python3 -m venv "${RUNNER_TEMP}/runner"
-          "${RUNNER_TEMP}/runner/bin/pip" install --quiet --require-hashes --requirement script/tests/requirements.txt
+          "${RUNNER_TEMP}/runner/bin/pip" install --quiet --require-hashes --requirement script/tests/requirements.txt --requirement script/agent-requirements.txt
 
       # Side by side: one after another they take longer than this job may. Most of their time is spent
       # waiting for the programs that they start, so more processes run than the machine has cores.
       - name: Test the scripts
         env:
           AGENT_SCRUB_TEST: "1"
+          AGENT_FACTORY_PYTHON: ${{ runner.temp }}/runner/bin/python
         run: >-
           "${RUNNER_TEMP}/runner/bin/python" -B -m pytest -p no:cacheprovider --durations=10 --dist worksteal -n 8 script/tests
 

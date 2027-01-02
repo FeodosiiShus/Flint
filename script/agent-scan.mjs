@@ -2,7 +2,8 @@
 // public, and so is every artifact of it. What gets uploaded is a copy that was made from the very bytes
 // that were searched, because the originals can change at any time.
 //
-// Usage: node script/agent-scan.mjs <folder> <folder for the copy>, with the key in MODEL_KEY. Without a
+// Usage: node script/agent-scan.mjs <folder> <folder for the copy>, with the keys in OPENCODE_API_KEY,
+// COMMAND_CODE_KEY and AI_GATEWAY_API_KEY. Without a
 // clean copy it ends with an error, names the files and never shows the key.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,6 +13,12 @@ import { inflateSync } from "node:zlib";
 // The job log cuts long lines in the middle, so a part of the key counts too.
 const PART = 16;
 const BASE85 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+
+export function providerKeys(env) {
+  return ["OPENCODE_API_KEY", "COMMAND_CODE_KEY", "AI_GATEWAY_API_KEY"]
+    .map((name) => (env?.[name] ?? "").trim())
+    .filter(Boolean);
+}
 
 /** What to search for. Fails for a key that is missing, or so short that it says nothing. */
 export function partsOf(key) {
@@ -73,8 +80,10 @@ function read(path) {
  *
  * @returns the paths of the copies
  */
-export function screen(root, names, destination, key) {
-  const parts = partsOf(key);
+export function screen(root, names, destination, keys) {
+  const available = (Array.isArray(keys) ? keys : []).map((key) => (key ?? "").trim()).filter(Boolean);
+  if (available.length === 0) throw new Error("there is no key to search for, or it is too short");
+  const parts = available.flatMap((key) => partsOf(key));
   const found = (bytes) => parts.some((part) => bytes.includes(part));
   const copies = [];
   const blocked = [];
@@ -117,7 +126,7 @@ export function screen(root, names, destination, key) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [folder, destination] = process.argv.slice(2);
   try {
-    screen(folder, readdirSync(folder), destination, process.env.MODEL_KEY);
+    screen(folder, readdirSync(folder), destination, providerKeys(process.env));
   } catch (error) {
     console.log(`::error::${error.message}`);
     process.exit(1);

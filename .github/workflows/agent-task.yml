@@ -44,7 +44,7 @@ on:
         type: choice
         options: [low, medium, high, xhigh, max]
       harness:
-        description: 'Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)'
+        description: "Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)"
         default: omp
         type: string
       pickup:
@@ -252,8 +252,6 @@ jobs:
       review_effort: ${{ inputs.review_effort || 'high' }}
       harness: ${{ inputs.harness || 'omp' }}
     secrets:
-      # Only the key of the provider of this model. Without it the run gets none, never the key of the other one:
-      # script/agent-task then says which secret is missing.
-      MODEL_KEY: >-
-        ${{ startsWith(inputs.model, 'commandcode/') && secrets.COMMAND_CODE_KEY
-        || !startsWith(inputs.model, 'commandcode/') && secrets.OPENCODE_API_KEY || '' }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}

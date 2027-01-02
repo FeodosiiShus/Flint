@@ -51,13 +51,16 @@ on:
       review_effort:
         type: string
       harness:
-        description: 'Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)'
+        description: "Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)"
         default: omp
         type: string
     secrets:
-      MODEL_KEY:
-        description: The key of the provider of the model
-        required: true
+      OPENCODE_API_KEY:
+        required: false
+      COMMAND_CODE_KEY:
+        required: false
+      AI_GATEWAY_API_KEY:
+        required: false
     outputs:
       branch:
         description: The branch with the change, empty if there is none
@@ -176,15 +179,22 @@ jobs:
           HARNESS: ${{ inputs.harness }}
         run: |
           bash "${RUNNER_TEMP}/pipeline/script/agent-install" bun@1.5.0 @ast-grep/cli@0.51.4 &
+          harness_pid=$!
           npm install --prefix "${RUNNER_TEMP}/live" @actions/artifact@6.3.1 &
+          live_pid=$!
+          (python3 -m venv "${RUNNER_TEMP}/factory" &&
+            "${RUNNER_TEMP}/factory/bin/pip" install --quiet --require-hashes --requirement "${RUNNER_TEMP}/pipeline/script/agent-requirements.txt") &
+          factory_pid=$!
           pipx install loq==0.2.0
           pipx install lizard==1.26.2
-          wait -n
-          wait -n
+          wait "$harness_pid"
+          wait "$live_pid"
+          wait "$factory_pid"
           bun --version
           ast-grep --version
           loq --version
           lizard --version
+          "${RUNNER_TEMP}/factory/bin/python" --version
 
       # For script/agent-checks, as in run-checks.yml. Without it only CI checks the size of crates.
       - name: Install tokei
@@ -252,13 +262,15 @@ jobs:
           CANDIDATE: candidate-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}-
           BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
           BLOCKED: blocked-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}
-          # Only to search for it in what is uploaded, see script/agent-scan.mjs.
-          MODEL_KEY: ${{ secrets.MODEL_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
         with:
           script: |
-            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE, CANDIDATE, BRANCH, BLOCKED, MODEL_KEY } = process.env;
+            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE, CANDIDATE, BRANCH, BLOCKED } = process.env;
             const { DefaultArtifactClient } = await import(`${RUNNER_TEMP}/live/node_modules/@actions/artifact/lib/artifact.js`);
             const { live } = await import(`${RUNNER_TEMP}/pipeline/script/agent-live.mjs`);
+            const { providerKeys } = await import(`${RUNNER_TEMP}/pipeline/script/agent-scan.mjs`);
             await live(github, new DefaultArtifactClient(), {
               ...context.repo,
               name: ARTIFACT,
@@ -268,7 +280,7 @@ jobs:
               since: SINCE,
               candidate: CANDIDATE,
               branch: BRANCH,
-              key: MODEL_KEY,
+              keys: providerKeys(process.env),
               staging: `${RUNNER_TEMP}/live-upload`,
               blocked: BLOCKED,
             });
@@ -279,7 +291,10 @@ jobs:
           # Claude Code sends its requests to OpenCode Go, not to Anthropic:
           # https://opencode.ai/docs/console/harnesses/claude-code/
           ANTHROPIC_BASE_URL: https://opencode.ai/inference/go/anthropic
-          ANTHROPIC_AUTH_TOKEN: ${{ secrets.MODEL_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ inputs.harness == 'claude' && secrets.OPENCODE_API_KEY || '' }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           # Subagents and background work ask for these names, so they use the chosen model too.
           ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
           ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
@@ -297,6 +312,7 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "480000"
           BASH_MAX_TIMEOUT_MS: "900000"
           CLIPPY_BUILD: ${{ runner.temp }}/clippy
+          AGENT_FACTORY_PYTHON: ${{ runner.temp }}/factory/bin/python
           DYLINT_BUILD: ${{ runner.temp }}/dylint
           MOST_FIXES: ${{ inputs.round == '1' && '3' || '2' }}
           MODEL: ${{ inputs.model }}
@@ -335,7 +351,9 @@ jobs:
         # Without the scripts nothing of the model has run, so there is nothing to search.
         if: ${{ !cancelled() && steps.pipeline.outcome == 'success' }}
         env:
-          MODEL_KEY: ${{ secrets.MODEL_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
         run: |
           node "${RUNNER_TEMP}/pipeline/script/agent-scan.mjs" "${RUNNER_TEMP}/agent-task" "${RUNNER_TEMP}/upload" |
             tee "${RUNNER_TEMP}/blocked-reason"

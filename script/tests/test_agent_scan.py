@@ -11,6 +11,11 @@ from script_loader import SCRIPT_DIRECTORY
 
 # A synthetic canary: no real key is near these tests.
 KEY = "sk-canary-0123456789-abcdefghijklmnopqrstuvwxyz"
+PROVIDERS = {
+    "OPENCODE_API_KEY": KEY,
+    "COMMAND_CODE_KEY": "sk-command-canary-0123456789-abcdefghij",
+    "AI_GATEWAY_API_KEY": "sk-vercel-canary-0123456789-abcdefghij",
+}
 WORKFLOW = SCRIPT_DIRECTORY.parent / ".github/workflows/agent-task-round.yml"
 
 
@@ -44,14 +49,16 @@ class AgentScanTest(unittest.TestCase):
         (self.work / "runs").mkdir(parents=True)
         (self.work / "runs/1.log").write_text("Привет 🙂 sk-canary-01234 is too short to be a part\n")
 
-    def scan(self, key=KEY):
+    def scan(self, keys=None):
         """Runs the step of the workflow that the upload of the work folder depends on."""
         (self.root / "pipeline").mkdir(exist_ok=True)
         if not (self.root / "pipeline/script").exists():
             (self.root / "pipeline/script").symlink_to(SCRIPT_DIRECTORY)
         script = textwrap.dedent(step("Search what is uploaded for the key of the model").split("        run: |\n")[1])
         summary = self.root / "summary"
-        environment = os.environ | {"RUNNER_TEMP": str(self.root), "GITHUB_STEP_SUMMARY": str(summary), "MODEL_KEY": key}
+        environment = {name: value for name, value in os.environ.items() if name not in PROVIDERS}
+        environment |= {"RUNNER_TEMP": str(self.root), "GITHUB_STEP_SUMMARY": str(summary)}
+        environment |= keys if keys is not None else {"OPENCODE_API_KEY": KEY}
         ran = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env=environment, capture_output=True, text=True, timeout=60)
         self.summary = summary.read_text() if summary.exists() else ""
         upload = self.root / "upload"
@@ -94,7 +101,7 @@ class AgentScanTest(unittest.TestCase):
                 subprocess.run(["rm", "-rf", str(repository)], check=True)
                 write(path)
                 (self.work / "history.md").write_text("### Review: PASS\n")
-                ran = self.scan(key)
+                ran = self.scan({"OPENCODE_API_KEY": key})
                 said = ran.stdout + ran.stderr
                 self.assertNotEqual(ran.returncode, 0, said)
                 self.assertIn(path.name, said)
@@ -110,12 +117,36 @@ class AgentScanTest(unittest.TestCase):
         self.assertNotIn(KEY[:20], ran.stdout + ran.stderr)
 
     def test_without_a_key_to_search_for_nothing_passes(self):
-        for name, key in [("missing", ""), ("blank", " \n"), ("too short to say anything", "a")]:
+        cases = [
+            ("missing", {}),
+            ("blank", {"OPENCODE_API_KEY": " \n", "COMMAND_CODE_KEY": "", "AI_GATEWAY_API_KEY": "  "}),
+            ("too short to say anything", {"OPENCODE_API_KEY": "a"}),
+        ]
+        for name, keys in cases:
             with self.subTest(name):
-                ran = self.scan(key)
+                ran = self.scan(keys)
                 self.assertNotEqual(ran.returncode, 0)
                 self.assertIn("there is no key to search for", ran.stdout)
                 self.assertEqual(self.copied, [])
+
+    def test_each_provider_key_blocks_the_upload(self):
+        for name, canary in PROVIDERS.items():
+            with self.subTest(name):
+                path = self.work / "contaminated.log"
+                path.write_text(f"Bearer {canary}\n")
+                ran = self.scan({name: canary})
+                said = ran.stdout + ran.stderr
+                self.assertNotEqual(ran.returncode, 0, said)
+                self.assertIn(path.name, said)
+                self.assertNotIn(canary[:20], said)
+                self.assertNotIn(canary[-20:], said)
+                self.assertEqual((self.copied, self.summary), ([], ""))
+                path.unlink()
+
+    def test_absent_and_blank_provider_keys_are_skipped(self):
+        ran = self.scan({"OPENCODE_API_KEY": KEY, "COMMAND_CODE_KEY": "", "AI_GATEWAY_API_KEY": " \n"})
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(self.copied, ["runs/1.log"])
 
     def test_only_a_searched_copy_is_uploaded(self):
         upload = step("Upload the patch")
