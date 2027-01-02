@@ -1,5 +1,4 @@
 use super::changes_view::{InspectorPathMenu, extend_inspector_path_menu};
-use super::file_diff_sync::FileSync;
 use super::messages::message;
 use super::*;
 use editor::{
@@ -8,20 +7,20 @@ use editor::{
 use gpui::WeakEntity;
 use language::{Point, language_settings::SoftWrap};
 
-impl Inspector {
-    pub(super) fn render_file(&self, tab: &FileTab, cx: &mut Context<Self>) -> AnyElement {
-        let copy_path = tab.path.clone();
-        let flint_path = tab.path.clone();
-        let folder = tab
+impl FileTab {
+    pub(super) fn render_file(&self, panel: &Inspector, cx: &mut Context<Inspector>) -> AnyElement {
+        let copy_path = self.path.clone();
+        let flint_path = self.path.clone();
+        let folder = self
             .path
             .parent()
-            .map(|parent| relative_path(parent, &self.directory))
-            .filter(|folder| !folder.is_empty());
-        let change = self
+            .map(|parent| relative_path(parent, &panel.directory));
+        let folder = folder.filter(|folder| !folder.is_empty());
+        let change = panel
             .changes
             .iter()
-            .find(|change| change.diff.path.as_path() == tab.path.as_path());
-        let editor = match &tab.content {
+            .find(|change| change.diff.path == self.path);
+        let editor = match &self.content {
             FileContent::Loaded { editor, .. } => Some(editor),
             FileContent::Loading
             | FileContent::Image(_)
@@ -30,16 +29,16 @@ impl Inspector {
         };
         let actions = {
             let mut actions = h_flex().flex_none().items_center().gap(px(2.));
-            if change.is_some() {
-                if let Some(editor) = editor {
-                    actions = actions
-                        .child(div().flex_none().child(self.change_controls(editor, cx)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(self.diff_style_controls(editor, cx)),
-                        );
-                }
+            if change.is_some()
+                && let Some(editor) = editor
+            {
+                actions = actions
+                    .child(div().flex_none().child(panel.change_controls(editor, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(panel.diff_style_controls(editor, cx)),
+                    );
             }
             actions.child(
                 h_flex()
@@ -78,7 +77,7 @@ impl Inspector {
             .overflow_hidden()
             .items_center()
             .gap(px(8.))
-            .child(file_icon(&tab.path, cx))
+            .child(file_icon(&self.path, cx))
             .child(
                 div()
                     .debug_selector(|| "inspector-file-name".into())
@@ -86,7 +85,7 @@ impl Inspector {
                     .flex_shrink(1.)
                     .overflow_hidden()
                     .child(
-                        Label::new(file_name(&tab.path))
+                        Label::new(file_name(&self.path))
                             .size(LabelSize::Default)
                             .truncate(),
                     ),
@@ -126,10 +125,10 @@ impl Inspector {
             .gap(px(8.))
             .child(title)
             .child(actions);
-        let body = match &tab.content {
+        let body = match &self.content {
             FileContent::Loading => div()
                 .size_full()
-                .when(self.loading.placeholder_visible(), |this| {
+                .when(panel.loading.placeholder_visible(), |this| {
                     this.child(loading_message("Loading…"))
                 })
                 .into_any_element(),
@@ -162,53 +161,26 @@ impl Inspector {
             .into_any_element()
     }
 
-    pub(super) fn sync_file_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for index in 0..self.tabs.len() {
-            let Some(tab) = self.tabs.get(index) else {
-                continue;
-            };
-            let path = tab.path.clone();
-            let action = tab.sync_action(&self.changes);
-            match action {
-                FileSync::Nothing => {}
-                FileSync::Replace(content) => self.set_content(&path, content, cx),
-                FileSync::ReadAgain => self.read_file_again(&path, window, cx),
-                FileSync::ApplyPlace => self.apply_file_place(&path, window, cx),
-                FileSync::SyncDiff { base, revision } => {
-                    let Some(tab) = self.tabs.get_mut(index) else {
-                        continue;
-                    };
-                    tab.sync_diff(&self.changes, base, revision, window, cx);
-                }
-            }
-        }
-    }
-
     pub(super) fn apply_file_place(
         &mut self,
-        path: &Path,
+        changes: &[ChangedFile],
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
-        let pending = self
-            .changes
+        let pending = changes
             .iter()
-            .find(|change| change.diff.path.as_path() == path)
-            .is_some_and(|change| change.state == DiffState::Pending);
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
-            return;
-        };
-        let Some(place) = tab.place else {
+            .any(|change| change.diff.path == self.path && change.state == DiffState::Pending);
+        let Some(place) = self.place else {
             return;
         };
         if pending && matches!(place, FileTabPlace::FirstChange) {
             return;
         }
-        let Some(place) = tab.place.take() else {
+        let Some(place) = self.place.take() else {
             return;
         };
-        let FileContent::Loaded { editor, .. } = &tab.content else {
-            tab.place = Some(place);
+        let FileContent::Loaded { editor, .. } = &self.content else {
+            self.place = Some(place);
             return;
         };
         let editor = editor.clone();

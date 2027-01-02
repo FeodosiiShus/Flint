@@ -83,7 +83,12 @@ impl Inspector {
                 cx,
             );
         }
-        self.sync_file_diffs(window, cx);
+        for index in 0..self.tabs.len() {
+            if let Some(tab) = self.tabs.get_mut(index) {
+                let action = tab.sync_file_diffs(&self.changes, window, cx);
+                action.apply(&tab.path.clone(), self, window, cx);
+            }
+        }
         cx.notify();
     }
 }
