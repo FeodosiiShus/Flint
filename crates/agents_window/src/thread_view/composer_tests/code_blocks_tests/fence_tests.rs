@@ -251,7 +251,7 @@ async fn the_code_of_a_block_has_the_colours_of_its_language(cx: &mut TestAppCon
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     let colored = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            crate::typing::code_blocks::colored(&view.composer, cx)
+            message_code_blocks::colored(&view.composer, cx)
         })
     };
     type_text("fn outside ```rust", cx);

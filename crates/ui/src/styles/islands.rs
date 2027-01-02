@@ -1,7 +1,7 @@
+use background_image::PictureFrame;
 use gpui::{Bounds, Corners, Hsla, canvas};
 use theme::UiDensity;
 
-use super::background_image::paint_layer_picture;
 use crate::prelude::*;
 use crate::{
     BAR_TINT, BackgroundImageArea, BackgroundImageLayers, BackgroundImageTarget,
@@ -110,13 +110,14 @@ fn paint_frame_glass(
         BackgroundImageLayers::layer(window_id, BackgroundImageTarget::EditorAndTools, cx)
     {
         let area = window_background_image_area(window);
-        paint_layer_picture(
-            layer,
+        layer.paint_picture(
             &layer.blurred,
             frame_image_opacity(layer.opacity),
-            bounds,
-            area,
-            corner_radii,
+            PictureFrame {
+                bounds,
+                area,
+                corner_radii,
+            },
             window,
         );
     }
@@ -248,13 +249,14 @@ fn paint_fading_island_cover(
         let area = window_background_image_area(window);
         let picture_left_under_cover = layer.opacity * (1. - strength);
         let opacity = layer.opacity * strength / (1. - picture_left_under_cover);
-        paint_layer_picture(
-            layer,
+        layer.paint_picture(
             &layer.image,
             opacity,
-            bounds,
-            area,
-            Corners::default(),
+            PictureFrame {
+                bounds,
+                area,
+                corner_radii: Corners::default(),
+            },
             window,
         );
     }
