@@ -100,6 +100,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      # The annotations of a failed check whose log can't be read.
+      checks: read
     env:
       # Whether there is a change already that nobody told how to go on.
       GO_ON: ${{ inputs.go_on || inputs.round != '1' || (inputs.ref != 'main' && inputs.task == '') }}
@@ -219,26 +221,8 @@ jobs:
           fi
           if [ "$GO_ON" = "true" ]; then
             if [ -z "$ISSUE$TASK" ]; then printf '# Finish the change of %s\n' "$REF" >> "${RUNNER_TEMP}/task.md"; fi
-            # GitHub also lists runs that never started, and one that was stopped counts as cancelled.
-            # "Checks result" only repeats that another job failed.
-            failed=""
-            for run in $(gh run list --workflow checks.yml --commit "$HEAD" --limit 10 --json databaseId --jq '.[].databaseId'); do
-              failed="$(gh run view "$run" --json jobs --jq '
-                .jobs[] | select(.conclusion == "failure" and .name != "Checks result") | "\(.databaseId) \(.name)"')"
-              if [ -n "$failed" ]; then break; fi
-            done
-            while read -r job name; do
-              if [ -z "$job" ]; then continue; fi
-              mkdir -p "${RUNNER_TEMP}/agent-task/checks"
-              # script/agent-task tells the model what they say.
-              # "gh run view --log-failed" refuses as long as another job of the run isn't done.
-              log="${RUNNER_TEMP}/agent-task/checks/${name//\//-}.log"
-              if ! gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${job}/logs" < /dev/null |
-                sed -E 's/^(\xEF\xBB\xBF)?[0-9]{4}-\S+Z //' > "$log"; then
-                echo "::warning::The log of the failed check \"${name}\" can't be read. The round goes on without it."
-                rm -f "$log"
-              fi
-            done <<< "$failed"
+            # script/agent-task tells the model what they say. This step comes after the pipeline is fetched.
+            "${RUNNER_TEMP}/pipeline/script/agent-ci-logs" "$HEAD" "${RUNNER_TEMP}/agent-task/checks"
           fi
           grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
 

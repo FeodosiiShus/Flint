@@ -1,5 +1,5 @@
 import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { CODE_RULES, messageText, ruleForCode } from "./code-rules.js";
 import { repositoryRoot } from "./git.js";
@@ -536,6 +536,24 @@ function renderReport(summary, delta) {
   return `${lines.join("\n")}\n`;
 }
 
+async function publish(text) {
+  process.stdout.write(text);
+  if (process.env.GITHUB_STEP_SUMMARY !== undefined && process.env.GITHUB_STEP_SUMMARY !== "") {
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, text);
+  }
+}
+
+// For `--report`: CI skips a linter whose inputs didn't change, and `main` may have no count yet.
+function reportOptions(options) {
+  const missing = options.inputs.filter((input) => !existsSync(input)).map((input) => path.basename(input));
+  const baseline = options.baselinePath;
+  return {
+    ...options,
+    missing,
+    baselinePath: baseline !== null && existsSync(baseline) ? baseline : null,
+  };
+}
+
 async function baselineTotal(baselinePath) {
   let text;
   try {
@@ -558,12 +576,17 @@ async function baselineTotal(baselinePath) {
 function parseArguments(argv) {
   let jsonPath = null;
   let baselinePath = null;
+  let report = false;
   const inputs = [];
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--") {
       inputs.push(...argv.slice(index + 1));
       break;
+    }
+    if (argument === "--report") {
+      report = true;
+      continue;
     }
     if (argument === "--json" || argument === "--compare") {
       index += 1;
@@ -582,11 +605,18 @@ function parseArguments(argv) {
     }
     inputs.push(argument);
   }
-  return { jsonPath, baselinePath, inputs };
+  return { jsonPath, baselinePath, report, inputs };
 }
 
 export async function runAllViolations(argv, stdin = process.stdin) {
-  const options = parseArguments(argv);
+  let options = parseArguments(argv);
+  if (options.report) {
+    options = reportOptions(options);
+    if (options.missing.length > 0) {
+      await publish(`No table of code rule violations: this run has no ${options.missing.join(", ")}.\n`);
+      return 0;
+    }
+  }
   const root = await workspaceRoot(process.cwd());
   const metadata = await readMetadata(root);
   const packages = memberPackages(root, metadata);
@@ -603,10 +633,7 @@ export async function runAllViolations(argv, stdin = process.stdin) {
   const previous = options.baselinePath === null ? null : await baselineTotal(options.baselinePath);
   const delta = previous === null ? null : summary.places - previous;
   const report = renderReport(summary, delta);
-  process.stdout.write(report);
-  if (process.env.GITHUB_STEP_SUMMARY !== undefined && process.env.GITHUB_STEP_SUMMARY !== "") {
-    await appendFile(process.env.GITHUB_STEP_SUMMARY, report);
-  }
+  await publish(report);
   if (options.jsonPath !== null) {
     const entries = [
       ...findings.map((finding) => ({
@@ -629,5 +656,5 @@ export async function runAllViolations(argv, stdin = process.stdin) {
     ];
     await writeFile(options.jsonPath, `${JSON.stringify(entries, null, 2)}\n`);
   }
-  return summary.places === 0 ? 0 : 1;
+  return options.report || summary.places === 0 ? 0 : 1;
 }

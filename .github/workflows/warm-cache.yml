@@ -104,7 +104,18 @@ jobs:
         run: cargo check --locked --package zed --package cli
 
       - name: Run clippy
+        env:
+          CODE_RULES_MESSAGES: ${{ runner.temp }}/clippy.json
         run: script/check-code-rules cargo clippy --locked --workspace
+
+      - name: Keep what the linter said
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-main-clippy
+          path: ${{ runner.temp }}/clippy.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
 
       - name: Save the build
         uses: ./.github/actions/save-build
@@ -133,7 +144,18 @@ jobs:
           start-fresh: ${{ env.START_FRESH }}
 
       - name: Run clippy on the code for macOS
+        env:
+          CODE_RULES_MESSAGES: ${{ runner.temp }}/clippy-macos.json
         run: script/clippy-for-macos
+
+      - name: Keep what the linter said
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-main-clippy-macos
+          path: ${{ runner.temp }}/clippy-macos.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
 
       - name: Save the build
         uses: ./.github/actions/save-build
@@ -200,7 +222,18 @@ jobs:
         run: script/install-dylint
 
       - name: Run our lints on every crate
+        env:
+          CODE_RULES_MESSAGES: ${{ runner.temp }}/dylint.json
         run: script/lint-own-rules
+
+      - name: Keep what the linter said
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-main-dylint
+          path: ${{ runner.temp }}/dylint.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
 
       - name: Compile the custom lint UI tests
         working-directory: tooling/lints
@@ -212,3 +245,44 @@ jobs:
           cache-key: linux-dylint
           build-key: ${{ steps.setup.outputs.build-key }}
           build-paths: ${{ steps.setup.outputs.build-paths }}
+
+  # What pull requests compare their count of all violations with.
+  code-rules-main:
+    name: code-rules-main
+    needs:
+      - linux-check
+      - macos-check
+      - linux-dylint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download what the linters said
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: code-rules-main-*
+          path: ${{ runner.temp }}/code-rules
+          merge-multiple: true
+
+      - name: Count all code rule violations
+        run: >-
+          script/check-code-rules --all --report
+          "${RUNNER_TEMP}/code-rules/clippy.json"
+          "${RUNNER_TEMP}/code-rules/clippy-macos.json"
+          "${RUNNER_TEMP}/code-rules/dylint.json"
+          --json "${RUNNER_TEMP}/code-rules-main.json"
+
+      - name: Keep the count of main
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-main
+          path: ${{ runner.temp }}/code-rules-main.json
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: error

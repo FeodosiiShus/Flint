@@ -463,7 +463,16 @@ failed_checks() {
             printf 'What went wrong:\n\n%s\n' "$short"
         fi
     done
+    if [ -s "$1/unavailable.md" ]; then
+        printf '\nNothing could be read of these failed checks:\n%s\n' "$(cat "$1/unavailable.md")"
+    fi
     rm -f "$plain"
+}
+
+# CI failed, and there is nothing that a fix could go by: neither a log nor a finding of a review or a conflict.
+nothing_to_go_by() {
+    [ -s "${AGENT_TASK_WORK}/checks/unavailable.md" ] && [ ! -s "${AGENT_TASK_WORK}/conflicts" ] &&
+        [ "$(head -n 1 "$review" 2> /dev/null)" != "FAIL" ] && ! compgen -G "${AGENT_TASK_WORK}/checks/*.log" > /dev/null
 }
 
 save() {
@@ -849,6 +858,12 @@ if [ "${GO_ON:-false}" = "true" ]; then
     # A branch without notes of an earlier round: no writer has named a cause, and no reviewer has said whether
     # this is a bug. The first reviewer needs the proof to judge it.
     if [ ! -s "$history" ]; then unknown=1; fi
+    if nothing_to_go_by; then
+        printf '\n### The failed checks can'"'"'t be read\n\nNo fix was started. Start the task again once this can be read:\n%s\n' \
+            "$(cat "${AGENT_TASK_WORK}/checks/unavailable.md")" >> "$history"
+        echo STOPPED > "${AGENT_TASK_WORK}/verdict"
+        exit 0
+    fi
     # It also says what CI said.
     if [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
         wrong="$(tail -n +2 "$review")"

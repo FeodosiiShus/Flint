@@ -43,7 +43,12 @@ fn set_changes(
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.changes = changes;
         inspector.sync_changes();
-        inspector.sync_file_diffs(window, cx);
+        for index in 0..inspector.tabs.len() {
+            if let Some(tab) = inspector.tabs.get_mut(index) {
+                let action = tab.sync_file_diffs(&inspector.changes, window, cx);
+                action.apply(&tab.path.clone(), inspector, window, cx);
+            }
+        }
         cx.notify();
     });
     cx.run_until_parked();
@@ -663,4 +668,19 @@ async fn right_clicking_a_file_tab_opens_its_menu(cx: &mut TestAppContext) {
     cx.run_until_parked();
     right_click_at(cx, "inspector-file-body");
     assert_bounds(cx, "MENU_ITEM-Copy");
+}
+
+#[gpui::test]
+async fn a_file_header_names_the_folder_it_is_in(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    open_file_in_panel(&inspector, "src/main.rs", cx);
+    draw(cx);
+    assert_bounds(cx, "inspector-file-folder");
+    open_file_in_panel(&inspector, "b.txt", cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-file-folder"));
 }

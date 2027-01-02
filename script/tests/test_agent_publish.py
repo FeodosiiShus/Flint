@@ -21,7 +21,7 @@ root = Path(os.environ["FAKE_GH"])
 path = next(argument for argument in arguments[1:] if argument.startswith(("repos/", "rate_limit")))
 scenario = json.loads((root / "scenario").read_text())
 # The requests that are made again and again, each with what goes wrong with it, in order.
-kind = next((kind for kind, part in {"artifacts": "/artifacts?", "jobs": "/jobs?", "checks": "/actions/runs/"}.items() if part in path), None)
+kind = next((kind for kind, part in {"artifacts": "/artifacts?", "jobs": "/jobs?", "checks": "/actions/runs/", "lookup": "/workflows/checks.yml/runs?"}.items() if part in path), None)
 if kind and not path.endswith("/zip"):
     with open(root / f"asked-{kind}", "a") as asked:
         asked.write(path + "\\n")
@@ -38,8 +38,13 @@ if path.endswith("/zip"):
 if path.endswith("/dispatches"):
     branch = next(argument[4:] for argument in arguments if argument.startswith("ref="))
     commit = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], capture_output=True, text=True).stdout[:40]
-    with open(root / "checked", "a") as checked:
-        checked.write(commit + "\\n")
+    post = scenario["post"]
+    if post != "refused":
+        with open(root / "checked", "a") as checked:
+            checked.write(commit + "\\n")
+    if post:
+        print("gh: Validation Failed (HTTP 422)" if post == "refused" else "gh: Bad Gateway (HTTP 502)", file=sys.stderr)
+        sys.exit(1)
     answer = {"workflow_run_id": len((root / "checked").read_text().splitlines())}
 elif "/artifacts?" in path:
     looks = root / "looks"
@@ -51,7 +56,16 @@ elif "/jobs?" in path:
     answer = {"jobs": [{"name": "issue-1 / Round 1 / Write the code", "status": "completed"} | scenario["work"],
                        {"name": "issue-1 / Round 1 / Push it and run the checks", "started_at": "2027-01-01T10:00:00Z"}]}
 elif "/workflows/checks.yml/runs?" in path:
-    answer = {"workflow_runs": scenario.get("passed", [])}
+    branch = subprocess.run(["git", "ls-remote", "origin"], capture_output=True, text=True).stdout
+    started = (root / "checked").read_text().split() if (root / "checked").exists() else []
+    # The runs that the dispatches started, for the commit that is asked for.
+    runs = [{"id": number, "status": "queued", "conclusion": None, "event": "workflow_dispatch",
+             "head_branch": next(line.split("refs/heads/")[1] for line in branch.splitlines() if line.startswith(commit) and "refs/heads/agent/" in line)}
+            for number, commit in enumerate(started, 1) if f"head_sha={commit}&" in path]
+    if scenario["post"] == "unseen":
+        runs = []
+    base = {"status": "completed", "conclusion": "success", "event": "workflow_dispatch", "head_branch": "agent/issue-1-7"}
+    answer = {"workflow_runs": runs + [base | run for run in scenario.get("passed", [])]}
 elif path == "rate_limit":
     answer = scenario["limit"]
 else:
@@ -105,7 +119,7 @@ class AgentPublishTest(unittest.TestCase):
             self.git("checkout", "--quiet", "main")
         (folder / "agent-task.patch").write_text(patch)
 
-    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None, push_errors=(), attempt="1", publish_only="", work=None):
+    def publish(self, conclusion="success", ref="main", status=0, passed=(), fetch_failures=0, wrong=None, pending=0, limit=None, push_errors=(), post=None, attempt="1", publish_only="", work=None):
         self.git("checkout", "--quiet", "--detach")
         clone = self.root / "clone"
         self.git("clone", "--quiet", str(self.origin), str(clone), cwd=self.root)
@@ -138,7 +152,7 @@ exec "{shutil.which('git')}" "$@"
         (programs / "sleep").chmod(0o755)
         (self.root / "scenario").write_text(json.dumps(
             {"artifacts": self.artifacts, "conclusion": conclusion, "passed": list(passed),
-             "wrong": wrong or {}, "pending": pending, "limit": limit, "work": work or {}}))
+             "wrong": wrong or {}, "pending": pending, "limit": limit, "post": post, "work": work or {}}))
         output = self.root / "output"
         output.touch()
         environment = os.environ | {
@@ -545,6 +559,39 @@ exec "{shutil.which('git')}" "$@"
                 self.setUp()
                 self.artifact(old, "old\n", verdict="PASS")
                 self.assertEqual(self.publish(attempt="2", **arguments)["artifact"], old)
+
+    def finished_branch(self):
+        self.setUp()
+        branch = self.commit("agent/issue-1-7", "code", "done 🙂\n")
+        self.git("checkout", "--quiet", "main")
+        self.artifact("agent-task-issue-1-1-1", start=branch, verdict="PASS")
+
+    def test_checks_that_run_already_are_joined_and_others_are_not(self):
+        cases = [
+            ("a queued run", {"status": "queued", "conclusion": None}, "41"),
+            ("a running one", {"status": "in_progress", "conclusion": None}, "41"),
+            ("a cancelled one", {"conclusion": "cancelled"}, "1"),
+            ("a red one", {"conclusion": "failure"}, "1"),
+            ("one of another branch", {"head_branch": "agent/other"}, "1"),
+            ("one of a pull request", {"event": "pull_request"}, "1"),
+        ]
+        for name, found, expected in cases:
+            with self.subTest(name):
+                self.finished_branch()
+                said = self.publish(ref="agent/issue-1-7", passed=[{"id": 41} | found])
+                self.assertEqual(said["checks"], expected)
+                self.assertEqual(len(self.checked), int(expected == "1"))
+
+    def test_a_dispatch_is_never_posted_twice_for_a_lost_answer(self):
+        self.finished_branch()
+        said = self.publish(ref="agent/issue-1-7", post="lost", wrong={"lookup": [None, "gh: Bad Gateway (HTTP 502)"]})
+        self.assertEqual((said["checks"], said["result"], len(self.checked)), ("1", "success", 1))
+        for post, words, accepted in (("unseen", "didn't answer", 1), ("refused", "GitHub refuses", 0)):
+            with self.subTest(post):
+                self.finished_branch()
+                self.assertEqual(self.publish(ref="agent/issue-1-7", post=post, status=1), {})
+                self.assertIn(words, self.said)
+                self.assertEqual(len(self.checked), accepted)
 
     def test_work_that_was_pushed_before_is_not_pushed_again(self):
         self.artifact("candidate-issue-1-1-1-1", "new\n")

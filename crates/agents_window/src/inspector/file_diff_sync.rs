@@ -12,13 +12,27 @@ pub(super) struct FileDiffSync {
     _diff_sync: Task<()>,
 }
 
-/// What syncing a tab's diff has to do next.
+/// What syncing a tab's diff leaves for the panel to do.
 pub(super) enum FileSync {
     Nothing,
     Replace(FileContent),
     ReadAgain,
-    ApplyPlace,
-    SyncDiff { base: FileTabBase, revision: u64 },
+}
+
+impl FileSync {
+    pub(super) fn apply(
+        self,
+        path: &Path,
+        inspector: &mut Inspector,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) {
+        match self {
+            Self::Nothing => {}
+            Self::Replace(content) => inspector.set_content(path, content, cx),
+            Self::ReadAgain => inspector.read_file_again(path, window, cx),
+        }
+    }
 }
 
 impl FileDiffSync {
@@ -74,10 +88,13 @@ impl FileDiffSync {
 }
 
 impl FileTab {
-    pub(super) fn sync_action(&self, changes: &[ChangedFile]) -> FileSync {
-        let change = changes
-            .iter()
-            .find(|change| change.diff.path.as_path() == self.path.as_path());
+    pub(super) fn sync_file_diffs(
+        &mut self,
+        changes: &[ChangedFile],
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) -> FileSync {
+        let change = changes.iter().find(|change| change.diff.path == self.path);
         if self.disk.is_deleted()
             && let Some(action) = self.deleted_action(change)
         {
@@ -86,28 +103,29 @@ impl FileTab {
         let FileContent::Loaded { .. } = &self.content else {
             return FileSync::Nothing;
         };
-        let base = self
-            .diff_sync
-            .target_base(desired_file_base(changes, &self.path));
+        let desired = desired_file_base(changes, &self.path);
+        let base = self.diff_sync.target_base(desired);
         let revision = self.diff_sync.revision();
         if !self.diff_sync.is_synced(&base, revision) {
-            return FileSync::SyncDiff { base, revision };
+            self.sync_diff(changes, base, revision, window, cx);
+        } else if self.place.is_some() {
+            self.apply_file_place(changes, window, cx);
         }
-        if self.place.is_some() {
-            FileSync::ApplyPlace
-        } else {
-            FileSync::Nothing
-        }
+        FileSync::Nothing
     }
 
     fn deleted_action(&self, change: Option<&ChangedFile>) -> Option<FileSync> {
-        let Some(change) = change else {
-            return Some(
-                self.failed_action(SharedString::new_static("The file no longer exists.")),
-            );
+        let note = match change {
+            Some(change) => deleted_note(change),
+            None => Some("The file no longer exists.".to_string()),
         };
-        if let Some(note) = deleted_note(change) {
-            return Some(self.failed_action(SharedString::from(note)));
+        if let Some(note) = note {
+            let note = SharedString::from(note);
+            let already = matches!(&self.content, FileContent::Failed(error) if error == &note);
+            if !already {
+                return Some(FileSync::Replace(FileContent::Failed(note)));
+            }
+            return Some(FileSync::Nothing);
         }
         if matches!(
             &self.content,
@@ -116,15 +134,6 @@ impl FileTab {
             None
         } else {
             Some(FileSync::ReadAgain)
-        }
-    }
-
-    fn failed_action(&self, note: SharedString) -> FileSync {
-        let already = matches!(&self.content, FileContent::Failed(error) if error == &note);
-        if already {
-            FileSync::Nothing
-        } else {
-            FileSync::Replace(FileContent::Failed(note))
         }
     }
 
@@ -168,7 +177,7 @@ impl FileTab {
                     return;
                 }
                 tab.refresh_editor_sides(editor_handle, window, cx);
-                this.apply_file_place(&path, window, cx);
+                tab.apply_file_place(&this.changes, window, cx);
             })
             .log_err();
         });

@@ -405,7 +405,7 @@ impl Inspector {
                 tab.place = Some(FileTabPlace::Row(row));
             }
             self.active_file = Some(path.clone());
-            self.apply_file_place(&path, window, cx);
+            tab.apply_file_place(&self.changes, window, cx);
             self.read_file_again(&path, window, cx);
         } else {
             self.tabs.push(FileTab::new(path.clone()));
@@ -587,7 +587,7 @@ impl Render for Inspector {
             .as_ref()
             .and_then(|path| self.tabs.iter().find(|tab| &tab.path == path))
         {
-            Some(tab) => self.render_file(tab, cx),
+            Some(tab) => tab.render_file(self, cx),
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(window, cx);

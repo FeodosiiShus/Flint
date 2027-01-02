@@ -90,6 +90,7 @@ exec bash script/check-static
 | Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
 | Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
 | Cyclomatic complexity of a function                         | 8                                | [lizard](https://github.com/terryyin/lizard) 1.26.2, the hook |
+| Cognitive complexity of a function                          | 8                                | Clippy, `cognitive_complexity`          |
 | Code outside tests that can panic                           | None in new code, see below      | Clippy and Dylint                       |
 | `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
 | Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
@@ -133,6 +134,8 @@ CODE_RULES_MESSAGES=target/clippy-macos.json script/clippy-for-macos
 CODE_RULES_MESSAGES=target/dylint.json script/lint-own-rules
 script/check-code-rules --all target/clippy.json target/clippy-macos.json target/dylint.json
 ```
+
+CI shows this table in the job summary of "Checks", with the change of the total against the last build of `main`, when the run had all three linters. Otherwise it says that there is no table. The table is information and fails nothing: for that CI adds `--report`.
 
 ### Checks before an agent finishes
 

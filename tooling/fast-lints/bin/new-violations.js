@@ -13,6 +13,10 @@ import {
 } from "../src/git.js";
 import { CODE_RULES, messageText, ruleForCode } from "../src/code-rules.js";
 import { coveredRanges, forbidsRule } from "../src/lint-levels.js";
+import {
+  COGNITIVE_LIMIT_MESSAGE,
+  cognitiveComplexityLimitLines,
+} from "../src/rust/attribute-limits.js";
 import { findItems, smallestItemContaining } from "../src/rust/items.js";
 import { createTestCodeChecker, lineInRanges, testLineRanges } from "../src/rust/test-code.js";
 
@@ -257,6 +261,22 @@ async function main() {
 
   const isTestCode = createTestCodeChecker(root, sourceOf);
 
+  async function newThresholdExemptions() {
+    const found = [];
+    for (const file of [...files].sort()) {
+      const source = await sourceOf(file);
+      if (source === null) {
+        continue;
+      }
+      for (const line of cognitiveComplexityLimitLines(source)) {
+        if (await isChangedLine({ file, line, endLine: line })) {
+          found.push({ file, line });
+        }
+      }
+    }
+    return found;
+  }
+
   const baseCache = new Map();
 
   async function baseSourceOf(file) {
@@ -442,6 +462,7 @@ async function main() {
 
   const counts = new Map();
   let total = 0;
+  const newExemptions = await newThresholdExemptions();
   for (const { message, rule, crateRoot } of violations.values()) {
     const primary = places(root, message);
     const candidates = primary.filter(({ file }) => files.has(file));
@@ -487,12 +508,25 @@ async function main() {
     counts.set(rule.name, (counts.get(rule.name) ?? 0) + 1);
     total += 1;
   }
+  for (const place of newExemptions) {
+    process.stderr.write(
+      `error: ${place.file}:${place.line}: new_exemption: ${COGNITIVE_LIMIT_MESSAGE}\n`,
+    );
+    counts.set("new_exemption", (counts.get("new_exemption") ?? 0) + 1);
+    total += 1;
+  }
   if (total > 0) {
     for (const rule of CODE_RULES) {
       const count = counts.get(rule.name) ?? 0;
       if (count > 0) {
         process.stderr.write(`error: ${count} finding${count === 1 ? "" : "s"} of ${rule.name}\n`);
       }
+    }
+    const exemptionCount = counts.get("new_exemption") ?? 0;
+    if (exemptionCount > 0) {
+      process.stderr.write(
+        `error: ${exemptionCount} finding${exemptionCount === 1 ? "" : "s"} of new_exemption\n`,
+      );
     }
     process.exitCode = 1;
   } else if (!sawCompilerError) {
