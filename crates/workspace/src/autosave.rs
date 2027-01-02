@@ -12,9 +12,9 @@ use crate::{
     Workspace,
     item::{ItemHandle, SaveOptions},
     pane::Pane,
-    workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
     workspace_settings::{AutosaveSetting, WorkspaceSettings},
 };
+use workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
 /// What prompts saving every modified file of the workspace without asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -11,7 +11,7 @@ use ui::{
 };
 
 use crate::SuppressNotification;
-use crate::workspace_error::{ErrorAction, ErrorActionHandler, ErrorSeverity, WorkspaceError};
+use workspace_error::{ErrorAction, ErrorActionHandler, ErrorSeverity, WorkspaceError};
 
 use super::{Notification, SuppressEvent};
 

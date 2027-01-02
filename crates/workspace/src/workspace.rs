@@ -33,7 +33,6 @@ mod tool_window_header;
 mod tool_window_words;
 mod toolbar;
 pub mod welcome;
-pub mod workspace_error;
 mod workspace_settings;
 pub use agent_activity::*;
 use autosave::IdleAutosave;

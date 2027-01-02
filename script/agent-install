@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# Installs the program of the sessions as script/agent-task needs it, on a runner of Ubuntu: what HARNESS
-# names, omp (oh-my-pi) or claude (Claude Code). Arguments are npm packages to install with it.
+# Installs the program of the sessions as script/agent-task needs it, on a runner of Ubuntu: omp
+# (oh-my-pi). Arguments are npm packages to install with it.
 set -euo pipefail
 
-# CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, which keeps the key of the model from the commands of a session, runs
-# them with bubblewrap and doesn't start without it, and Ubuntu lets that make no user namespace:
-# https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap
-# A session of omp runs inside bubblewrap too.
+# A session of omp runs inside bubblewrap.
 isolate() {
-    sudo apt-get install --yes --quiet bubblewrap socat > /dev/null ||
-        { sudo apt-get update --quiet > /dev/null && sudo apt-get install --yes --quiet bubblewrap socat > /dev/null; }
+    sudo apt-get install --yes --quiet bubblewrap > /dev/null ||
+        { sudo apt-get update --quiet > /dev/null && sudo apt-get install --yes --quiet bubblewrap > /dev/null; }
     sudo tee /etc/apparmor.d/bwrap > /dev/null <<'PROFILE'
 abi <abi/4.0>,
 include <tunables/global>
@@ -65,25 +62,11 @@ install_omp() {
     "${folder}/omp" --version
 }
 
-# Claude Code is the default: script-tests.yml calls this without HARNESS, because
-# script/tests/test_agent_scrub.py runs the real Claude Code.
-case "${HARNESS:-claude}" in
-    claude)
-        isolate
-        npm install --global @anthropic-ai/claude-code@2.1.358 "$@"
-        ;;
-    omp)
-        isolate
-        # What omp is run with, see script/agent-omp: a /proc of its own, and the devices that a command needs.
-        bwrap --unshare-pid --dev-bind / / --proc /proc sh -c 'echo written > /dev/null'
-        install_nginx
-        install_omp
-        if (($#)); then
-            npm install --global "$@"
-        fi
-        ;;
-    *)
-        echo "agent-install: HARNESS is '${HARNESS}', not omp or claude" >&2
-        exit 1
-        ;;
-esac
+isolate
+# What omp is run with, see script/agent-omp: a /proc of its own, and the devices that a command needs.
+bwrap --unshare-pid --dev-bind / / --proc /proc sh -c 'echo written > /dev/null'
+install_nginx
+install_omp
+if (($#)); then
+    npm install --global "$@"
+fi

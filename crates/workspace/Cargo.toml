@@ -75,6 +75,7 @@ ui_input.workspace = true
 url.workspace = true
 util.workspace = true
 uuid.workspace = true
+workspace_error.workspace = true
 zed_actions.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -126,6 +126,7 @@ uuid.workspace = true
 watch.workspace = true
 which_key.workspace = true
 workspace.workspace = true
+workspace_error.workspace = true
 zed_actions.workspace = true
 zed_env_vars.workspace = true
 zlog.workspace = true

@@ -30,27 +30,22 @@ jobs:
         with:
           persist-credentials: false
 
-      # script/tests/test_agent_scrub.py runs the real one, which the workflow "Agent task" uses, and
+      # script/tests/test_agent_omp.py runs the real one: what its settings do, only it can say. And
       # script/tests/test_agent_task.py the real ast-grep of script/agent-proof.
-      - name: Install Claude Code
-        run: bash script/agent-install @ast-grep/cli@0.51.4
-
-      # script/tests/test_agent_omp.py runs the real one: what its settings do, only it can say.
       - name: Install omp
-        env:
-          HARNESS: omp
-        run: bash script/agent-install
+        run: bash script/agent-install @ast-grep/cli@0.51.4
 
       - name: Install the test runner
         run: |
           python3 -m venv "${RUNNER_TEMP}/runner"
-          "${RUNNER_TEMP}/runner/bin/pip" install --quiet --require-hashes --requirement script/tests/requirements.txt
+          "${RUNNER_TEMP}/runner/bin/pip" install --quiet --require-hashes --requirement script/tests/requirements.txt --requirement script/agent-requirements.txt
 
       # Side by side: one after another they take longer than this job may. Most of their time is spent
       # waiting for the programs that they start, so more processes run than the machine has cores.
       - name: Test the scripts
         env:
           AGENT_SCRUB_TEST: "1"
+          AGENT_FACTORY_PYTHON: ${{ runner.temp }}/runner/bin/python
         run: >-
           "${RUNNER_TEMP}/runner/bin/python" -B -m pytest -p no:cacheprovider --durations=10 --dist worksteal -n 8 script/tests
 

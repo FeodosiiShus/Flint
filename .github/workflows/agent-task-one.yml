@@ -31,12 +31,13 @@ on:
         type: string
       review_effort:
         type: string
-      harness:
-        type: string
     secrets:
-      MODEL_KEY:
-        description: The key of the provider of the model
-        required: true
+      OPENCODE_API_KEY:
+        required: false
+      COMMAND_CODE_KEY:
+        required: false
+      AI_GATEWAY_API_KEY:
+        required: false
 
 permissions:
   contents: write
@@ -95,9 +96,10 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
-      harness: ${{ inputs.harness }}
     secrets:
-      MODEL_KEY: ${{ secrets.MODEL_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
 
   first_again:
     name: Round 1b
@@ -119,9 +121,10 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
-      harness: ${{ inputs.harness }}
     secrets:
-      MODEL_KEY: ${{ secrets.MODEL_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
 
   second:
     name: Round 2
@@ -142,9 +145,10 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
-      harness: ${{ inputs.harness }}
     secrets:
-      MODEL_KEY: ${{ secrets.MODEL_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
 
   second_again:
     name: Round 2b
@@ -167,9 +171,10 @@ jobs:
       review_model: ${{ inputs.review_model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
-      harness: ${{ inputs.harness }}
     secrets:
-      MODEL_KEY: ${{ secrets.MODEL_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
 
   merge:
     name: Merge
