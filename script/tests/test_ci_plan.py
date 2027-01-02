@@ -955,6 +955,102 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(self.passed({"dylint": {"result": "success"}}), {"key-lint-tests"})
 
 
+class WorkflowJobsTest(PlanTest):
+    """With the real workflows, so that a renamed job is noticed."""
+
+    CHECKS = ".github/workflows/checks.yml"
+    RUN_CHECKS = ".github/workflows/run-checks.yml"
+
+    def setUp(self):
+        super().setUp()
+        for path in (self.CHECKS, self.RUN_CHECKS):
+            self.write(path, (ci_plan.REPOSITORY_ROOT / path).read_text(encoding="utf-8"))
+        self.write("tooling/lints/src/lib.rs", "")
+        self.base = self.snapshot()
+
+    def change_job(self, path, job):
+        self.replace(path, f"\n  {job}:\n", f"\n  {job}:\n    env:\n      CHANGED: yes\n")
+
+    def planned(self):
+        pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+        return set(pending.jobs), set(pending.tests)
+
+    def test_a_change_of_one_job_repeats_what_runs_in_it(self):
+        tests = set(MEMBERS)
+        for job, jobs, tested in (
+            ("format", {"format", "audit"}, set()),
+            ("clippy", {"clippy", "check-app", "unused-dependencies"}, set()),
+            ("clippy-macos", {"clippy-macos"}, set()),
+            ("dylint", {"dylint", "lint-tests"}, set()),
+            ("test", set(), tests),
+            ("record", set(), set()),
+        ):
+            with self.subTest(job):
+                self.setUp()
+                self.change_job(self.RUN_CHECKS, job)
+                self.assertEqual(self.planned(), (jobs, tested))
+
+    def test_what_concerns_every_job_repeats_everything(self):
+        everything = (set(ci_plan.JOBS), set(MEMBERS))
+        for name, path, old, new in (
+            ("the shared environment", self.RUN_CHECKS, "\nenv:\n", "\nenv:\n  CHANGED: yes\n"),
+            ("an unknown job", self.RUN_CHECKS, "\njobs:\n", "\njobs:\n  new:\n    runs-on: x\n"),
+            ("what can't be split", self.RUN_CHECKS, "\njobs:\n", "\njobs: {}\n"),
+            ("the plan", self.CHECKS, "\n  plan:\n", "\n  plan:\n    env: {}\n"),
+            ("what is passed to the jobs", self.CHECKS, "      record: ${{", "      record: ${{ !"),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.replace(path, old, new)
+                self.assertEqual(self.planned(), everything)
+
+    def test_the_other_jobs_of_the_checks_repeat_no_rust_check(self):
+        for job in ("scripts", "result"):
+            with self.subTest(job):
+                self.setUp()
+                self.change_job(self.CHECKS, job)
+                self.assertEqual(self.planned(), (set(), set()))
+
+
+class ScriptTestsPlanTest(PlanTest):
+    def wanted(self):
+        return self.snapshot().scripts_key() != self.base.scripts_key()
+
+    def test_the_code_of_a_crate_alone_runs_no_script_test(self):
+        for path in ("crates/engine/src/gears.rs", "crates/engine/src/engine_tests.rs", "assets/new.json"):
+            with self.subTest(path):
+                self.write(path, "// changed\n")
+                self.assertFalse(self.wanted())
+                self.base = self.snapshot()
+
+    def test_what_a_script_test_reads_runs_them(self):
+        for path, content in (
+            ("script/anything", "x"),
+            ("tooling/fast-lints/src/x.js", "x"),
+            (".github/workflows/other.yml", "x"),
+            (".agents/skills/x/SKILL.md", "x"),
+            ("crates/engine/Cargo.toml", "\n[package.metadata.changed]\n"),
+            ("crates/engine/clippy.toml", "x"),
+            ("crates/engine/AGENTS.md", "x"),
+            ("unknown.bin", "x"),
+            ("crates/engine/src/lib.rs", ""),
+            ("crates/engine/src/gears.rs", 'const A: &str = include_str!("../../../docs/guide.md");\n'),
+        ):
+            with self.subTest(path):
+                file = self.root / path
+                self.write(path, (file.read_text() if file.exists() else "") + content)
+                self.assertTrue(self.wanted())
+                self.base = self.snapshot()
+
+    def test_the_scenarios_of_the_measurements_are_read(self):
+        self.assertTrue(self.base.script_tests_may_read("crates/performance_checks/benches/x.rs"))
+
+    def test_the_workflows_run_the_script_tests_when_the_plan_wants_them(self):
+        checks = (ci_plan.REPOSITORY_ROOT / ".github/workflows/checks.yml").read_text()
+        self.assertIn("needs.plan.outputs.scripts == 'true'", checks)
+        self.assertIn("(needs.plan.outputs.scripts != 'false' && needs.scripts.result != 'success')", checks)
+
+
 class RepositoryTest(unittest.TestCase):
     def test_the_real_workspace_can_be_planned(self):
         output = io.StringIO()

@@ -45,6 +45,9 @@ jobs:
       dylint: ${{ steps.plan.outputs.dylint }}
       lint-tests: ${{ steps.plan.outputs.lint-tests }}
       shards: ${{ steps.plan.outputs.shards }}
+      # Not again for what passed earlier in this pull request.
+      scripts: ${{ steps.plan.outputs.scripts == 'true' && steps.scripts-passed.outputs.cache-hit != 'true' }}
+      scripts-key: ${{ steps.plan.outputs.scripts-key }}
       # Empty when the run takes no place among the full runs.
       slot: ${{ steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
     steps:
@@ -110,6 +113,15 @@ jobs:
           fi
           script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
+      - name: Look whether the script tests passed for the same inputs
+        id: scripts-passed
+        if: github.event_name == 'pull_request' || inputs.only-changes
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/scripts-passed
+          key: passed-scripts-${{ steps.plan.outputs.scripts-key }}
+          lookup-only: true
+
       - name: Keep the plan for the result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -128,10 +140,14 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # Next to the plan, because nothing has to wait for it but the result.
+  # Nothing has to wait for it but the result.
   scripts:
     name: Test the scripts
     uses: ./.github/workflows/script-tests.yml
+    needs: plan
+    if: needs.plan.outputs.scripts == 'true'
+    with:
+      key: ${{ needs.plan.outputs.scripts-key }}
 
   checks:
     name: Checks
@@ -172,5 +188,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Fail unless everything that was planned passed
-        if: always() && (needs.plan.result != 'success' || needs.scripts.result != 'success' || needs.checks.result != 'success')
+        if: >-
+          always() && (needs.plan.result != 'success' || needs.checks.result != 'success'
+          || (needs.plan.outputs.scripts != 'false' && needs.scripts.result != 'success'))
         run: exit 1

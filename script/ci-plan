@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache, cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 ROOT_MANIFEST = "Cargo.toml"
@@ -26,6 +26,19 @@ NEXTEST_CONFIG = ".config/nextest.toml"
 CHECK_WORKFLOWS = frozenset({".github/workflows/checks.yml", ".github/workflows/run-checks.yml"})
 FULL_RUN_FILES = CHECK_WORKFLOWS | {"rust-toolchain.toml", "script/ci-plan"}
 FULL_RUN_PREFIXES = (".cargo/", ".github/actions/")
+# The jobs of both workflows. Those with True decide what runs or pass it on, and belong to every check. The
+# others belong to their own checks, and "record" and "result" to none. A job that isn't named here, or a
+# workflow that can't be split into its jobs, belongs to every check.
+WORKFLOW_JOBS = {
+    ".github/workflows/checks.yml": {"plan": True, "checks": True, "scripts": False, "result": False},
+    ".github/workflows/run-checks.yml": dict.fromkeys(
+        ("format", "clippy", "clippy-macos", "dylint", "test", "record"), False
+    ),
+}
+JOB_NAME = re.compile(r"  ([\w-]+):[ \t]*\n?")
+YAML_ANCHOR = re.compile(r"^\s*(?:- |[\w-]+: +)[&*][\w-]+\s*$", re.MULTILINE)
+# Files inside a crate or below assets/ that the script tests read nevertheless.
+NAMES_READ_BY_SCRIPT_TESTS = ("Cargo.toml", "clippy.toml", "AGENTS.md", "CLAUDE.md")
 LINTS_PREFIX = "tooling/lints/"
 PACKAGES_READING_PATH_PREFIXES = {
     "assets/": ("settings", "assets"),
@@ -194,6 +207,81 @@ def digest(content: object) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
+STRING = r'"((?:[^"\\\n]|\\.)*)"'
+MANIFEST_DIRECTORY = r'(?:env!|env::var)\(\s*"CARGO_MANIFEST_DIR"\s*\)'
+# A file that is included, from the folder of the source or from the one of the crate.
+INCLUDE = re.compile(rf"\binclude(?:_str|_bytes)?!\s*\(\s*{STRING}")
+# A path that starts at the folder of the crate, up to the end of the statement.
+FROM_MANIFEST = re.compile(rf"{MANIFEST_DIRECTORY}(?P<rest>[^;]*)")
+EMBEDDED = re.compile(rf"\b(?:crate_relative|folder)\s*=\s*{STRING}")
+# The argument of a macro such as `bindgen!`, from the folder of the crate.
+MACRO_PATH = re.compile(r'\bpath:\s*"(\.\./(?:[^"\\\n]|\\.)*)"')
+COMMENT_LINE = re.compile(r"^[ \t]*//.*$", re.MULTILINE)
+# Build scripts run in the folder of their crate.
+BUILD_SCRIPT_PATH = re.compile(r'"(\.\./(?:[^"\\\n]|\\.)*)"')
+PATH_STEP = re.compile(rf"\.(?P<parent>parent)\(\)|(?:\.join\(\s*|,\s*)(?:{STRING}|(?P<other>\w))")
+
+def normalized(base: str, *parts: str) -> str:
+    resolved: list[str] = []
+    for part in (base, *parts):
+        for name in PurePosixPath(part.lstrip("/")).parts:
+            if name == "..":
+                if resolved:
+                    resolved.pop()
+            elif name != ".":
+                resolved.append(name)
+    return "/".join(resolved) or "."
+
+
+def paths_in(text: str, source: str, crate: str) -> set[str]:
+    """The repository paths that the source names, as far as they are literals."""
+    text = COMMENT_LINE.sub("", text)
+    found = {normalized(crate, path[1]) for path in MACRO_PATH.finditer(text)}
+    for include in INCLUDE.finditer(text):
+        found.add(normalized(PurePosixPath(source).parent.as_posix(), include[1]))
+    for start in FROM_MANIFEST.finditer(text):
+        parts: list[str] = []
+        for step in PATH_STEP.finditer(start["rest"]):
+            if step["other"]:
+                break
+            parts.append(".." if step["parent"] else step[2])
+        if parts:
+            found.add(normalized(crate, *parts))
+    for embedded in EMBEDDED.finditer(text):
+        found.add(normalized(crate, embedded[1]))
+    if PurePosixPath(source).name == "build.rs":
+        found.update(normalized(crate, path[1]) for path in BUILD_SCRIPT_PATH.finditer(text))
+    return found
+
+
+def split_workflow(text: str) -> tuple[str, dict[str, str]] | None:
+    """The part of a workflow that every job shares, and the definition of each job. None if the text
+    isn't laid out so that this can be told."""
+    head, found, body = text.partition("\njobs:\n")
+    if not found or YAML_ANCHOR.search(text):
+        return None
+    shared, jobs, current = [head], {}, None
+    for line in body.splitlines(keepends=True):
+        if name := JOB_NAME.fullmatch(line):
+            current = jobs.setdefault(name[1], [])
+        elif line.strip() and not line.startswith("    ") and not line.lstrip().startswith("#"):
+            return None
+        (shared if current is None else current).append(line)
+    return "".join(shared), {name: "".join(lines) for name, lines in jobs.items()}
+
+
+def workflow_inputs(path: str, content: bytes) -> tuple[str, dict[str, str]]:
+    """What of the workflow belongs to every check, and what only to the check of a job."""
+    text = content.decode(errors="surrogateescape")
+    split = split_workflow(text)
+    known = WORKFLOW_JOBS[path]
+    if split is None or not split[1].keys() <= known.keys():
+        return hashlib.sha256(content).hexdigest(), {}
+    shared, jobs = split
+    of_all = [shared, {name: body for name, body in jobs.items() if known[name]}]
+    return digest(of_all), {name: digest(body) for name, body in jobs.items() if not known[name]}
+
+
 @dataclass(frozen=True)
 class Package:
     name: str
@@ -234,7 +322,9 @@ class Snapshot:
         lockfile: dict,
         global_inputs: dict[str, str],
         sources: dict[str, bytes],
+        definitions: dict[str, str] | None = None,
     ):
+        self.definitions = definitions or {}
         self.packages = packages
         self.global_inputs = global_inputs
         self.source_digests = {
@@ -260,7 +350,10 @@ class Snapshot:
         self.embedded_folders, self.markdown_readers = self.find_markdown_readers(
             sources, is_shipped
         )
+        self.references: dict[str, list[str]] = {}
         for path, content in sources.items():
+            if references := self.outside_references(path, content):
+                self.references[path] = references
             if path.startswith(LINTS_PREFIX) and not self.is_documentation(path):
                 self.lint_files[path] = self.source_digests[path]
             for name in self.packages_reading(path):
@@ -422,7 +515,38 @@ class Snapshot:
         return digest([self.packages[name].declarations_digest(with_tests), files[name]])
 
     def test_key(self, name: str) -> str:
-        return digest(["test", name, self.inputs(name, with_tests=True)])
+        definition = self.definitions.get("test")
+        return digest(["test", name, self.inputs(name, with_tests=True), definition])
+
+    def outside_references(self, path: str, content: bytes) -> list[str]:
+        """The files outside its crate that a source names: a script test checks that ci-plan knows them."""
+        owner = self.package_containing(path)
+        if owner is None or not path.endswith(".rs"):
+            return []
+        crate = self.packages[owner].directory
+        named = paths_in(content.decode(errors="replace"), path, crate)
+        return sorted(
+            target for target in named if target != crate and not target.startswith(f"{crate}/")
+        )
+
+    def script_tests_may_read(self, path: str) -> bool:
+        if self.package_containing(path) is None and not path.startswith("assets/"):
+            return True
+        # The scenarios of the measurements, and whether a crate has a src/lib.rs.
+        return (
+            PurePosixPath(path).name in NAMES_READ_BY_SCRIPT_TESTS
+            or path.startswith(f"crates/{PERFORMANCE_PACKAGE}/")
+            or path.endswith("/src/lib.rs")
+        )
+
+    def scripts_key(self) -> str:
+        files = {
+            path: content_digest
+            for path, content_digest in self.source_digests.items()
+            if self.script_tests_may_read(path) and not path.endswith("/src/lib.rs")
+        }
+        libraries = sorted(path for path in self.source_digests if path.endswith("/src/lib.rs"))
+        return digest(["scripts", files, libraries, self.references])
 
     def measured_code(self, measured_by: "Snapshot") -> str | None:
         """The code that the performance check measures, and the scenarios, the build settings and
@@ -481,7 +605,8 @@ class Snapshot:
             case _:
                 raise ValueError(f"unknown job {job}")
         scripts = [self.source_digests.get(path) for path in JOB_SCRIPTS.get(job, ())]
-        return digest([job, inputs, scripts])
+        definition = self.definitions.get(SHARED_JOBS.get(job, job))
+        return digest([job, inputs, scripts, definition])
 
 
 @dataclass(frozen=True)
@@ -667,9 +792,20 @@ def take_snapshot(root: Path) -> Snapshot:
     global_inputs = {
         path: digest(reduce(sources[path])) for path, reduce in special.items() if path in sources
     }
-    snapshot = Snapshot(packages, tomllib.loads(sources[LOCKFILE].decode()), global_inputs, sources)
+    definitions: dict[str, str] = {}
+    for path in WORKFLOW_JOBS:
+        if path in sources:
+            global_inputs[path], jobs = workflow_inputs(path, sources[path])
+            definitions |= jobs
+    snapshot = Snapshot(
+        packages,
+        tomllib.loads(sources[LOCKFILE].decode()),
+        global_inputs,
+        sources,
+        definitions,
+    )
     for path, content in sources.items():
-        if path in special or path == LOCKFILE:
+        if path in special or path == LOCKFILE or path in WORKFLOW_JOBS:
             continue
         is_global = path in FULL_RUN_FILES or (
             path.startswith(FULL_RUN_PREFIXES) and path not in UNCHECKED_FILES
@@ -988,6 +1124,9 @@ def plan(
     planned = pending.jobs.keys() | pending.measurements.keys()
     for job in (*JOBS, *MEASUREMENTS):
         print(f"{job}={json.dumps(job in planned)}")
+    scripts_key = head.scripts_key()
+    print(f"scripts={json.dumps(base is None or base.scripts_key() != scripts_key)}")
+    print(f"scripts-key={scripts_key}")
     print(f"takes-slot={json.dumps(is_heavy(pending))}")
     print(f"measured-code={head.measured_code(head) or ''}")
     print(f"measured-base-code={base and base.measured_code(head) or ''}")
