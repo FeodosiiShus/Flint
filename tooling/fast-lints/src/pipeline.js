@@ -33,27 +33,25 @@ async function sourceProblems(root, base, files, isCi) {
   );
 }
 
+async function gitFiles(root, args) {
+  const { status, stdout, stderr } = await run("git", args, { cwd: root });
+  if (status !== 0) {
+    const detail = [stdout.trim(), stderr.trim()].filter((text) => text.length > 0).join("\n");
+    throw new Error(`git ${args[0]} failed${detail.length > 0 ? `: ${detail}` : ` with status ${status}`}`);
+  }
+  return stdout.split("\0").filter((file) => file.length > 0);
+}
+
 async function toolFileProblems(root, base) {
   const diffArgs =
     base === null
       ? ["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]
       : ["diff", "--name-only", "--diff-filter=A", "-z", base];
-  const { status, stdout } = await runGitToolFiles(root, diffArgs);
-  const added = status === 0 ? stdout.split("\0").filter((file) => file.length > 0) : [];
-  const { status: untrackedStatus, stdout: untracked } = await runGitToolFiles(root, [
-    "ls-files",
-    "--others",
-    "--exclude-standard",
-    "-z",
-  ]);
-  const untrackedFiles = untrackedStatus === 0 ? untracked.split("\0").filter((file) => file.length > 0) : [];
+  const added = await gitFiles(root, diffArgs);
+  const untrackedFiles = await gitFiles(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
   return findNewToolFiles([...added, ...untrackedFiles]).map(
     ({ file, line, rule, message }) => `${file}:${line}: ${rule}: ${message}`,
   );
-}
-
-async function runGitToolFiles(root, args) {
-  return run("git", args, { cwd: root });
 }
 
 /**
@@ -68,7 +66,7 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
   if (files.length === 0) {
     // A change of the rules, or one that only deletes files, has no changed Rust file.
     const [toolFiles, looseningProblems] = await Promise.all([
-      toolFileProblems(root, base).catch(() => []),
+      toolFileProblems(root, base),
       loosening,
     ]);
     return { problems: [...(await uiSourceProblems(root)), ...toolFiles, ...looseningProblems], errors: [], notes: [] };

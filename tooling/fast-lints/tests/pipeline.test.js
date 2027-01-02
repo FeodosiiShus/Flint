@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -359,5 +359,91 @@ test("outside a git repository fails", () => {
     expect(result.stderr.length).toBeGreaterThan(0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+function withFakeTools(fakes, fn) {
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), "fast lints bin ")));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "fast lints home ")));
+  const previous = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    RUSTUP_HOME: process.env.RUSTUP_HOME,
+  };
+  try {
+    for (const [name, body] of Object.entries(fakes)) {
+      const script = join(bin, name);
+      writeFileSync(script, body);
+      chmodSync(script, 0o755);
+    }
+    process.env.PATH = `${bin}:${previous.PATH}`;
+    process.env.HOME = home;
+    process.env.RUSTUP_HOME = previous.RUSTUP_HOME ?? join(previous.HOME, ".rustup");
+    return fn();
+  } finally {
+    process.env.PATH = previous.PATH;
+    process.env.HOME = previous.HOME;
+    if (previous.RUSTUP_HOME === undefined) {
+      delete process.env.RUSTUP_HOME;
+    } else {
+      process.env.RUSTUP_HOME = previous.RUSTUP_HOME;
+    }
+    rmSync(bin, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("a missing linter fails in CI even when the changed code has no violation", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn main() {}\n");
+    repo.commit();
+    repo.write("crates/lib.rs", "fn main() {\n    let value = 1;\n}\n");
+    withOnlyGit((env) => {
+      const result = runCheck(repo.root, undefined, env, ["HEAD"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("ast-grep is not installed");
+      expect(result.stderr).toContain("lizard is not installed");
+    });
+  } finally {
+    repo.remove();
+  }
+});
+
+for (const tool of ["rustfmt", "loq", "lizard", "ast-grep"]) {
+  test(`a crashing ${tool} fails the check`, () => {
+    const repo = createRepo();
+    try {
+      repo.write("crates/lib.rs", "fn main() {}\n");
+      repo.commit();
+      repo.write("crates/lib.rs", "fn main() {\n    let value = 1;\n}\n");
+      const result = withFakeTools(
+        { [tool]: `#!/usr/bin/env bash\necho 'crash ${tool}' >&2\nexit 3\n` },
+        () => runCheck(repo.root, undefined, process.env),
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`crash ${tool}`);
+    } finally {
+      repo.remove();
+    }
+  });
+}
+
+
+test("a checker killed by a signal fails the check", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn main() {}\n");
+    repo.commit();
+    repo.write("crates/lib.rs", "fn main() {\n    let value = 1;\n}\n");
+    const result = withFakeTools(
+      { "ast-grep": "#!/usr/bin/env bash\nkill -9 $$\n" },
+      () => runCheck(repo.root, undefined, process.env),
+    );
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("ast-grep");
+  } finally {
+    repo.remove();
   }
 });

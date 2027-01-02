@@ -61,16 +61,28 @@ class OneRunTest(unittest.TestCase):
     def run_in_root(self, *command):
         subprocess.run(command, cwd=self.root, check=True, capture_output=True)
 
-    def check(self):
+    def check(self, command=("cargo", "clippy"), overrides=None):
         environment = {**os.environ, "COMPARE_WITH": "HEAD", "CARGO_TARGET_DIR": str(self.root / "target")}
+        for key, value in (overrides or {}).items():
+            if value is None:
+                environment.pop(key, None)
+            else:
+                environment[key] = value
         return subprocess.run(
-            ["bash", "script/check-code-rules", "cargo", "clippy"],
+            [shutil.which("bash") or "/bin/bash", "script/check-code-rules", *command],
             cwd=self.root,
             env=environment,
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def tools(self, *names):
+        directory = tempfile.mkdtemp(prefix="code-rules-tools-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        for name in names:
+            shutil.copy2(shutil.which(name), Path(directory) / name)
+        return directory
 
     def test_an_old_expect_is_fulfilled_by_a_forced_warning(self):
         result = self.check()
@@ -109,6 +121,32 @@ class OneRunTest(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("unwrap_used", result.stderr)
+
+    def test_without_compare_with_ci_fails(self):
+        result = self.check(overrides={"GITHUB_ACTIONS": "true", "COMPARE_WITH": None})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("COMPARE_WITH", result.stderr)
+
+    def test_a_missing_tool_fails(self):
+        # Only the filter and `dirname` are present: the compiler is missing.
+        bin_dir = self.tools("node", "dirname")
+        result = self.check(overrides={"PATH": bin_dir})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("compiler ended", result.stderr + result.stdout)
+
+    def test_a_crashing_compiler_fails(self):
+        fake = self.root / "broken-compiler"
+        fake.write_text("#!/usr/bin/env bash\necho boom >&2\nexit 3\n", encoding="utf-8")
+        fake.chmod(0o755)
+        result = self.check(command=(str(fake), "clippy"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("the compiler ended with 3", result.stderr)
+
+    def test_a_crashing_filter_fails(self):
+        self.write("tooling/fast-lints/bin/new-violations.js", 'throw new Error("filter crashed");\n')
+        result = self.check(command=("true",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("filter crashed", result.stderr)
 
 
 if __name__ == "__main__":

@@ -374,9 +374,12 @@ class UnreadFileTest(PlanTest):
         self.assertEqual(self.retested(), {"engine", "panel", "zed"})
 
     def test_the_settings_of_the_audit_run_only_the_audit(self):
-        self.write(".cargo/audit.toml", "[advisories]\n")
-        self.assertEqual(self.retested(), set())
-        self.assertEqual(self.pending_jobs(), {"audit"})
+        for path in (".cargo/audit.toml", "deny.toml"):
+            with self.subTest(path):
+                self.write(path, "[advisories]\n")
+                self.assertEqual(self.retested(), set())
+                self.assertEqual(self.pending_jobs(), {"audit"})
+                self.base = self.snapshot()
 
     def test_another_cargo_setting_still_retests_everything(self):
         self.write(".cargo/config.toml", "[build]\n")
@@ -624,12 +627,86 @@ class LintTest(PlanTest):
             ),
             ("script/lint-own-rules", {"dylint"}),
             ("script/install-dylint", {"dylint", "lint-tests"}),
+            ("script/check-crate-sizes", {"format"}),
+            ("tooling/fast-lints/src/tools/run.js", {"format", "clippy", "clippy-macos", "dylint", "lint-tests"}),
         ):
             with self.subTest(path):
                 self.write(path, "changed")
                 pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
                 self.assertEqual(pending.jobs.keys(), jobs)
                 self.assertEqual(pending.tests, {})
+                self.base = self.snapshot()
+
+    def test_every_file_imported_by_the_violation_filter_repeats_its_jobs(self):
+        imports = re.compile(r'\bfrom\s+["\'](\.{1,2}/[^"\']+)["\']|\bimport\(\s*["\'](\.{1,2}/[^"\']+)["\']\s*\)')
+        root = ci_plan.REPOSITORY_ROOT
+        pending, found = [], set()
+        for entry in ("tooling/fast-lints/bin/new-violations.js", "tooling/fast-lints/bin/rule-arguments.js"):
+            pending.append(entry)
+        while pending:
+            current = pending.pop()
+            path = root / current
+            for match in imports.finditer(path.read_text(encoding="utf-8")):
+                target = (path.parent / (match[1] or match[2])).resolve()
+                relative = target.relative_to(root.resolve()).as_posix()
+                if relative not in found:
+                    found.add(relative)
+                    pending.append(relative)
+        imported = sorted(path for path in found if path.startswith("tooling/fast-lints/src/"))
+        self.assertTrue(imported)
+        for path in imported:
+            with self.subTest(path):
+                self.write(path, "changed")
+                pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+                self.assertEqual(
+                    pending.jobs.keys(),
+                    {"format", "clippy", "clippy-macos", "dylint", "lint-tests"},
+                )
+                self.assertEqual(pending.tests, {})
+                self.base = self.snapshot()
+
+    def test_every_file_of_the_lints_repeats_the_lint_jobs(self):
+        for path in (
+            "tooling/lints/Cargo.toml",
+            "tooling/lints/rust-toolchain.toml",
+            "tooling/lints/.cargo/config.toml",
+            "tooling/lints/src/another.rs",
+            "tooling/lints/ui/example.rs",
+            "tooling/lints/ui/example.stderr",
+            "tooling/lints/test_fixture/Cargo.toml",
+            "tooling/lints/single-lint",
+        ):
+            with self.subTest(path):
+                self.write(path, "changed")
+                self.assertEqual(self.changed_lint_jobs(), {"dylint", "lint-tests"})
+                self.base = self.snapshot()
+        self.write("tooling/lints/README.md", "documentation\n")
+        self.assertEqual(self.changed_lint_jobs(), set())
+        self.base = self.snapshot()
+
+    def test_the_clippy_settings_repeat_every_check_that_reads_them(self):
+        self.write("crates/git/Cargo.toml", manifest("git"))
+        self.write("crates/git/src/git.rs", "")
+        self.append("Cargo.lock", '\n[[package]]\nname = "git"\nversion = "0.1.0"\n')
+        self.base = self.snapshot()
+        for path in ("clippy.toml", "crates/git/clippy.toml"):
+            with self.subTest(path):
+                self.write(path, "allow-unwrap-in-tests = true\n")
+                pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+                self.assertEqual(
+                    pending.jobs.keys(),
+                    {"format", "clippy", "clippy-macos", "dylint", "lint-tests"},
+                )
+                self.assertEqual(pending.tests, {})
+                self.base = self.snapshot()
+
+    def test_the_toolchain_and_the_workflow_repeat_every_job(self):
+        for path in ("rust-toolchain.toml", ".github/workflows/run-checks.yml"):
+            with self.subTest(path):
+                self.write(path, '[toolchain]\nchannel = "1.101.0"\n')
+                pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+                self.assertEqual(set(pending.jobs), set(ci_plan.JOBS))
+                self.assertEqual(set(pending.tests), set(MEMBERS))
                 self.base = self.snapshot()
 
     def test_every_script_that_only_one_check_runs_is_part_of_its_key(self):
