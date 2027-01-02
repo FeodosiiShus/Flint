@@ -30,16 +30,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # script/tests/test_agent_scrub.py runs the real one, which the workflow "Agent task" uses, and
+      # script/tests/test_agent_omp.py runs the real one: what its settings do, only it can say. And
       # script/tests/test_agent_task.py the real ast-grep of script/agent-proof.
-      - name: Install Claude Code
-        run: bash script/agent-install @ast-grep/cli@0.51.4
-
-      # script/tests/test_agent_omp.py runs the real one: what its settings do, only it can say.
       - name: Install omp
-        env:
-          HARNESS: omp
-        run: bash script/agent-install
+        run: bash script/agent-install @ast-grep/cli@0.51.4
 
       - name: Install the test runner
         run: |

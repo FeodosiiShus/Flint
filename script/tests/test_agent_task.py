@@ -13,53 +13,38 @@ from script_loader import SCRIPT_DIRECTORY
 
 SCRIPT = SCRIPT_DIRECTORY / "agent-task"
 
-# What a stand-in for anything but Claude Code does first: it says that it ran, and whether it got the key.
 WITNESS = """#!/usr/bin/env bash
 if [ -n "${FAKE_STARTED:-}" ]; then
   basename "$0" >> "$FAKE_STARTED"
-  if env | grep -qE "the key|opencode-secret-value|commandcode-secret-value|vercel-secret-value"; then basename "$0" >> "$FAKE_LEAKS"; fi
+  if env | grep -qE "opencode-secret-value|commandcode-secret-value|vercel-secret-value"; then basename "$0" >> "$FAKE_LEAKS"; fi
 fi
 """
 
-# Stands in for Claude Code: does what the stage named in the prompt would do.
-FAKE_CLAUDE = """#!/usr/bin/env bash
+FAKE_STAGE = """#!/usr/bin/env bash
 set -eu
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -p) IFS= read -r line; prompt="$(jq --raw-output .message.content <<< "$line")" ;;
-    --append-system-prompt-file) rules="$2"; shift ;;
-    --settings) settings="$2"; shift ;;
-    --input-format) input="$2"; shift ;;
+    --rules) rules="$2"; shift ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
+    --smol) smol="$2"; shift ;;
+    --slow) slow="$2"; shift ;;
+    --plan) plan="$2"; shift ;;
     --session-id) session="new"; echo "$2" > "$FAKE_SESSION-$2"; shift ;;
     --resume) session="continued"; test -e "$FAKE_SESSION-$2"; shift ;;
-    --output-format) output="$2"; shift ;;
-    --verbose) verbose=yes ;;
-    --add-dir) echo "$2" >> "$FAKE_STAGES.added"; shift ;;
-    "Read(//proc/**)") proc=closed ;;
-    --allowedTools) unattended=yes ;;
   esac
   shift
 done
+IFS= read -r line; prompt="$(jq --raw-output .message.content <<< "$line")"
 stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 part="$(sed -n 's/^You do only the part "\\(.*\\)"\\..*/\\1/p' <<< "$prompt" | head -n 1)"
 echo "$prompt" > "$FAKE_STAGES.prompt-$stage$part"
 cat "$rules" > "$FAKE_STAGES.rules-$stage"
 echo "$model" >> "$FAKE_MODELS"
-echo "$stage=$model=${CLAUDE_CODE_SUBAGENT_MODEL:-}=${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" >> "$FAKE_MODELS.of"
+echo "$stage=$model=$smol=$slow=$plan" >> "$FAKE_MODELS.of"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
 echo "$stage=$session" >> "$FAKE_SESSION"
-# Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
-if [ "${input:-} ${output:-} ${verbose:-} ${unattended:-}" != "stream-json stream-json yes yes" ] || ! jq --exit-status .claudeMdExcludes <<< "$settings" > /dev/null ||
-  [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ] ||
-  [ "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-} ${proc:-}" != "1 closed" ]; then
-  echo "Claude Code can't work with this call" >&2
-  exit 1
-fi
-# As the scrub of the real one does for what it starts.
-unset ANTHROPIC_AUTH_TOKEN
 # The nightly has no formatter, and the linters that run when a session ends start it.
 if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
   echo "'rustfmt' is not installed for the toolchain" >&2
@@ -67,7 +52,6 @@ if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
 fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then
-    # What Claude Code says when a request to the model's service failed.
     if [ -n "${FAKE_API_STATUS:-}" ]; then
       printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":%s,"result":"%s"}\n' "$FAKE_API_STATUS" "${FAKE_API_SAYS:-}"
     fi
@@ -194,14 +178,11 @@ while [ "$stage" != review ] && [ "${FAKE_RED:-0}" -gt 0 ]; do
   FAKE_RED=$((FAKE_RED - 1))
   rm "$AGENT_TASK_WORK/runs/red"
 done
-# What "--output-format stream-json" prints, cut to what a reader needs.
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working on %s"},{"type":"tool_use","name":"Bash","input":{"command":"ls crates"}}]}}\\n' "$stage"
 """
 
 # Stands in for the formatter that belongs to the toolchain of the repository, not to the one that the
 # job sets for the tests.
-# Stands in for omp in RPC mode, which script/agent-omp starts: the stand-in for Claude Code does the stage, and
-# this says in the events of omp what that one prints. It notes what it was started with, and whether it got the key.
 FAKE_OMP = r'''#!/usr/bin/env python3
 import json
 import os
@@ -222,43 +203,57 @@ with open(os.environ["FAKE_OMP"], "a") as record:
         "model": value("--model"),
         "effort": value("--thinking"),
         "tools": value("--tools"),
-        "key": any(secret in text for secret in ("the-key", "the key", "opencode-secret-value", "commandcode-secret-value", "vercel-secret-value") for text in os.environ.values()),
+        "key": any(secret in text for secret in ("opencode-secret-value", "commandcode-secret-value", "vercel-secret-value") for text in os.environ.values()),
         "models": (Path(os.environ["PI_CODING_AGENT_DIR"]) / "models.yml").read_text(),
         "token": os.environ.get("AGENT_OMP_TOKEN", ""),
         "endpoints_env": os.environ.get("AGENT_OMP_ENDPOINTS"),
         "hide": os.environ.get("AGENT_OMP_HIDE", ""),
     }) + "\n")
-call = ["claude", "-p", "--model", value("--model").removeprefix("opencode-go/"), "--effort", value("--thinking"),
-        "--append-system-prompt-file", value("--append-system-prompt"), "--settings", '{"claudeMdExcludes": []}',
-        "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--allowedTools", "Bash", "Read(//proc/**)"]
+primary = value("--model")
+call = [str(Path(__file__).resolve().parent / "fake-stage"), "--model", primary, "--effort", value("--thinking"),
+        "--rules", value("--append-system-prompt"),
+        "--smol", value("--smol") if "--smol" in flags else primary,
+        "--slow", value("--slow") if "--slow" in flags else primary,
+        "--plan", value("--plan") if "--plan" in flags else primary]
 for flag in ("--session-id", "--resume"):
     if flag in flags:
         call += [flag, value(flag)]
-its_own = {"ANTHROPIC_AUTH_TOKEN": "the key", "ANTHROPIC_BASE_URL": "https://model.invalid", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
-stage = subprocess.Popen(call, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ | its_own)
+stage = subprocess.Popen(call, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
+writing = threading.RLock()
 
 
 def say(**event):
-    print(json.dumps(event), flush=True)
+    with writing:
+        print(json.dumps(event), flush=True)
 
 
-def answer(text):
-    say(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": "stop"})
-    say(type="agent_end", messages=[], isTerminal=True)
+def answer(text, status=None):
+    with writing:
+        if status is None:
+            say(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": "stop"})
+        else:
+            say(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": "error", "errorStatus": status, "errorMessage": text})
+        say(type="agent_end", messages=[], isTerminal=True)
 
 
 def pass_on():
     for line in sys.stdin:
         command = json.loads(line)
         told = {"type": "user", "message": {"role": "user", "content": command["message"]}}
+        if stage.poll() == 0:
+            answer("")
+            continue
         try:
             stage.stdin.write(json.dumps(told) + "\n")
             stage.stdin.flush()
         except (BrokenPipeError, ValueError):
-            pass
+            if stage.poll() == 0:
+                answer("")
     try:
         stage.stdin.close()
-    except BrokenPipeError:
+    except (BrokenPipeError, ValueError):
         pass
 
 
@@ -268,7 +263,10 @@ listener.start()
 for line in stage.stdout:
     printed = json.loads(line)
     if printed["type"] == "result":
-        answer(printed.get("result", ""))
+        if printed.get("is_error"):
+            answer(printed.get("result", ""), printed.get("api_error_status") or 0)
+        else:
+            answer(printed.get("result", ""))
     elif printed["type"] == "assistant":
         for part in printed["message"]["content"]:
             if part["type"] == "tool_use":
@@ -409,7 +407,7 @@ class AgentTaskTest(unittest.TestCase):
         repository, work, tools = root / "repository", root / "work", root / "tools"
         for path in (repository, work, tools):
             path.mkdir()
-        for name, stand_in in (("claude", FAKE_CLAUDE), ("omp", FAKE_OMP), ("nginx", FAKE_NGINX), ("bwrap", FAKE_BWRAP)):
+        for name, stand_in in (("fake-stage", FAKE_STAGE), ("omp", FAKE_OMP), ("nginx", FAKE_NGINX), ("bwrap", FAKE_BWRAP)):
             (tools / name).write_text(stand_in)
             (tools / name).chmod(0o755)
         (tools / "rustfmt").write_text(FAKE_RUSTFMT)
@@ -507,12 +505,9 @@ class AgentTaskTest(unittest.TestCase):
             (work / "start").write_text(commit.stdout)
         # A session of the pipeline runs this test with the settings of its own job.
         its_own = ("AGENT_FACTORY_PYTHON", "AGENT_OMP_ENDPOINTS", "AGENT_OMP_HIDE", "AGENT_OMP_HOME", "AGENT_OMP_TOKEN",
-                   "AI_GATEWAY_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLIPPY_BUILD", "COMMAND_CODE_KEY",
-                   "DYLINT_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MODEL", "MOST_FIXES", "OPENAI_API_KEY",
+                   "AI_GATEWAY_API_KEY", "CLIPPY_BUILD", "COMMAND_CODE_KEY",
+                   "DYLINT_BUILD", "EFFORT", "GO_ON", "MAIN", "MODEL", "MOST_FIXES", "OPENAI_API_KEY",
                    "OPENCODE_API_KEY", "REVIEW_EFFORT", "REVIEW_MODEL")
-        # The loop is the same with both programs, so its tests take the one that needs nothing beside it.
-        settings.setdefault("HARNESS", "claude")
-        settings.setdefault("ANTHROPIC_AUTH_TOKEN", "the key")
         settings.setdefault("MODEL", "test/model")
         settings.setdefault("AGENT_FACTORY_PYTHON", sys.executable)
         settings.setdefault("OPENCODE_API_KEY", "opencode-secret-value")
@@ -523,7 +518,6 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_STAGES=str(root / "stages"),
             FAKE_CODE=written,
             FAKE_MODELS=str(root / "models"),
-            ANTHROPIC_BASE_URL="https://model.invalid",
             FAKE_REVIEW=review,
             FAKE_REVIEWED=str(root / "reviewed"),
             RETRY_SECONDS="0",
@@ -550,14 +544,15 @@ class AgentTaskTest(unittest.TestCase):
         self.prompts = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.prompt-*")}
         self.left = {path.name: path.read_text() for path in work.iterdir() if path.is_file()}
         self.rules = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.rules-*")}
-        added = root / "stages.added"
-        self.added = set(added.read_text().split()) if added.exists() else set()
         received = root / "stages.message"
         self.received = received.read_text() if received.exists() else ""
         models = (root / "models").read_text().split() if stages else []
         self.models = (root / "models.of").read_text().split() if stages else []
         if "REVIEW_MODEL" not in settings:
-            self.assertEqual(models, [settings["MODEL"]] * len(stages), result.stderr)
+            model = settings["MODEL"]
+            if "/" not in model or model.partition("/")[0] not in ("opencode-go", "commandcode", "vercel-ai-gateway"):
+                model = f"opencode-go/{model}"
+            self.assertEqual(models, [model] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
         sessions = root / "session"
@@ -585,7 +580,7 @@ class AgentTaskTest(unittest.TestCase):
         }
         result, _, _ = self.run_task(
             task="# Fix the code.\nIn crates/editor/editor.rs", FAKE_CRATE="editor",
-            HARNESS="omp", MODEL="commandcode/deepseek/deepseek-v4.1-flash",
+            MODEL="commandcode/deepseek/deepseek-v4.1-flash",
             REVIEW_MODEL="vercel-ai-gateway/deepseek/deepseek-v4.1-flash",
             OPENCODE_API_KEY=providers["opencode-go"][1], COMMAND_CODE_KEY=providers["commandcode"][1],
             AI_GATEWAY_API_KEY=providers["vercel-ai-gateway"][1], CLIPPY_BUILD="a build", WITNESS_GIT="yes")
@@ -644,7 +639,7 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_a_run_needs_only_the_key_of_the_models_it_uses(self):
         result, stages, _ = self.run_task(
-            HARNESS="omp", MODEL="test/model", COMMAND_CODE_KEY="", AI_GATEWAY_API_KEY="")
+            MODEL="test/model", COMMAND_CODE_KEY="", AI_GATEWAY_API_KEY="")
         self.assertEqual(self.left.get("verdict"), "PASS\n", result.stderr)
         self.assertEqual([session["model"] for session in self.omp], ["opencode-go/test/model"] * len(stages))
         self.assertEqual(set(self.endpoints[0]), {"opencode-go"})
@@ -662,15 +657,10 @@ class AgentTaskTest(unittest.TestCase):
              {"MODEL": "test/model", "REVIEW_MODEL": vercel, "AI_GATEWAY_API_KEY": ""}, "AI_GATEWAY_API_KEY"),
             ("the writing model is bare",
              {"MODEL": "test/model", "OPENCODE_API_KEY": ""}, "OPENCODE_API_KEY"),
-            ("Claude Code has no way to Command Code",
-             {"MODEL": "commandcode/deepseek/deepseek-v4.1-flash", "HARNESS": "claude",
-              "COMMAND_CODE_KEY": "commandcode-secret-value"}, "only omp"),
-            ("Claude Code has no way to Vercel",
-             {"MODEL": vercel, "HARNESS": "claude", "AI_GATEWAY_API_KEY": "vercel-secret-value"}, "only omp"),
         )
         for name, settings, reason in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(**({"HARNESS": "omp"} | settings))
+                result, stages, _ = self.run_task(**settings)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((stages, self.nginx), ([], ""))
                 # The workflow shows this line and doesn't try again.
@@ -682,8 +672,9 @@ class AgentTaskTest(unittest.TestCase):
         self.assert_stages(" ".join(stages), f"write {WHOLE} fix review", result)
         # What a session starts by itself, such as a subagent, uses the model of that session too.
         self.assertEqual(sorted(set(self.models)), [
-            "fix=test/model=test/model=test/model", "review=test/reviewer=test/reviewer=test/reviewer",
-            "write=test/model=test/model=test/model"])
+            "fix=opencode-go/test/model=opencode-go/test/model=opencode-go/test/model=opencode-go/test/model",
+            "review=opencode-go/test/reviewer=opencode-go/test/reviewer=opencode-go/test/reviewer=opencode-go/test/reviewer",
+            "write=opencode-go/test/model=opencode-go/test/model=opencode-go/test/model=opencode-go/test/model"])
         self.assertIn("=== review (effort high, test/reviewer)", result.stdout)
         self.assertIn("=== write (effort medium)", result.stdout)
 
@@ -743,22 +734,6 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertIn(f"\n+{code}\n", patch)
                 self.assertNotIn("tried", patch, "the reviewers only read")
                 self.assertEqual(self.left["verdict"], f"{verdict}\n")
-
-    def test_the_key_of_the_model_reaches_only_claude_code(self):
-        everyone = {"git", "rustfmt", "bun", "local-ci-tests"}
-        cases = [
-            # The early build and one for each of the two checks of the change.
-            ("the early build, the linters and the tests", {}, everyone, 3),
-            ("Clippy", {"CLIPPY_BUILD": "a build"}, everyone | {"cargo", "ci-source-times"}, 1),
-        ]
-        for name, settings, started, builds in cases:
-            with self.subTest(name):
-                task = "# Fix the code.\nIn crates/editor/editor.rs"
-                result, stages, _ = self.run_task(review="FAIL", task=task, FAKE_CRATE="editor", WITNESS_GIT="yes", **settings)
-                self.assert_stages(stages, f"write {WHOLE} fix review".split(), result)
-                self.assertEqual(self.built, ["--no-run -p editor"] * builds)
-                self.assertEqual(self.started & started, started, "each of them ran")
-                self.assertEqual(self.leaks, set())
 
     def test_what_clippy_can_correct_by_itself_costs_no_session(self):
         cases = [
@@ -1435,7 +1410,6 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
         self.assertTrue(folder.startswith("/"), folder)
         self.assertNotIn("/repository", folder)
         self.assertNotIn("/work", folder)
-        self.assertEqual(self.added, {folder}, "Claude Code is given the folder")
 
     def test_the_writer_hears_of_the_limits_for_fields_before_ci_does(self):
         copy = "cp crates/agents_window/agents_window.rs crates/editor/editor.rs"

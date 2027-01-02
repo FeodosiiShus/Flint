@@ -50,10 +50,6 @@ on:
         type: string
       review_effort:
         type: string
-      harness:
-        description: "Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)"
-        default: omp
-        type: string
     secrets:
       OPENCODE_API_KEY:
         required: false
@@ -97,8 +93,8 @@ defaults:
 jobs:
   work:
     name: Write the code
-    # Only the owner spends the model's limits. A Claude session runs under the owner's name,
-    # and a re-run counts as its author's, not as the first one's.
+    # Only the owner spends the model's limits.
+    # A re-run counts as its author's, not as the first one's.
     if: github.triggering_actor == github.repository_owner && !inputs.publish_only
     permissions:
       contents: read
@@ -175,11 +171,9 @@ jobs:
             tar --extract --directory "${RUNNER_TEMP}/pipeline"
 
       - name: Install the program of the sessions and the linters
-        env:
-          HARNESS: ${{ inputs.harness }}
         run: |
           bash "${RUNNER_TEMP}/pipeline/script/agent-install" bun@1.5.0 @ast-grep/cli@0.51.4 &
-          harness_pid=$!
+          omp_pid=$!
           npm install --prefix "${RUNNER_TEMP}/live" @actions/artifact@6.3.1 &
           live_pid=$!
           (python3 -m venv "${RUNNER_TEMP}/factory" &&
@@ -187,7 +181,7 @@ jobs:
           factory_pid=$!
           pipx install loq==0.2.0
           pipx install lizard==1.26.2
-          wait "$harness_pid"
+          wait "$omp_pid"
           wait "$live_pid"
           wait "$factory_pid"
           bun --version
@@ -288,29 +282,9 @@ jobs:
       - name: Write, review and fix
         id: work
         env:
-          # Claude Code sends its requests to OpenCode Go, not to Anthropic:
-          # https://opencode.ai/docs/console/harnesses/claude-code/
-          ANTHROPIC_BASE_URL: https://opencode.ai/inference/go/anthropic
-          ANTHROPIC_AUTH_TOKEN: ${{ inputs.harness == 'claude' && secrets.OPENCODE_API_KEY || '' }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
-          # Subagents and background work ask for these names, so they use the chosen model too.
-          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
-          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
-          CLAUDE_CODE_SUBAGENT_MODEL: ${{ inputs.model }}
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-          # Both are for models that Claude Code doesn't know: always send the effort, and leave
-          # room for the reasoning, which counts as output.
-          CLAUDE_CODE_ALWAYS_ENABLE_EFFORT: "1"
-          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000"
-          # A session ends with its answer and takes background commands with it, and a build
-          # of Flint can take longer than the default limit of a command.
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
-          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
-          BASH_DEFAULT_TIMEOUT_MS: "480000"
-          BASH_MAX_TIMEOUT_MS: "900000"
           CLIPPY_BUILD: ${{ runner.temp }}/clippy
           AGENT_FACTORY_PYTHON: ${{ runner.temp }}/factory/bin/python
           DYLINT_BUILD: ${{ runner.temp }}/dylint
@@ -318,8 +292,6 @@ jobs:
           MODEL: ${{ inputs.model }}
           # A weak model that reviews its own change lets through what it wrote wrong.
           REVIEW_MODEL: ${{ inputs.review_model || inputs.model }}
-          # The program that runs the sessions: omp or claude.
-          HARNESS: ${{ inputs.harness }}
           MAIN: origin/main
           EFFORT: ${{ inputs.effort }}
           REVIEW_EFFORT: ${{ inputs.review_effort }}

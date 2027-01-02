@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one task through omp or Claude Code in the repository of the current folder: one session writes the
+# Runs one task through omp in the repository of the current folder: one session writes the
 # tests and the code. Then the linters, Clippy and other sessions, which only read, look for what is
 # wrong, the first session fixes it, and they look again. The last word is always theirs, and
 # <work folder>/verdict says PASS only when none of them found anything.
@@ -10,12 +10,10 @@
 # end, the workflow comes back with GO_ON=true.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
-# HARNESS is the program that runs the sessions: omp (oh-my-pi), or claude (Claude Code). For omp the job passes
-# OPENCODE_API_KEY, COMMAND_CODE_KEY or AI_GATEWAY_API_KEY, and each reaches only its adapter; for Claude Code
-# ANTHROPIC_AUTH_TOKEN is the key, and ANTHROPIC_BASE_URL says where Claude Code sends its requests.
-# On Linux both need bubblewrap, Claude Code socat as well and omp nginx, see script/agent-install.
+# For omp the job passes OPENCODE_API_KEY, COMMAND_CODE_KEY or AI_GATEWAY_API_KEY, and each reaches only
+# its adapter. On Linux omp needs bubblewrap and nginx, see script/agent-install.
 # MODEL picks the model: a bare name or opencode-go/ for OpenCode Go, commandcode/ for Command Code,
-# vercel-ai-gateway/ for Vercel AI Gateway; the last two only omp can use. REVIEW_MODEL is another model for the
+# vercel-ai-gateway/ for Vercel AI Gateway. REVIEW_MODEL is another model for the
 # reviews, of any provider whose key the job passes. EFFORT is how long it thinks while it writes,
 # REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
@@ -49,15 +47,15 @@ set -euo pipefail
 # finds the nightly without it.
 unset RUSTUP_TOOLCHAIN
 
-# The key of the model reaches only Claude Code, or for omp the adapter, see run_session and hold_the_key:
+# The key of the model reaches only the adapter, see hold_the_key:
 # whatever else starts here doesn't inherit it, neither a build nor a test nor a linter.
-declare +x model_key="${ANTHROPIC_AUTH_TOKEN:-}" opencode_key="${OPENCODE_API_KEY:-}" \
+declare +x opencode_key="${OPENCODE_API_KEY:-}" \
     commandcode_key="${COMMAND_CODE_KEY:-}" vercel_key="${AI_GATEWAY_API_KEY:-}"
-unset ANTHROPIC_AUTH_TOKEN OPENCODE_API_KEY COMMAND_CODE_KEY AI_GATEWAY_API_KEY OPENAI_API_KEY
+unset OPENCODE_API_KEY COMMAND_CODE_KEY AI_GATEWAY_API_KEY OPENAI_API_KEY
 
 task="$1"
 export AGENT_TASK_WORK="$2"
-model="${MODEL:-muse-ember-1.1}"
+model="${MODEL:-deepseek-v4.1-flash}"
 review="${AGENT_TASK_WORK}/review.md"
 # What was red when a session ran its tests the last time, written by script/agent-test.
 red="${AGENT_TASK_WORK}/runs/red"
@@ -89,11 +87,6 @@ experiments="$(mktemp -d)"
 export AGENT_TASK_TOO_LONG="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
 # The session that writes, once there is one.
 writer=""
-harness="${HARNESS:-omp}"
-if [ "$harness" != omp ] && [ "$harness" != claude ]; then
-    echo "HARNESS is \"${harness}\", and only omp and claude run sessions here." >&2
-    exit 1
-fi
 
 provider_of() {
     case "$1" in
@@ -119,27 +112,12 @@ key_name_of() {
     esac
 }
 
-provider_name_of() {
-    case "$1" in
-        commandcode) echo "Command Code" ;;
-        vercel-ai-gateway) echo "Vercel AI Gateway" ;;
-        *) echo "OpenCode Go" ;;
-    esac
-}
 # A stage runs only with the key of its provider, so a missing one ends the run before the first stage.
 provider="$(provider_of "$model")"
 review_model="${REVIEW_MODEL:-$model}"
 review_provider="$(provider_of "$review_model")"
 refused=""
-if [ "$harness" = claude ]; then
-    if [ "$provider" != "opencode-go" ]; then
-        refused="With models of $(provider_name_of "$provider") only omp runs the sessions."
-    elif [ -n "${REVIEW_MODEL:-}" ] && [ "$review_provider" != "opencode-go" ]; then
-        refused="With models of $(provider_name_of "$review_provider") only omp runs the sessions."
-    elif [ -z "$model_key" ]; then
-        refused="The secret OPENCODE_API_KEY of the repository is missing, and ${model} needs it."
-    fi
-elif [ -z "$(key_of "$provider")" ]; then
+if [ -z "$(key_of "$provider")" ]; then
     refused="The secret $(key_name_of "$provider") of the repository is missing, and ${model} needs it."
 elif [ -n "${REVIEW_MODEL:-}" ] && [ -z "$(key_of "$review_provider")" ]; then
     refused="The secret $(key_name_of "$review_provider") of the repository is missing, and ${review_model} needs it."
@@ -174,15 +152,6 @@ show='
     (select(.is_error) | .result // empty)
   else empty end'
 
-# For Claude Code; script/agent-omp has the same commands for omp.
-# These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by
-# commit for many minutes, because the job clones without it. check.js waits for the end of its input,
-# which never comes in a session that takes messages, and runs after the session anyway. Words in a prompt don't stop them reliably.
-# /proc holds the environment of Claude Code with the key of the model, and Read isn't a command that the scrub isolates.
-forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
-    "Bash(cargo test *)" "Bash(cargo nextest *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
-    "Bash(*fast-lints/bin/check.js*)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)" "Read(//proc/**)")
-
 # The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
 # workflow does, and contradicts the rules above.
 code_rules() {
@@ -193,8 +162,7 @@ code_rules() {
     awk '/^## / { wanted = $2 == "Lints" } wanted && /^\|/ && !/entity_update_in_render/' tooling/lints/README.md
 }
 
-# What the writer otherwise looks for first. It mostly reads files with the shell, and then Claude Code
-# doesn't load the AGENTS.md of their folder.
+# What the writer otherwise looks for first.
 about_the_code() {
     local crate
     # Without the lines about the skill itself.
@@ -214,27 +182,7 @@ about_the_code() {
     done
 }
 
-# Everything that a session may use without asking, which nobody answers here. Not
-# --dangerously-skip-permissions: with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, Claude Code ignores that and
-# refuses every command that it would ask about, such as one with a variable.
-allowed=(Bash Read Edit Write NotebookEdit Glob Grep Skill WebFetch WebSearch)
-
-# What a session gets on top of its task. It replaces CLAUDE.md, see settings.
 texts="${pipeline}/../.agents/skills/delegate"
-# Those of the other crates are still loaded with the first file that is read there.
-# The hook at the end of a turn runs the fast linters. Here quick_checks does that once, and the hook
-# made the session work on for minutes to win single lines.
-settings="$(printf '{"disableAllHooks": true, "claudeMdExcludes": ["%s/CLAUDE.md", "%s/AGENTS.md", "%s/crates/CLAUDE.md", "%s/crates/AGENTS.md"]}' \
-    "$PWD" "$PWD" "$PWD" "$PWD")"
-
-# The scrub of CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs each command of a session with /dev/null mounted over
-# files that a command could leave code in, such as .bashrc. Git can't add such a file, so "git add --all",
-# which script/agent-test runs, would fail for every test.
-exclude="$(git rev-parse --git-path info/exclude)"
-mkdir -p "$(dirname "$exclude")"
-for placeholder in .bash_profile .bashrc .gitconfig .github .idea .mcp.json .profile .ripgreprc .vscode .zprofile .zshrc scripts; do
-    if [ ! -e "$placeholder" ]; then echo "/${placeholder}" >> "$exclude"; fi
-done
 
 # Where no run shows that a test reproduces a bug, script/agent-proof runs the new tests on the code of main.
 # Not next to the reviewers or Clippy: it changes the files that they read, and they judge what it shows.
@@ -333,7 +281,7 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
-# omp gives its commands every variable that it has itself, and has nothing like the scrub of Claude Code. So
+# omp gives its commands every variable that it has itself. So
 # it never gets the key: nginx holds it and adds it to the requests of whoever has the token of this run
 # (script/agent-adapter), and script/agent-omp runs omp where neither nginx nor its folder can be seen.
 hold_the_key() {
@@ -361,19 +309,9 @@ hold_the_key() {
     adapter_endpoints="${endpoints}}"
 }
 
-# run_session <call>: the call of a session with what its program needs around it. $uses is the model of the
-# stage, see ask.
+# run_session <call>: the call of a session with what its program needs around it.
 run_session() {
-    if [ "$harness" = omp ]; then
-        AGENT_OMP_HOME="$omp_home" AGENT_OMP_ENDPOINTS="$adapter_endpoints" AGENT_OMP_TOKEN="$adapter_token" AGENT_OMP_HIDE="$adapter" "$@"
-        return
-    fi
-    # The scrub keeps the key from what the session itself starts:
-    # https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
-    # A subagent and the background work of a session ask for these names, and get its model.
-    ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 CLAUDE_CODE_SUBAGENT_MODEL="$uses" \
-        ANTHROPIC_DEFAULT_OPUS_MODEL="$uses" ANTHROPIC_DEFAULT_SONNET_MODEL="$uses" ANTHROPIC_DEFAULT_HAIKU_MODEL="$uses" \
-        "$@"
+    AGENT_OMP_HOME="$omp_home" AGENT_OMP_ENDPOINTS="$adapter_endpoints" AGENT_OMP_TOKEN="$adapter_token" AGENT_OMP_HIDE="$adapter" "$@"
 }
 
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
@@ -396,15 +334,7 @@ ask() {
         local rules="${AGENT_TASK_WORK}/writer.md"
         if [ "$1" = "review" ]; then rules="${AGENT_TASK_WORK}/reviewer.md"; fi
         local call=(timeout --kill-after=10 "$2")
-        if [ "$harness" = omp ]; then
-            # It takes and prints what Claude Code does, so nothing below depends on the program.
-            call+=("${pipeline}/agent-omp" "$1" --model "$uses" --effort "$effort" --rules "$rules")
-        else
-            call+=(claude -p --model "$uses" --effort "$effort"
-                --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
-                --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
-            if [ "$1" = "review" ]; then call+=(Edit); else call+=(--add-dir "$experiments"); fi
-        fi
+        call+=("${pipeline}/agent-omp" "$1" --model "$uses" --effort "$effort" --rules "$rules")
         # The service fails now and then, and the same call works a moment later, in a new session in
         # case it was the old one that failed.
         if [ "$1" != "review" ] && [ -n "$writer" ] && [ "$attempt" = 1 ]; then
@@ -454,13 +384,13 @@ $3"
         return
     done
     # The workflow runs a round once more if the service answered with an error of its own, not if the request
-    # was wrong or a limit is reached: https://code.claude.com/docs/en/headless
+    # was wrong or a limit is reached.
     if jq --raw-input --exit-status \
         'fromjson? | objects | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
         touch "$service_failed"
     fi
     # A limit is reached, the key is wrong, or there is no such model. Without a word about it the run looked like
-    # a failure of the model: https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
+    # a failure of the model.
     refusal="$(jq --raw-input --null-input --raw-output '
         [inputs | fromjson? | objects | select(.type == "result")] | last
         | select(.is_error and .api_error_status >= 400 and .api_error_status < 500)
@@ -598,7 +528,7 @@ AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
 export AGENT_TASK_CRATES
 {
     cat "${texts}/writer.md"
-    printf '\nTo try out git or another tool, work in %s, outside the project, with `git -C <folder>` or a script: Claude Code refuses `cd $VARIABLE` followed by `git`.\n\n' "$experiments"
+    printf '\nTo try out git or another tool, work in %s, outside the project, with `git -C <folder>` or a script.\n\n' "$experiments"
     code_rules
     about_the_code
 } > "${AGENT_TASK_WORK}/writer.md"
@@ -630,7 +560,7 @@ finish() {
 }
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap 'finish </dev/null 3>&-' EXIT
-if [ "$harness" = omp ]; then hold_the_key </dev/null 3>&-; fi
+hold_the_key </dev/null 3>&-
 
 # Lines that often make a check quiet or an error disappear. They can be right, so a reviewer judges them.
 suspicious() {

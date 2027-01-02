@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Runs one session of omp (oh-my-pi) for script/agent-task, which talks to it as to Claude Code.
+"""Runs one session of omp (oh-my-pi) for script/agent-task.
 
-It reads the messages for the session as `claude -p --input-format stream-json` does, and prints what the
-session does as `--output-format stream-json` does: what the model says, the tools it calls, what they
-answer, and a line of the type "result" each time the session has answered. So the loop of
-script/agent-task is the same with both programs.
+It reads the messages for the session and prints what the session does in the event protocol
+script/agent-task reads: what the model says, the tools it calls, what they answer, and a line of
+the type "result" each time the session has answered.
 
 Usage: script/agent-omp <stage> --model <name> --effort <level> --rules <file> (--session-id <id> | --resume <id>)
 
-omp gives its commands every variable that it has itself, and has nothing like the scrub of Claude Code.
+omp gives its commands every variable that it has itself.
 So it never gets the key of the model: it asks script/agent-adapter at the endpoints of
 AGENT_OMP_ENDPOINTS with AGENT_OMP_TOKEN,
 which only the adapter of this run takes, and runs in a namespace of bubblewrap, where the processes
@@ -41,9 +40,9 @@ DENIED = ("cargo build", "cargo check", "cargo clippy", "cargo dylint", "cargo t
 
 ORDER = ("opencode-go", "commandcode", "vercel-ai-gateway")
 CANONICAL = {
-    "opencode-go": "opencode-go/muse-ember-1.1",
+    "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "commandcode": "commandcode/deepseek/deepseek-v4.1-flash",
-    "vercel-ai-gateway": "vercel-ai-gateway/meta/muse-ember-1.1",
+    "vercel-ai-gateway": "vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214",
 }
 SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_AUTH_TOKEN", "_OAUTH_TOKEN", "_ACCESS_TOKEN", "_SECRET_KEY",
                    "_BEARER_TOKEN", "_SESSION_TOKEN", "_PRIVATE_KEY")
@@ -312,7 +311,7 @@ def main():
             session.started = time.monotonic()
         failed = session.failed
         if session.hear(event) and failed:
-            # Claude Code ends after a request that failed, and script/agent-task then begins a new session.
+            # A request that failed ends the session, and script/agent-task then begins a new session.
             omp.kill()
             sys.exit(1)
     # Without this a session that never got ready would leave the reader of the messages waiting.

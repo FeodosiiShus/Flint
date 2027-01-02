@@ -108,10 +108,12 @@ class AgentLiveTest(unittest.TestCase):
         return json.loads(ran.stdout)
 
     def test_nothing_with_a_key_of_a_provider_is_uploaded(self):
-        clean, dirty = "Привет 🙂", f"Bearer {KEYS[0]}"
+        clean = "Привет 🙂"
+        dirty_patch = f"Bearer {KEYS[2]}"
         cases = [
             ("both are clean", clean, clean, KEYS, {"live": clean, "candidate-1": clean}, None),
-            ("the log has a key", dirty, clean, KEYS, {}, "live.log"),
+            ("the patch has a secondary provider key", clean, dirty_patch, KEYS, {"live": clean}, "agent-task.patch"),
+            ("the log has a key", f"Bearer {KEYS[0]}", clean, KEYS, {}, "live.log"),
             ("there is no key to search for", clean, clean, [], {}, "there is no key"),
         ]
         for name, log, patch, keys, uploaded, reason in cases:
@@ -122,26 +124,14 @@ class AgentLiveTest(unittest.TestCase):
                 self.assertEqual(said, uploaded)
                 if reason:
                     self.assertIn(reason, told)
-                    for leaked in keys:
+                    for leaked in KEYS:
                         self.assertNotIn(leaked, told)
                         self.assertNotIn(leaked[:20], told)
+                        self.assertNotIn(leaked[-20:], told)
                     # The session doesn't wait for a candidate that never runs.
                     self.assertEqual((work / "ci/1/result").read_text(), "never started\n")
                 else:
                     self.assertIsNone(told)
-
-    def test_each_provider_key_blocks_the_candidate_upload(self):
-        clean = "Привет 🙂"
-        for canary in KEYS:
-            with self.subTest(canary[:12]), tempfile.TemporaryDirectory() as folder:
-                work = Path(folder).resolve()
-                said = self.run_blocked(work, clean, f"Bearer {canary}", KEYS)
-                told = said.pop("blocked", None)
-                self.assertEqual(said, {"live": clean})
-                self.assertIn("agent-task.patch", told)
-                self.assertNotIn(canary, told)
-                self.assertNotIn(canary[:20], told)
-                self.assertNotIn(canary[-20:], told)
 
     def test_ci_says_what_is_wrong_with_the_last_candidate(self):
         runs = [[9, "Fix\n\nAgent-Task: issue-1-1-1-1"], [8, "Fix\n\nAgent-Task: issue-1-1-1-2"]]

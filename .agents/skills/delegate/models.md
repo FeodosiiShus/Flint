@@ -34,45 +34,6 @@ Use this to find out whether a model is good enough for the factory, or which of
 
 A model that OpenCode offers for free is paid for with the requests: its provider may train on them. This repository is public, so that costs nothing here. Say so before you use one on code that isn't.
 
-## What is known
+## Factory model
 
-Measured on 2027-01-01, with omp 19.9.2 and Claude Code 2.1.358.
-
-**The verdict.** `muse-ember-1.1` stays the default. `beam-contributor` is the second model that works, for small tasks. `iceman-contributor-free` does not fit the limits of the stages.
-
-| Model                     | What it does                                                                                      | What limits it                                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `muse-ember-1.1`          | Writes the tests and the refactoring that the linters ask for by itself                           | The subscription of OpenCode Go: the week's limit was at 95 % after a day of runs with Claude Code |
-| `beam-contributor`        | Three times as fast as muse, and its reviewers do find mistakes                                   | Does the least that answers the task: no new tests, gives a task back instead of splitting a function |
-| `iceman-contributor-free` | The same change as the others, 8 to 15 times slower than beam                                     | A write stage of 25 minutes and a review of 8 end before it does                                 |
-
-**One small task in each program**, on a Mac: 15 places in three files of `crates/merge_diff`, cut from issue 895, with the prompt of the write stage. Seconds until the session ended, and the requests it made:
-
-| Model                     | omp               | Claude Code          | OpenCode          | Codex                          |
-| ------------------------- | ----------------- | -------------------- | ----------------- | ------------------------------ |
-| `muse-ember-1.1`          | 179 (46), 115 (31) | 453 (134), 382 (104) | 207 (60), 212 (58) | 157, 174                       |
-| `beam-contributor`        | 47                | 54                   | 185               | stops at the first tool call   |
-| `iceman-contributor-free` | 870 (41)          | 549 (30)             | 425 (26)          | the service refuses the request |
-
-With muse and beam all places were gone and the tests of the crate passed in every program. What iceman wrote was not checked. With Claude Code, muse also changed a crate that the task didn't name, in both runs. This is why the sessions run in omp.
-
-**The workflow with Claude Code**, issues 858, 871 and 895 as they are, which are large:
-
-| Model                     | Result                                                                                                                  |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `muse-ember-1.1`          | 858 and 871: the first write stage ran out of its 25 minutes. 895: through the reviews and CI in 43 minutes, then FAIL    |
-| `beam-contributor`        | Gave all three back within 5 minutes without an edit: "more than about 800 changed lines"                                 |
-| `iceman-contributor-free` | 871: stopped in the middle of the change after 25 minutes. 858 and 895: the first write stage ran out of time             |
-
-Before the changes of that day, 858 took muse 109 minutes and beam 85 minutes for two rounds that ended FAIL, and iceman 80 minutes without a verdict, because its reviewers ran out of time four times.
-
-**The workflow with omp**, the small task of the table above:
-
-| Model              | Result                                                                                                                                       |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `muse-ember-1.1`   | Wrote in 170 seconds, with the refactoring that the linters wanted and new tests. Both reviewers said PASS after 20 and 39 seconds            |
-| `beam-contributor` | Removed all places in 194 seconds with green tests, then gave the task back because a linter wanted two functions split. It is asked once now |
-
-What CI said about the change of muse, and a run of iceman, were not in when this was written. No run of that day ended with a pull request, so nothing here says how often a model gets a task merged: measure that next, with issues of the usual size.
-
-Both free models are paid for with the requests, see above.
+Writing and reviews use DeepSeek V4.1 Flash 1214 through OMP. Use the [provider-specific selectors](SKILL.md#models). When comparing models or providers, check the run log for `retry_fallback_applied`: a stage that switched provider is not a measurement of the requested route alone.

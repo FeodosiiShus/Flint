@@ -251,9 +251,9 @@ class RealOmpTest(unittest.TestCase):
         root = Path(folder.name)
         (root / "adapter").mkdir()
         (root / "rules.md").write_text("Rules\n")
-        primary = serve(["muse-ember-1.1"], "ok from opencode-go", True)
+        primary = serve(["deepseek-v4.1-flash"], "ok from opencode-go", True)
         middle = serve(["deepseek/deepseek-v4.1-flash"], "ok from commandcode", True)
-        alternate = serve(["meta/muse-ember-1.1"], "ok from vercel-ai-gateway", False)
+        alternate = serve(["deepseek/deepseek-v4.1-flash-1214"], "ok from vercel-ai-gateway", False)
         endpoints = {"opencode-go": f"http://127.0.0.1:{primary.server_port}/v1",
                      "commandcode": f"http://127.0.0.1:{middle.server_port}/v1",
                      "vercel-ai-gateway": f"http://127.0.0.1:{alternate.server_port}/v1"}
@@ -266,7 +266,7 @@ class RealOmpTest(unittest.TestCase):
         }
         conversation = str(uuid.uuid4())
         process = subprocess.Popen(
-            ["timeout", "90", str(SCRIPT), "write", "--model", "opencode-go/muse-ember-1.1", "--effort", "medium",
+            ["timeout", "90", str(SCRIPT), "write", "--model", "opencode-go/deepseek-v4.1-flash", "--effort", "medium",
              "--rules", str(root / "rules.md"), "--session-id", conversation],
             cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(process.stdout.close)
@@ -280,9 +280,9 @@ class RealOmpTest(unittest.TestCase):
             return [received for received in server.received
                     if received[0] == "POST" and not received[1].endswith("/count_tokens")]
 
-        self.assertEqual({received[2] for received in posts(primary)}, {"muse-ember-1.1"})
+        self.assertEqual({received[2] for received in posts(primary)}, {"deepseek-v4.1-flash"})
         self.assertEqual({received[2] for received in posts(middle)}, {"deepseek/deepseek-v4.1-flash"})
-        self.assertEqual({received[2] for received in posts(alternate)}, {"meta/muse-ember-1.1"})
+        self.assertEqual({received[2] for received in posts(alternate)}, {"deepseek/deepseek-v4.1-flash-1214"})
         primary.refusing = False
         middle.refusing = False
         time.sleep(3)
@@ -293,11 +293,11 @@ class RealOmpTest(unittest.TestCase):
         process.stdin.close()
         logged = process.stderr.read()
         self.assertEqual(process.wait(timeout=90), 0, logged)
-        self.assertRegex(logged, r"retry_fallback_applied opencode-go/muse-ember-1\.1(?::\w+)? -> "
+        self.assertRegex(logged, r"retry_fallback_applied opencode-go/deepseek-v4\.1-flash(?::\w+)? -> "
                                  r"commandcode/deepseek/deepseek-v4\.1-flash")
         self.assertRegex(logged, r"retry_fallback_applied commandcode/deepseek/deepseek-v4\.1-flash(?::\w+)? -> "
-                                 r"vercel-ai-gateway/meta/muse-ember-1\.1")
-        self.assertIn("retry_fallback_succeeded vercel-ai-gateway/meta/muse-ember-1.1", logged)
+                                 r"vercel-ai-gateway/deepseek/deepseek-v4\.1-flash-1214")
+        self.assertIn("retry_fallback_succeeded vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214", logged)
         for server in (primary, middle, alternate):
             for received in server.received:
                 self.assertIn(received[1].split("?")[0],
@@ -363,7 +363,7 @@ class AgentOmpTest(unittest.TestCase):
     def record(self):
         return [json.loads(line) for line in (self.root / "record").read_text().splitlines()]
 
-    def test_a_session_of_omp_reads_and_prints_what_one_of_claude_code_does(self):
+    def test_a_session_of_omp_reads_and_prints_the_events_the_workflow_reads(self):
         used = {"type": "tool_execution_start", "toolCallId": "1", "toolName": "bash", "args": {"command": "ls crates"}}
         result = {"type": "tool_execution_end", "toolCallId": "1", "toolName": "bash",
                   "result": {"content": [{"type": "text", "text": "editor\nменю 🙂"}]}}
@@ -435,20 +435,6 @@ class AgentOmpTest(unittest.TestCase):
                 self.assertEqual(value("--config"), str(self.home / "trusted.yml"))
                 for command in ("cargo build", "cargo test", "cargo nextest", "git push", "git log", "git blame"):
                     self.assertRegex(started["settings"], rf'match: "{command}\*"\s+approval: deny')
-                self.assertIn("modelFallback: true", started["settings"])
-                self.assertIn("fallbackOn: usage-limit", started["settings"])
-                self.assertIn("fallbackRevertPolicy: cooldown-expiry", started["settings"])
-                self.assertIn("rateLimitWalksChain: true", started["settings"])
-                self.assertNotIn("modelFallback: false", started["settings"])
-                chain = ("      - commandcode/deepseek/deepseek-v4.1-flash\n"
-                         "      - vercel-ai-gateway/meta/muse-ember-1.1\n")
-                self.assertIn("    default:\n" + chain, started["settings"])
-                self.assertIn('    "opencode-go/test/model":\n' + chain, started["settings"])
-                self.assertIn('    "opencode-go/*":\n' + chain, started["settings"])
-                self.assertIn("enabledModels:\n  - opencode-go/test/model\n"
-                              "  - commandcode/deepseek/deepseek-v4.1-flash\n"
-                              "  - vercel-ai-gateway/meta/muse-ember-1.1\n", started["settings"])
-                self.assertIn("disabledProviders: []", started["settings"])
 
     def test_a_model_of_command_code_is_asked_through_the_adapter(self):
         model = "commandcode/deepseek/deepseek-v4.1-flash"
@@ -459,33 +445,28 @@ class AgentOmpTest(unittest.TestCase):
         started = self.record()[0]
         flags = started["flags"]
         self.assertEqual({flags[flags.index(flag) + 1] for flag in ("--model", "--smol", "--slow", "--plan")}, {model})
-        self.assertIn("  opencode-go:\n    baseUrl: http://127.0.0.1:4321/v1\n    apiKey: AGENT_OMP_TOKEN\n", started["models"])
         self.assertIn("  commandcode:\n    baseUrl: http://127.0.0.1:4322/v1\n    apiKey: AGENT_OMP_TOKEN\n"
                       "    compat:\n      sessionHeader: CommandCode-Session-Id\n", started["models"])
-        self.assertIn("  vercel-ai-gateway:\n    baseUrl: http://127.0.0.1:4323/v1\n"
-                      "    apiKey: AGENT_OMP_TOKEN\n", started["models"])
         # Command Code refuses a request that doesn't name its conversation.
         self.assertEqual(started["models"].count("sessionHeader: CommandCode-Session-Id"), 1)
         # With a form of its own omp 19.9.2 asks the real address instead of the adapter.
         self.assertNotRegex(started["models"], r"(?m)^\s+api:")
         self.assertNotIn("openai", started["models"])
         self.assertEqual(started["leaked"], [])
-        chain = ("      - opencode-go/muse-ember-1.1\n"
-                 "      - vercel-ai-gateway/meta/muse-ember-1.1\n")
+        chain = ("      - opencode-go/deepseek-v4.1-flash\n"
+                 "      - vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214\n")
         self.assertIn("    default:\n" + chain, started["settings"])
         self.assertIn('    "commandcode/deepseek/deepseek-v4.1-flash":\n' + chain, started["settings"])
         self.assertIn('    "commandcode/*":\n' + chain, started["settings"])
 
     def test_a_qualified_vercel_review_model_and_an_unqualified_writer_keep_their_provider(self):
         cases = (
-            ("vercel-ai-gateway/meta/muse-ember-1.1", "vercel-ai-gateway/meta/muse-ember-1.1", "review",
-             "read,write,bash,grep,glob,wait",
-             "      - opencode-go/muse-ember-1.1\n      - commandcode/deepseek/deepseek-v4.1-flash\n"),
-            ("muse-ember-1.1", "opencode-go/muse-ember-1.1", "write",
-             "read,edit,write,bash,grep,glob,wait,todo",
-             "      - commandcode/deepseek/deepseek-v4.1-flash\n      - vercel-ai-gateway/meta/muse-ember-1.1\n"),
+            ("vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214", "vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214", "review",
+             "read,write,bash,grep,glob,wait"),
+            ("deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-flash", "write",
+             "read,edit,write,bash,grep,glob,wait,todo"),
         )
-        for model, qualified, stage, tools, chain in cases:
+        for model, qualified, stage, tools in cases:
             with self.subTest(model):
                 (self.root / "record").unlink(missing_ok=True)
                 process = self.start([[said("ok"), END]], stage=stage, model=model)
@@ -497,13 +478,10 @@ class AgentOmpTest(unittest.TestCase):
                 self.assertEqual({flags[flags.index(flag) + 1] for flag in ("--model", "--smol", "--slow", "--plan")},
                                  {qualified})
                 self.assertEqual(flags[flags.index("--tools") + 1], tools)
-                self.assertIn("    default:\n" + chain, started["settings"])
-                self.assertIn(f'    "{qualified}":\n' + chain, started["settings"])
-                self.assertIn(f'    "{qualified.partition("/")[0]}/*":\n' + chain, started["settings"])
 
     def test_only_the_scoped_token_reaches_omp(self):
         process = self.start([[said("ok"), END]], OPENCODE_API_KEY="raw-opencode", COMMAND_CODE_KEY="raw-command",
-                             AI_GATEWAY_API_KEY="raw-vercel", ANTHROPIC_AUTH_TOKEN="raw-anthropic",
+                             AI_GATEWAY_API_KEY="raw-vercel",
                              OPENAI_BASE_URL="https://example.invalid/v1", PI_CONFIG_FILES="/tmp/repo.yml")
         process.stdin.write(message("Stage"))
         process.stdin.close()

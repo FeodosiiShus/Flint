@@ -28,7 +28,7 @@ on:
         type: boolean
       model:
         description: Model of OpenCode Go, or commandcode/<name> for one of Command Code, such as commandcode/deepseek/deepseek-v4.1-flash
-        default: muse-ember-1.1
+        default: deepseek-v4.1-flash
         type: string
       review_model:
         description: Model for the reviews, of the same provider. Empty means the one that writes
@@ -43,10 +43,6 @@ on:
         default: high
         type: choice
         options: [low, medium, high, xhigh, max]
-      harness:
-        description: "Which program runs the sessions: omp (oh-my-pi) or claude (Claude Code)"
-        default: omp
-        type: string
       pickup:
         description: Take the issues that are approved with the label agent-ready. Leave issue, task, label and ref alone
         default: false
@@ -246,11 +242,10 @@ jobs:
       # A label event has no inputs: these are the defaults above.
       ref: ${{ inputs.ref || 'main' }}
       merge: ${{ github.event_name == 'issues' || inputs.merge }}
-      model: ${{ inputs.model || 'muse-ember-1.1' }}
+      model: ${{ inputs.model || 'deepseek-v4.1-flash' }}
       review_model: ${{ inputs.review_model || '' }}
       effort: ${{ inputs.effort || 'medium' }}
       review_effort: ${{ inputs.review_effort || 'high' }}
-      harness: ${{ inputs.harness || 'omp' }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
       COMMAND_CODE_KEY: ${{ secrets.COMMAND_CODE_KEY }}
