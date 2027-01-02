@@ -165,8 +165,10 @@ case "$stage" in
       if [ "$said" != late ]; then echo "$said" > "$AGENT_TASK_WORK/ci/$number/result"; fi
     fi
     # A reviewer that tries something out.
-    echo "tried out" > code
+    # In a new file that takes its place: the other reviewer's git may have the old one mapped into memory.
     echo "tried out" > "tried-$part"
+    cp "tried-$part" "code-$part"
+    mv "code-$part" code
     said="PASS"
     if [ "$part" = "${FAKE_FINDER:-task}" ]; then said="$FAKE_REVIEW"; fi
     if [ "$part" != "${FAKE_SILENT:-}" ] || [ "$(grep -c "^review$" "$FAKE_STAGES")" -gt "${FAKE_SILENCES:-0}" ]; then
@@ -1569,6 +1571,13 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
                       result.stderr[-2000:])
         self.assertNotIn("session ended with code", result.stdout)
         self.assertNotIn('The part "task" is reviewed again', result.stdout)
+
+    def test_what_a_reviewer_tries_out_leaves_the_file_that_the_other_one_reads(self):
+        # Git maps a file of the project into memory while it reads it. The other reviewer cut it short, and
+        # git ended with SIGBUS, so that reviewer was asked again.
+        writes = 'echo "меню 🙂" > code; ln code "$AGENT_TASK_WORK/read-by-git"'
+        result, _, _ = self.run_task(FAKE_WRITES=writes)
+        self.assertEqual(self.left["read-by-git"], "меню 🙂\n", result.stderr[-2000:])
 
     def test_only_an_exact_verdict_counts_and_who_gives_another_hears_why(self):
         finding = "\n\n- editor.rs:1 loses the text 🙂"
