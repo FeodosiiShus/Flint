@@ -1,4 +1,5 @@
 use super::*;
+
 struct ExternalDrop {
     paths: Vec<Arc<Path>>,
     open_file_path: Option<Arc<Path>>,
@@ -7,11 +8,13 @@ struct ExternalDrop {
     fs: Arc<dyn Fs>,
     workspace: WeakEntity<Workspace>,
 }
+
 struct OpenedDrop {
-    entries: Vec<ProjectEntryId>,
+    opened_entries: Vec<ProjectEntryId>,
     worktree: Entity<Worktree>,
     open_file_after_drop: bool,
 }
+
 pub(super) fn drop_external_files(
     panel: &mut ProjectPanel,
     paths: &[PathBuf],
@@ -24,23 +27,11 @@ pub(super) fn drop_external_files(
         [path] => Some(path.clone()),
         _ => None,
     };
-    let project = panel.project.read(cx);
-    let fs = project.fs().clone();
-    let Some(worktree) = project.worktree_for_entry(entry_id, cx) else {
+
+    let Some((target_directory, worktree, fs)) = external_drop_target(panel, entry_id, cx) else {
         return;
     };
-    let Some(entry) = worktree.read(cx).entry_for_id(entry_id) else {
-        return;
-    };
-    let path = entry.path.clone();
-    let target_directory = if entry.is_dir() {
-        path
-    } else {
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        parent.into()
-    };
+
     let drop = ExternalDrop {
         paths,
         open_file_path,
@@ -50,28 +41,50 @@ pub(super) fn drop_external_files(
         workspace: panel.workspace.clone(),
     };
     let workspace = drop.workspace.clone();
+
     cx.spawn_in(window, async move |this, cx| {
-        let result = perform_external_drop(drop, this, cx).await;
+        let result = run_external_drop(drop, this, cx).await;
         result
             .map_err(|error| format!("{error:#}"))
             .notify_workspace_async_err(workspace, cx);
     })
     .detach();
 }
-async fn perform_external_drop(
+
+fn external_drop_target(
+    panel: &ProjectPanel,
+    entry_id: ProjectEntryId,
+    cx: &App,
+) -> Option<(Arc<RelPath>, Entity<Worktree>, Arc<dyn Fs>)> {
+    let project = panel.project.read(cx);
+    let fs = project.fs().clone();
+    let worktree = project.worktree_for_entry(entry_id, cx)?;
+    let entry = worktree.read(cx).entry_for_id(entry_id)?;
+    let path = entry.path.clone();
+    let target_directory = if entry.is_dir() {
+        path
+    } else {
+        path.parent()?.into()
+    };
+    Some((target_directory, worktree, fs))
+}
+
+async fn run_external_drop(
     mut drop: ExternalDrop,
     this: WeakEntity<ProjectPanel>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let open_file_after_drop = match drop.open_file_path.take() {
+    let open_file_after_drop = match drop.open_file_path.clone() {
         Some(path) => cx.background_spawn(async move { path.is_file() }).await,
         None => false,
     };
     let paths_to_replace = find_existing_drop_paths(&drop, cx).await?;
     let paths_to_overwrite = confirm_overwrite_paths(&mut drop, &paths_to_replace, cx).await?;
+
     if drop.paths.is_empty() {
         return Ok(());
     }
+
     let ExternalDrop {
         paths,
         target_directory,
@@ -85,13 +98,13 @@ async fn perform_external_drop(
             worktree.copy_external_entries(target_directory, paths, paths_to_overwrite, fs, cx),
         )
     });
-    let entries: Vec<_> = task.await?;
+    let opened_entries: Vec<_> = task.await?;
     this.update_in(cx, move |this, window, cx| {
         finish_external_drop(
             this,
             worktree_id,
             OpenedDrop {
-                entries,
+                opened_entries,
                 worktree,
                 open_file_after_drop,
             },
@@ -100,23 +113,25 @@ async fn perform_external_drop(
         );
     })
 }
+
 async fn find_existing_drop_paths(
     drop: &ExternalDrop,
     cx: &mut AsyncWindowContext,
 ) -> Result<Vec<(String, Arc<Path>)>> {
-    let local_target = drop.worktree.read_with(cx, |worktree, _| {
+    let local_target_directory = drop.worktree.read_with(cx, |worktree, _| {
         worktree
             .is_local()
             .then(|| worktree.absolutize(&drop.target_directory))
     });
+
     let mut paths_to_replace = Vec::new();
     for path in &drop.paths {
         let Some(file_name) = path.file_name() else {
             continue;
         };
-        let destination_exists = match &local_target {
-            Some(local_target) => {
-                let destination = local_target.join(file_name);
+        let destination_exists = match &local_target_directory {
+            Some(local_target_directory) => {
+                let destination = local_target_directory.join(file_name);
                 exists_on_disk(drop.fs.as_ref(), &destination)
                     .await
                     .with_context(|| format!("failed to check {destination:?}"))?
@@ -138,6 +153,7 @@ async fn find_existing_drop_paths(
     }
     Ok(paths_to_replace)
 }
+
 async fn confirm_overwrite_paths(
     drop: &mut ExternalDrop,
     paths_to_replace: &[(String, Arc<Path>)],
@@ -160,6 +176,7 @@ async fn confirm_overwrite_paths(
                 )
             })?
             .await?;
+
         if answer == 0 {
             paths_to_overwrite.insert(original_path.clone());
         } else if let Some(item_index) = drop.paths.iter().position(|path| path == original_path) {
@@ -168,6 +185,7 @@ async fn confirm_overwrite_paths(
     }
     Ok(paths_to_overwrite)
 }
+
 fn finish_external_drop(
     panel: &mut ProjectPanel,
     worktree_id: WorktreeId,
@@ -176,27 +194,31 @@ fn finish_external_drop(
     cx: &mut Context<ProjectPanel>,
 ) {
     let OpenedDrop {
-        entries,
+        opened_entries,
         worktree,
         open_file_after_drop,
     } = opened;
     let mut did_open = false;
-    if open_file_after_drop && let Some(&entry_id) = entries.first() {
+    if open_file_after_drop && let Some(&entry_id) = opened_entries.first() {
         let settings = *ProjectPanelSettings::get_global(cx);
         if settings.auto_open.should_open_on_drop() {
             panel.open_entry(entry_id, true, false, cx);
             did_open = true;
         }
     }
+
     if !did_open {
-        let new_selection = entries.last().map(|&entry_id| (worktree_id, entry_id));
-        for &entry_id in &entries {
+        let new_selection = opened_entries
+            .last()
+            .map(|&entry_id| (worktree_id, entry_id));
+        for &entry_id in &opened_entries {
             panel.expand_entry(worktree_id, entry_id, cx);
         }
         panel.clear_marks();
         panel.update_visible_entries(new_selection, false, false, window, cx);
     }
-    let changes: Vec<Change> = entries
+
+    let changes: Vec<Change> = opened_entries
         .iter()
         .filter_map(|entry_id| {
             worktree.read(cx).entry_for_id(*entry_id).map(|entry| {
@@ -207,5 +229,6 @@ fn finish_external_drop(
             })
         })
         .collect();
+
     panel.undo_manager.record(changes).log_err();
 }

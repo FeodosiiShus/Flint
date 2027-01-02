@@ -3431,19 +3431,22 @@ impl ProjectPanel {
             worktree,
             entry: target_entry,
         } = target.into();
-        let source_entry = paste_source_entry(self, source.entry_id, cx)?;
         let mut new_path = target_entry.path.to_rel_path_buf();
         // If we're pasting into a file, or a directory into itself, go up one level.
         if paste_target_needs_parent(source, target_entry) {
             new_path.pop();
         }
 
+        let source_entry = paste_source_entry(self, source.entry_id, cx)?;
+
         let clipboard_entry_file_name = source_entry.path.file_name()?;
         new_path
             .push_component(clipboard_entry_file_name)
             .log_err()?;
+
         let (extension, file_name_without_extension) =
             paste_name_parts(source_entry, &new_path, clipboard_entry_file_name)?;
+
         let (new_path, disambiguation_range) = unique_paste_path(
             &worktree.read(cx),
             claimed_paths,
@@ -4780,10 +4783,12 @@ impl ProjectPanel {
             if ix >= range.end {
                 return;
             }
+
             if ix + visible.entries.len() <= range.start {
                 ix += visible.entries.len();
                 continue;
             }
+
             let end_ix = range.end.min(ix + visible.entries.len());
             let entry_range = range.start.saturating_sub(ix)..end_ix - ix;
             for_each_visible_entry_in_worktree(
@@ -6630,6 +6635,7 @@ fn previous_selection(panel: &ProjectPanel, selection: SelectedEntry) -> Option<
         entry_id: visible.entries.get(entry_ix)?.id,
     })
 }
+
 struct PasteTarget<'a> {
     worktree: Entity<Worktree>,
     entry: &'a Entry,
@@ -6639,11 +6645,13 @@ impl<'a> From<(Entity<Worktree>, &'a Entry)> for PasteTarget<'a> {
         Self { worktree, entry }
     }
 }
+
 struct PasteName {
     path: RelPathBuf,
     stem: String,
     extension: Option<String>,
 }
+
 fn paste_source_entry<'a>(
     panel: &ProjectPanel,
     entry_id: ProjectEntryId,
@@ -6652,6 +6660,7 @@ fn paste_source_entry<'a>(
     let worktree = panel.project.read(cx).worktree_for_entry(entry_id, cx)?;
     worktree.read(cx).entry_for_id(entry_id)
 }
+
 fn paste_target_needs_parent(source: &SelectedEntry, target_entry: &Entry) -> bool {
     target_entry.is_file() || (target_entry.is_dir() && target_entry.id == source.entry_id)
 }
@@ -6670,6 +6679,7 @@ fn paste_name_parts(
         Some((None, clipboard_name.to_string()))
     }
 }
+
 fn unique_paste_path(
     worktree: &Worktree,
     claimed_paths: &HashSet<Arc<RelPath>>,
@@ -6682,34 +6692,44 @@ fn unique_paste_path(
         || claimed_paths.contains(name.path.as_rel_path())
     {
         name.path.pop();
+
         let (new_file_name, disambiguation_len) =
             disambiguated_file_name(&name.stem, name.extension.as_deref(), ix);
+
         name.path.push_component(&new_file_name).log_err()?;
+
         disambiguation_range = Some(0..(file_name_len + disambiguation_len));
         ix += 1;
     }
     Some((name.path, disambiguation_range))
 }
+
 fn disambiguated_file_name(stem: &str, extension: Option<&str>, ix: usize) -> (String, usize) {
-    let mut file_name = stem.to_string();
+    let mut new_file_name = stem.to_string();
+
     let disambiguation = " copy";
     let mut disambiguation_len = disambiguation.len();
-    file_name.push_str(disambiguation);
+
+    new_file_name.push_str(disambiguation);
+
     if ix > 0 {
-        let extra = format!(" {ix}");
-        disambiguation_len += extra.len();
-        file_name.push_str(&extra);
+        let extra_disambiguation = format!(" {ix}");
+        disambiguation_len += extra_disambiguation.len();
+        new_file_name.push_str(&extra_disambiguation);
     }
-    if let Some(extension) = extension {
-        file_name.push('.');
-        file_name.push_str(extension);
+    if let Some(extension) = extension.as_ref() {
+        new_file_name.push_str(".");
+        new_file_name.push_str(extension);
     }
-    (file_name, disambiguation_len)
+
+    (new_file_name, disambiguation_len)
 }
+
 struct VisibleEntriesRange<'a> {
     visible: &'a VisibleEntriesForWorktree,
     entry_range: Range<usize>,
 }
+
 fn for_each_visible_entry_in_worktree(
     panel: &ProjectPanel,
     range: VisibleEntriesRange<'_>,
@@ -6721,6 +6741,7 @@ fn for_each_visible_entry_in_worktree(
         visible,
         entry_range,
     } = range;
+    let git_status_setting = ProjectPanelSettings::get_global(cx).git_status;
     let Some(worktree) = panel
         .project
         .read(cx)
@@ -6730,7 +6751,7 @@ fn for_each_visible_entry_in_worktree(
     };
     let snapshot = worktree.read(cx).snapshot();
     let root_name = snapshot.root_name();
-    let git_status_setting = ProjectPanelSettings::get_global(cx).git_status;
+
     let Some(shown_entries) = visible.entries.get(entry_range) else {
         return;
     };
@@ -6740,6 +6761,7 @@ fn for_each_visible_entry_in_worktree(
         let status = git_status_setting
             .then_some(entry.git_summary)
             .unwrap_or_default();
+
         let mut details = panel.details_for_entry(
             entry,
             visible.worktree_id,
@@ -6750,10 +6772,13 @@ fn for_each_visible_entry_in_worktree(
             window,
             cx,
         );
+
         apply_edit_state(panel, entry.id, &mut details);
+
         callback(entry.id, details, window, cx);
     }
 }
+
 fn apply_edit_state(panel: &ProjectPanel, entry_id: ProjectEntryId, details: &mut EntryDetails) {
     let Some(edit_state) = &panel.state.edit_state else {
         return;
@@ -6781,6 +6806,7 @@ fn apply_edit_state(panel: &ProjectPanel, entry_id: ProjectEntryId, details: &mu
         details.is_editing = true;
     }
 }
+
 fn apply_processing_filename(
     panel: &ProjectPanel,
     edit_state: &EditState,
@@ -6807,7 +6833,9 @@ fn apply_processing_filename(
         return;
     };
     let position = position + 1;
-    let prefix_components = ancestors.ancestors.len().saturating_sub(position);
+    let all_components = ancestors.ancestors.len();
+
+    let prefix_components = all_components.saturating_sub(position);
     let suffix_components = position.checked_sub(1);
     let mut previous_components = Path::new(&details.filename).components();
     let mut new_path = previous_components
@@ -6818,14 +6846,16 @@ fn apply_processing_filename(
         new_path.push(last_component);
         previous_components.next();
     }
+
     if suffix_components.is_some() {
         new_path.push(previous_components);
     }
-    if let Some(text) = new_path.to_str() {
+    if let Some(str) = new_path.to_str() {
         details.filename.clear();
-        details.filename.push_str(text);
+        details.filename.push_str(str);
     }
 }
+
 fn expanded_indent_entry<'a>(
     panel: &ProjectPanel,
     worktree: &'a Worktree,
@@ -6848,6 +6878,7 @@ fn expanded_indent_entry<'a>(
     }
     Some(entry)
 }
+
 fn active_indent_range(
     panel: &ProjectPanel,
     worktree: &Worktree,
@@ -6863,8 +6894,10 @@ fn active_indent_range(
         .map_or(0, |following| {
             following.partition_point(|child| child.path.starts_with(&entry.path))
         });
+
     let start = ix + 1;
     let end = start + child_count;
+
     // Calculate the actual depth of the entry, taking into account that directories can be auto-folded.
     let (depth, _) = ProjectPanel::calculate_depth_and_difference(entry, &visible.index.by_path);
     // A root's header has no guide of its own.
@@ -6873,6 +6906,7 @@ fn active_indent_range(
     }
     Some((start..end, panel.tree_level(worktree.id(), depth, cx)))
 }
+
 #[derive(Clone)]
 struct StickyProjectPanelCandidate {
     index: usize,
