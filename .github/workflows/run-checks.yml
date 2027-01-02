@@ -104,7 +104,7 @@ jobs:
       - name: Install tokei
         id: tokei
         if: ${{ !cancelled() && inputs.format }}
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd
         with:
           tool: tokei@13.0.0
 
@@ -114,7 +114,7 @@ jobs:
 
       - name: Install cargo-audit
         if: ${{ !cancelled() && inputs.audit }}
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd
         with:
           tool: cargo-audit
 
@@ -168,7 +168,7 @@ jobs:
 
       - name: Install cargo-shear
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd
         with:
           tool: cargo-shear
 

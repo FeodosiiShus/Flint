@@ -78,7 +78,7 @@ jobs:
           test-environment: "true"
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd
         with:
           tool: cargo-llvm-cov
 
@@ -138,7 +138,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-crap and hotspots
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd
         with:
           tool: cargo-crap@0.13.0,hotspots-cli@7.0.2
 
