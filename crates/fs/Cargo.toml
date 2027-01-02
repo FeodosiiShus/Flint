@@ -28,6 +28,7 @@ async-trait.workspace = true
 collections.workspace = true
 futures.workspace = true
 git.workspace = true
+git_console.workspace = true
 gpui.workspace = true
 ignore.workspace = true
 libc.workspace = true
