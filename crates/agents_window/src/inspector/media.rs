@@ -302,8 +302,15 @@ async fn replace_loaded_text(
         })
         .log_err();
     }
-    this.update_in(cx, |this, window, cx| this.sync_file_diffs(window, cx))
-        .log_err();
+    this.update_in(cx, |this, window, cx| {
+        for index in 0..this.tabs.len() {
+            if let Some(tab) = this.tabs.get_mut(index) {
+                let action = tab.sync_file_diffs(&this.changes, window, cx);
+                action.apply(&tab.path.clone(), this, window, cx);
+            }
+        }
+    })
+    .log_err();
 }
 
 async fn show_new_text(
@@ -346,7 +353,12 @@ async fn show_new_text(
         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path == path) {
             tab.diff_sync.sync_with_new_editor(base, subscription);
         }
-        this.sync_file_diffs(window, cx);
+        for index in 0..this.tabs.len() {
+            if let Some(tab) = this.tabs.get_mut(index) {
+                let action = tab.sync_file_diffs(&this.changes, window, cx);
+                action.apply(&tab.path.clone(), this, window, cx);
+            }
+        }
     })
     .log_err();
     if let Some(colors) = late_colors {
