@@ -29,7 +29,7 @@ impl PrintedText {
         &self.text
     }
 
-    pub fn len(&self) -> usize {
+    pub fn text_len(&self) -> usize {
         self.text.len()
     }
 

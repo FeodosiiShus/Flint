@@ -330,7 +330,7 @@ impl ToolOutput {
         self.shared = OnceCell::new();
         self.printed.push(delta);
         let max = MAX_TOOL_OUTPUT_BYTES;
-        if self.printed.current_line_len() >= max || self.printed.len() > max + max / 2 {
+        if self.printed.current_line_len() >= max || self.printed.text_len() > max + max / 2 {
             self.printed.keep_last(max);
         }
     }
