@@ -14,6 +14,7 @@ use std::{
 
 mod action_arguments_editor;
 mod action_completion_provider;
+mod keymap_editor_view;
 mod keymap_text;
 mod ui_components;
 
@@ -345,14 +346,9 @@ impl ConflictState {
                 .entry(mapping.keystrokes)
                 .or_default();
             let origin = ConflictOrigin::new(binding.source, index);
-            if let Some((_, origins)) =
-                entry
-                    .iter_mut()
-                    .find(|(other_predicate, _)| match (&predicate, other_predicate) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => normalized_ctx_eq(a, b),
-                        _ => false,
-                    })
+            if let Some((_, origins)) = entry
+                .iter_mut()
+                .find(|(other_predicate, _)| context_predicates_match(&predicate, other_predicate))
             {
                 origins.push(origin);
             } else {
@@ -366,18 +362,7 @@ impl ConflictState {
 
         for entries in action_keybind_mapping.values_mut() {
             for (_, indices) in entries.iter_mut() {
-                indices.sort_unstable_by_key(|origin| origin.override_source);
-                let Some((fst, snd)) = indices.get(0).zip(indices.get(1)) else {
-                    continue;
-                };
-
-                for origin in indices.iter() {
-                    conflicts[origin.index] =
-                        origin.get_conflict_with(if origin == fst { snd } else { fst })
-                }
-
-                has_user_conflicts |= fst.override_source == KeybindSource::User
-                    && snd.override_source == KeybindSource::User;
+                has_user_conflicts |= apply_conflicts(indices, &mut conflicts);
             }
         }
 
@@ -435,6 +420,33 @@ impl ConflictState {
     fn any_user_binding_conflicts(&self) -> bool {
         self.has_user_conflicts
     }
+}
+
+fn context_predicates_match(
+    predicate: &Option<gpui::KeyBindingContextPredicate>,
+    other_predicate: &Option<gpui::KeyBindingContextPredicate>,
+) -> bool {
+    match (predicate, other_predicate) {
+        (None, None) => true,
+        (Some(a), Some(b)) => normalized_ctx_eq(a, b),
+        (None, Some(_)) | (Some(_), None) => false,
+    }
+}
+
+fn apply_conflicts(
+    indices: &mut [ConflictOrigin],
+    conflicts: &mut [Option<ConflictOrigin>],
+) -> bool {
+    indices.sort_unstable_by_key(|origin| origin.override_source);
+    let Some((fst, snd)) = indices.first().zip(indices.get(1)) else {
+        return false;
+    };
+    for origin in indices.iter() {
+        if let Some(conflict) = conflicts.get_mut(origin.index) {
+            *conflict = origin.get_conflict_with(if origin == fst { snd } else { fst });
+        }
+    }
+    fst.override_source == KeybindSource::User && snd.override_source == KeybindSource::User
 }
 
 struct KeymapEditor {
@@ -556,19 +568,134 @@ fn binding_is_unbound_by_unbind(
     binding_index: usize,
     all_bindings: &[&gpui::KeyBinding],
 ) -> bool {
-    all_bindings[binding_index + 1..]
-        .iter()
-        .rev()
-        .any(|disabled_binding| {
-            gpui::is_unbind(disabled_binding.action())
-                && keystrokes_match_exactly(disabled_binding.keystrokes(), binding.keystrokes())
-                && disabled_binding
-                    .action()
-                    .as_any()
-                    .downcast_ref::<gpui::Unbind>()
-                    .is_some_and(|unbind| unbind.0.as_ref() == binding.action().name())
-                && disabled_binding_matches_context(disabled_binding, binding)
-        })
+    let Some(after_binding) = all_bindings.get(binding_index.saturating_add(1)..) else {
+        return false;
+    };
+    after_binding.iter().rev().any(|disabled_binding| {
+        gpui::is_unbind(disabled_binding.action())
+            && keystrokes_match_exactly(disabled_binding.keystrokes(), binding.keystrokes())
+            && disabled_binding
+                .action()
+                .as_any()
+                .downcast_ref::<gpui::Unbind>()
+                .is_some_and(|unbind| unbind.0.as_ref() == binding.action().name())
+            && disabled_binding_matches_context(disabled_binding, binding)
+    })
+}
+
+fn filter_matches_for_source(
+    matches: &mut Vec<StringMatch>,
+    keybindings: &[ProcessedBinding],
+    source_filters: &SourceFilters,
+) {
+    matches.retain(|candidate| {
+        keybindings
+            .get(candidate.candidate_id)
+            .is_some_and(|binding| source_filters.allows(binding.keybind_source()))
+    });
+}
+
+fn filter_matches_for_filter_state(matches: &mut Vec<StringMatch>, editor: &KeymapEditor) {
+    match editor.filter_state {
+        FilterState::Conflicts => {
+            matches.retain(|candidate| {
+                editor
+                    .keybinding_conflict_state
+                    .has_user_conflict(candidate.candidate_id)
+            });
+        }
+        FilterState::All => {}
+    }
+}
+
+fn filter_matches_for_search_mode(
+    matches: &mut Vec<StringMatch>,
+    editor: &KeymapEditor,
+    keystroke_query: &[KeybindingKeystroke],
+) {
+    match editor.search_mode {
+        SearchMode::KeyStroke { exact_match } => {
+            matches.retain(|item| {
+                editor
+                    .keybindings
+                    .get(item.candidate_id)
+                    .and_then(|binding| binding.keystrokes())
+                    .is_some_and(|keystrokes| {
+                        keystrokes_match_search(exact_match, keystrokes, keystroke_query)
+                    })
+            });
+        }
+        SearchMode::Normal => {}
+    }
+}
+
+fn keystrokes_match_search(
+    exact_match: bool,
+    keystrokes: &[KeybindingKeystroke],
+    keystroke_query: &[KeybindingKeystroke],
+) -> bool {
+    if exact_match {
+        return keystrokes_match_exactly(keystroke_query, keystrokes);
+    }
+    if keystroke_query.len() > keystrokes.len() {
+        return false;
+    }
+    for keystroke_offset in 0..keystrokes.len() {
+        if keystrokes_match_partially_from(keystrokes, keystroke_query, keystroke_offset) {
+            return true;
+        }
+    }
+    false
+}
+
+fn keystrokes_match_partially_from(
+    keystrokes: &[KeybindingKeystroke],
+    keystroke_query: &[KeybindingKeystroke],
+    offset: usize,
+) -> bool {
+    let Some(remaining) = keystrokes.get(offset..) else {
+        return false;
+    };
+    let mut query_keystrokes = keystroke_query.iter();
+    let Some(mut query_keystroke) = query_keystrokes.next() else {
+        return true;
+    };
+    for keystroke in remaining {
+        if keystroke_matches_partially(query_keystroke, keystroke) {
+            let Some(next_query_keystroke) = query_keystrokes.next() else {
+                return true;
+            };
+            query_keystroke = next_query_keystroke;
+        }
+    }
+    false
+}
+
+fn filter_no_action_matches(
+    matches: &mut Vec<StringMatch>,
+    keybindings: &[ProcessedBinding],
+    show_no_action_bindings: bool,
+) {
+    if show_no_action_bindings {
+        return;
+    }
+    matches.retain(|item| {
+        keybindings
+            .get(item.candidate_id)
+            .is_some_and(|binding| !binding.is_no_action())
+    });
+}
+
+fn sort_matches(matches: &mut [StringMatch], keybindings: &[ProcessedBinding]) {
+    matches.sort_by(|item1, item2| {
+        match (
+            keybindings.get(item1.candidate_id),
+            keybindings.get(item2.candidate_id),
+        ) {
+            (Some(binding1), Some(binding2)) => binding1.cmp(binding2),
+            (None, _) | (_, None) => cmp::Ordering::Equal,
+        }
+    });
 }
 
 impl KeymapEditor {
@@ -740,71 +867,17 @@ impl KeymapEditor {
         )
         .await;
         this.update(cx, |this, cx| {
-            matches.retain(|candidate| {
-                this.source_filters
-                    .allows(this.keybindings[candidate.candidate_id].keybind_source())
-            });
-
-            match this.filter_state {
-                FilterState::Conflicts => {
-                    matches.retain(|candidate| {
-                        this.keybinding_conflict_state
-                            .has_user_conflict(candidate.candidate_id)
-                    });
-                }
-                FilterState::All => {}
-            }
-
-            match this.search_mode {
-                SearchMode::KeyStroke { exact_match } => {
-                    matches.retain(|item| {
-                        this.keybindings[item.candidate_id]
-                            .keystrokes()
-                            .is_some_and(|keystrokes| {
-                                if exact_match {
-                                    keystrokes_match_exactly(&keystroke_query, keystrokes)
-                                } else if keystroke_query.len() > keystrokes.len() {
-                                    false
-                                } else {
-                                    for keystroke_offset in 0..keystrokes.len() {
-                                        let mut found_count = 0;
-                                        let mut query_cursor = 0;
-                                        let mut keystroke_cursor = keystroke_offset;
-                                        while query_cursor < keystroke_query.len()
-                                            && keystroke_cursor < keystrokes.len()
-                                        {
-                                            let query = &keystroke_query[query_cursor];
-                                            let keystroke = &keystrokes[keystroke_cursor];
-                                            if keystroke_matches_partially(query, keystroke) {
-                                                found_count += 1;
-                                                query_cursor += 1;
-                                            }
-                                            keystroke_cursor += 1;
-                                        }
-
-                                        if found_count == keystroke_query.len() {
-                                            return true;
-                                        }
-                                    }
-                                    false
-                                }
-                            })
-                    });
-                }
-                SearchMode::Normal => {}
-            }
-
-            if !this.show_no_action_bindings {
-                matches.retain(|item| !this.keybindings[item.candidate_id].is_no_action());
-            }
+            filter_matches_for_source(&mut matches, &this.keybindings, &this.source_filters);
+            filter_matches_for_filter_state(&mut matches, this);
+            filter_matches_for_search_mode(&mut matches, this, &keystroke_query);
+            filter_no_action_matches(
+                &mut matches,
+                &this.keybindings,
+                this.show_no_action_bindings,
+            );
 
             if action_query.is_empty() {
-                matches.sort_by(|item1, item2| {
-                    let binding1 = &this.keybindings[item1.candidate_id];
-                    let binding2 = &this.keybindings[item2.candidate_id];
-
-                    binding1.cmp(binding2)
-                });
+                sort_matches(&mut matches, &this.keybindings);
             }
             this.selected_index.take();
             this.matches = matches;
@@ -977,15 +1050,12 @@ impl KeymapEditor {
                         } => {
                             let scroll_position =
                                 this.matches.iter().enumerate().find_map(|(index, item)| {
-                                    let binding = &this.keybindings[item.candidate_id];
-                                    if binding.get_action_mapping().is_some_and(|binding_mapping| {
-                                        binding_mapping == action_mapping
-                                    }) && binding.action().name == action_name
-                                    {
-                                        Some(index)
-                                    } else {
-                                        None
-                                    }
+                                    this.keybindings.get(item.candidate_id).and_then(|binding| {
+                                        (binding.get_action_mapping().is_some_and(
+                                            |binding_mapping| binding_mapping == action_mapping,
+                                        ) && binding.action().name == action_name)
+                                            .then_some(index)
+                                    })
                                 });
 
                             if let Some(scroll_position) = scroll_position {
@@ -1046,8 +1116,11 @@ impl KeymapEditor {
     }
 
     fn selected_keybind_and_index(&self) -> Option<(&ProcessedBinding, usize)> {
-        self.selected_keybind_index()
-            .map(|keybind_index| (&self.keybindings[keybind_index], keybind_index))
+        self.selected_keybind_index().and_then(|keybind_index| {
+            self.keybindings
+                .get(keybind_index)
+                .map(|binding| (binding, keybind_index))
+        })
     }
 
     fn selected_binding(&self) -> Option<&ProcessedBinding> {
@@ -1335,13 +1408,15 @@ impl KeymapEditor {
                 let workspace_weak = cx.weak_entity();
                 workspace.toggle_modal(window, cx, |window, cx| {
                     let modal = KeybindingEditorModal::new(
-                        create,
-                        keybind,
-                        keybind_index,
-                        keymap_editor,
-                        temp_dir,
-                        workspace_weak,
-                        fs,
+                        NewKeybindingEditorModal {
+                            create,
+                            editing_keybind: keybind,
+                            editing_keybind_idx: keybind_index,
+                            keymap_editor,
+                            action_args_temp_dir: temp_dir,
+                            workspace: workspace_weak,
+                            fs,
+                        },
                         window,
                         cx,
                     );
@@ -1388,13 +1463,15 @@ impl KeymapEditor {
                 let workspace_weak = cx.weak_entity();
                 workspace.toggle_modal(window, cx, |window, cx| {
                     let modal = KeybindingEditorModal::new(
-                        true,
-                        dummy_binding,
-                        dummy_index,
-                        keymap_editor,
-                        temp_dir,
-                        workspace_weak,
-                        fs,
+                        NewKeybindingEditorModal {
+                            create: true,
+                            editing_keybind: dummy_binding,
+                            editing_keybind_idx: dummy_index,
+                            keymap_editor,
+                            action_args_temp_dir: temp_dir,
+                            workspace: workspace_weak,
+                            fs,
+                        },
                         window,
                         cx,
                     );
@@ -1919,33 +1996,8 @@ impl Item for KeymapEditor {
 }
 
 impl Render for KeymapEditor {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut ui::Context<Self>) -> impl ui::IntoElement {
-        if let SearchMode::KeyStroke { exact_match } = self.search_mode {
-            let button = IconButton::new("keystrokes-exact-match", IconName::CaseSensitive)
-                .tooltip(move |_window, cx| {
-                    Tooltip::for_action(
-                        "Toggle Exact Match Mode",
-                        &ToggleExactKeystrokeMatching,
-                        cx,
-                    )
-                })
-                .shape(IconButtonShape::Square)
-                .icon_color(Color::Muted)
-                .selected_icon_color(Color::Default)
-                .toggle_state(exact_match)
-                .on_click(cx.listener(|_, _, window, cx| {
-                    window.dispatch_action(ToggleExactKeystrokeMatching.boxed_clone(), cx);
-                }));
-
-            self.keystroke_editor.update(cx, |editor, _| {
-                editor.actions_slot = Some(button.into_any_element());
-            });
-        } else {
-            self.keystroke_editor.update(cx, |editor, _| {
-                editor.actions_slot = None;
-            });
-        }
+        keymap_editor_view::update_actions_slot(self, cx);
 
         let row_count = self.matches.len();
         let focus_handle = &self.focus_handle;
@@ -1984,103 +2036,12 @@ impl Render for KeymapEditor {
                 true,
                 gpui::Corners::default(),
             ))
-            .child(
-                v_flex()
-                    .px(px(16.))
-                    .py(px(6.))
-                    .gap(px(8.))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .child(
-                                h_flex()
-                                    .key_context({
-                                        let mut context = KeyContext::new_with_defaults();
-                                        context.add("BufferSearchBar");
-                                        context
-                                    })
-                                    .debug_selector(|| "keymap-filter".into())
-                                    .flex_1()
-                                    .min_w(FILTER_MIN_WIDTH)
-                                    .child(self.filter_editor.clone()),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(4.))
-                                    .flex_none()
-                                    .child(
-                                        ui::tab_row_button(
-                                            IconButton::new(
-                                                "KeymapEditorKeystrokeSearchButton",
-                                                IconName::Keyboard,
-                                            )
-                                            .toggle_state(matches!(
-                                                search_mode,
-                                                SearchMode::KeyStroke { .. }
-                                            )),
-                                            cx,
-                                        )
-                                        .tooltip({
-                                            let focus_handle = focus_handle.clone();
-                                            move |_window, cx| {
-                                                Tooltip::for_action_in(
-                                                    "Search by Keystrokes",
-                                                    &ToggleKeystrokeSearch,
-                                                    &focus_handle,
-                                                    cx,
-                                                )
-                                            }
-                                        })
-                                        .on_click(cx.listener(|_, _, window, cx| {
-                                            window.dispatch_action(
-                                                ToggleKeystrokeSearch.boxed_clone(),
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .child(
-                                        self.render_filter_dropdown(focus_handle, cx)
-                                    ),
-                            )
-                            .child(
-                                Button::new("edit-in-json", "Edit in JSON")
-                                    .size(ButtonSize::Medium)
-                                    .style(ButtonStyle::Ghost)
-                                    .key_binding(
-                                        ui::KeyBinding::for_action_in(&zed_actions::OpenKeymapFile, &focus_handle, cx)
-                                            .map(|kb| kb.size(px(12.))),
-                                    )
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(
-                                            zed_actions::OpenKeymapFile.boxed_clone(),
-                                            cx,
-                                        );
-                                    })
-                            )
-                            .child(
-                                div().debug_selector(|| "keymap-create".into()).child(
-                                    Button::new("create", "Create Keybinding")
-                                    .size(ButtonSize::Medium)
-                                    .style(ButtonStyle::Secondary)
-                                    .key_binding(
-                                        ui::KeyBinding::for_action_in(&OpenCreateKeybindingModal, &focus_handle, cx)
-                                            .map(|kb| kb.size(px(12.))),
-                                    )
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(
-                                            OpenCreateKeybindingModal.boxed_clone(),
-                                            cx,
-                                        );
-                                    })
-                                ),
-                            ),
-                    )
-                    .when(
-                        matches!(self.search_mode, SearchMode::KeyStroke { .. }),
-                        |this| this.child(self.keystroke_editor.clone()),
-                    ),
-            )
+            .child(keymap_editor_view::render_toolbar(
+                self,
+                focus_handle,
+                search_mode,
+                cx,
+            ))
             .child(
                 // A narrow pane scrolls sideways, or the columns of parts shrink to nothing.
                 h_flex()
@@ -2099,302 +2060,49 @@ impl Render for KeymapEditor {
                             .min_w(TABLE_MIN_WIDTH)
                             .flex_shrink_0()
                             .child(
-                        Table::new(COLS)
-                    .hide_row_hover()
-                    .interactable(&self.table_interaction_state)
-                    .empty_table_callback({
-                        let this = cx.entity();
-                        move |window, cx| this.read(cx).render_no_matches_hint(window, cx)
-                    })
-                    .width_config(ColumnWidthConfig::redistributable(
-                        self.current_widths.clone(),
-                    ))
-                    .header(vec!["Action", "Arguments", "Keystrokes", "Context", "Source", ""])
-                    .uniform_list(
-                        "keymap-editor-table",
-                        row_count,
-                        cx.processor(move |this, range: Range<usize>, _window, cx| {
-                            let context_menu_deployed = this.context_menu_deployed();
-                            range
-                                .filter_map(|index| {
-                                    let matched = this.matches.get(index)?;
-                                    let candidate_id = matched.candidate_id;
-                                    let match_positions = matched.positions.clone();
-                                    let binding = &this.keybindings[candidate_id];
-                                    let action_name = binding.action().name;
-                                    let conflict = this.get_conflict(index);
-                                    let is_unbound_by_unbind = binding.is_unbound_by_unbind();
-                                    let is_overridden = conflict.is_some_and(|conflict| {
-                                        !conflict.is_user_keybind_conflict()
-                                    });
-                                    let is_dimmed = is_overridden || is_unbound_by_unbind;
-
-                                    let icon = this.create_row_button(
-                                        index,
-                                        conflict,
-                                        is_unbound_by_unbind,
-                                        cx,
-                                    );
-
-                                    let action = div()
-                                        .id(("keymap action", index))
-                                        .child({
-                                            if action_name != gpui::NoAction.name() {
-                                                HighlightedLabel::new(
-                                                    binding.action().humanized_name.clone(),
-                                                    match_positions,
-                                                )
-                                                .truncate()
-                                                .marked()
-                                                .into_any_element()
-                                            } else {
-                                                const NULL: SharedString =
-                                                    SharedString::new_static("<null>");
-                                                muted_styled_text(NULL, cx)
-                                                    .into_any_element()
-                                            }
-                                        })
-                                        .when(
-                                            !context_menu_deployed
-                                                && this.show_hover_menus
-                                                && !is_dimmed,
-                                            |this| {
-                                                this.tooltip({
-                                                    let action_name = binding.action().name;
-                                                    let action_docs =
-                                                        binding.action().documentation;
-                                                    move |_, cx| {
-                                                        let action_tooltip =
-                                                            Tooltip::new(action_name);
-                                                        let action_tooltip = match action_docs {
-                                                            Some(docs) => action_tooltip.meta(docs),
-                                                            None => action_tooltip,
-                                                        };
-                                                        cx.new(|_| action_tooltip).into()
-                                                    }
-                                                })
-                                            },
-                                        )
-                                        .into_any_element();
-
-                                    let keystrokes = keymap_text::keystrokes_cell(
-                                        binding,
-                                        index,
-                                        !context_menu_deployed && this.show_hover_menus,
-                                        cx,
-                                    );
-
-                                    let action_arguments = match binding.action().arguments.clone()
-                                    {
-                                        Some(arguments) => {
-                                            let tooltip_text = arguments.text.clone();
-                                            div()
-                                                .id(("keymap action arguments", index))
-                                                .text_ui_sm(cx)
-                                                .font_buffer(cx)
-                                                .child(arguments)
-                                                .when(
-                                                    !context_menu_deployed
-                                                        && !is_dimmed
-                                                        && this.show_hover_menus,
-                                                    |this| {
-                                                        this.tooltip(Tooltip::element(
-                                                            move |_, _| {
-                                                                Label::new(tooltip_text.clone())
-                                                                    .into_any_element()
-                                                            },
-                                                        ))
-                                                    },
-                                                )
-                                                .into_any_element()
+                                Table::new(COLS)
+                                    .hide_row_hover()
+                                    .interactable(&self.table_interaction_state)
+                                    .empty_table_callback({
+                                        let this = cx.entity();
+                                        move |window, cx| {
+                                            this.read(cx).render_no_matches_hint(window, cx)
                                         }
-                                        None => {
-                                            if binding.action().has_schema {
-                                                div()
-                                                    .text_ui_sm(cx)
-                                                    .font_buffer(cx)
-                                                    .child(muted_styled_text(
-                                                        NO_ACTION_ARGUMENTS_TEXT,
-                                                        cx,
-                                                    ))
-                                                    .into_any_element()
-                                            } else {
-                                                gpui::Empty.into_any_element()
-                                            }
-                                        }
-                                    };
-
-                                    let context = binding.context().cloned().map_or(
-                                        gpui::Empty.into_any_element(),
-                                        |context| {
-                                            let is_local = context.local().is_some();
-
-                                            div()
-                                                .id(("keymap context", index))
-                                                .text_ui_sm(cx)
-                                                .font_buffer(cx)
-                                                .child(context.clone())
-                                                .when(
-                                                    is_local
-                                                        && !context_menu_deployed
-                                                        && !is_dimmed
-                                                        && this.show_hover_menus,
-                                                    |this| {
-                                                        this.tooltip(Tooltip::element({
-                                                            move |_, _| {
-                                                                context.clone().into_any_element()
-                                                            }
-                                                        }))
-                                                    },
-                                                )
-                                                .into_any_element()
-                                        },
-                                    );
-
-                                    let source = Label::new(
-                                        binding
-                                            .keybind_source()
-                                            .map(|source| source.name())
-                                            .unwrap_or_default(),
-                                    )
-                                    .color(Color::Muted)
-                                    .into_any_element();
-
-                                    Some(vec![
-                                        action,
-                                        action_arguments,
-                                        keystrokes,
-                                        context,
-                                        source,
-                                        icon.into_any_element(),
+                                    })
+                                    .width_config(ColumnWidthConfig::redistributable(
+                                        self.current_widths.clone(),
+                                    ))
+                                    .header(vec![
+                                        "Action",
+                                        "Arguments",
+                                        "Keystrokes",
+                                        "Context",
+                                        "Source",
+                                        "",
                                     ])
-                                })
-                                .collect()
-                        }),
-                    )
-                    .map_row(cx.processor(
-                        |this, (row_index, row): (usize, Stateful<Div>), window, cx| {
-                            let conflict = this.get_conflict(row_index);
-                            let candidate_id = this.matches.get(row_index).map(|candidate| candidate.candidate_id);
-                            let is_unbound_by_unbind = candidate_id
-                                .and_then(|candidate_id| this.keybindings.get(candidate_id))
-                                .is_some_and(ProcessedBinding::is_unbound_by_unbind);
-                            let is_selected = this.selected_index == Some(row_index);
-                            let is_conflict = conflict.is_some_and(|conflict| {
-                                conflict.is_user_keybind_conflict()
-                            });
-                            let selected_fill = window_fills(cx).open;
-                            let hover_fill = window_fills(cx).hover;
-                            let conflict_fill = danger_color(cx).opacity(BANNER_FILL_OPACITY);
-                            let focus_ring = (is_selected
-                                && this.focus_handle.is_focused(window)
-                                && window.last_input_was_keyboard())
-                            .then(|| {
-                                keyboard_focus_ring(cx.theme().colors().border_focused)
-                            });
-                            let row_id = row_group_id(row_index);
-
-                            div()
-                                .id(("keymap-row-wrapper", row_index))
-                                .when(is_conflict, |this| {
-                                    this.bg(conflict_fill).rounded(SELECTED_ROW_RADIUS)
-                                })
-                                .child(
-                                    row.id(row_id.clone())
-                                        .when(!is_unbound_by_unbind, |row| {
-                                            row.on_any_mouse_down(cx.listener(
-                                                move |this,
-                                                      mouse_down_event: &gpui::MouseDownEvent,
-                                                      window,
-                                                      cx| {
-                                                    if mouse_down_event.button == MouseButton::Right {
-                                                        this.select_index(
-                                                            row_index, None, window, cx,
-                                                        );
-                                                        this.create_context_menu(
-                                                            mouse_down_event.position,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            ))
-                                        })
-                                        .when(!is_unbound_by_unbind, |row| {
-                                            row.on_click(cx.listener(
-                                                move |this, event: &ClickEvent, window, cx| {
-                                                    this.select_index(row_index, None, window, cx);
-                                                    if event.click_count() == 2 {
-                                                        this.open_edit_keybinding_modal(
-                                                            false, window, cx,
-                                                        );
-                                                    }
-                                                },
-                                            ))
-                                        })
-                                        .group(row_id)
-                                        .when(
-                                            is_unbound_by_unbind
-                                                || conflict.is_some_and(|conflict| {
-                                                    !conflict.is_user_keybind_conflict()
-                                                }),
-                                            |row| {
-                                                const OVERRIDDEN_OPACITY: f32 = 0.5;
-                                                row.opacity(OVERRIDDEN_OPACITY)
+                                    .uniform_list(
+                                        "keymap-editor-table",
+                                        row_count,
+                                        cx.processor(
+                                            move |this, range: Range<usize>, _window, cx| {
+                                                keymap_editor_view::render_rows(this, range, cx)
                                             },
-                                        )
-                                        .when_some(
-                                            conflict.filter(|conflict| {
-                                                !is_unbound_by_unbind
-                                                    && !this.context_menu_deployed() &&
-                                                !conflict.is_user_keybind_conflict()
-                                            }),
-                                            |row, conflict| {
-                                                let overriding_binding = this.keybindings.get(conflict.index);
-                                                let context = overriding_binding.and_then(|binding| {
-                                                    match conflict.override_source {
-                                                        KeybindSource::User  => Some("your keymap"),
-                                                        KeybindSource::Base => Some("your base keymap"),
-                                                        _ => {
-                                                            log::error!("Unexpected override from the {} keymap", conflict.override_source.name());
-                                                            None
-                                                        }
-                                                    }.map(|source| format!("This keybinding is overridden by the '{}' binding from {}.", binding.action().humanized_name, source))
-                                                }).unwrap_or_else(|| "This binding is overridden.".to_string());
-
-                                                row.tooltip(Tooltip::text(context))
-                                            },
-                                        )
-                                        .when(is_unbound_by_unbind, |row| {
-                                            row.tooltip(Tooltip::text("This action is unbound"))
-                                        })
-                                        .h(ui::LIST_ROW_HEIGHT)
-                                        .rounded(SELECTED_ROW_RADIUS)
-                                        .map(|row| {
-                                            if is_selected {
-                                                row.bg(selected_fill)
-                                            } else {
-                                                row.hover(|style| style.bg(hover_fill))
-                                            }
-                                        })
-                                        .when_some(focus_ring, |row, ring| {
-                                            row.shadow(vec![ring])
-                                        }),
-                                )
-                                .into_any_element()
-                        }),
+                                        ),
+                                    )
+                                    .map_row(cx.processor(
+                                        |this,
+                                         (row_index, row): (usize, Stateful<Div>),
+                                         window,
+                                         cx| {
+                                            keymap_editor_view::render_row_wrapper(
+                                                this, row_index, row, window, cx,
+                                            )
+                                        },
+                                    )),
+                            ),
                     ),
             )
-            )
-                    )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                // This ensures that the menu is not dismissed in cases where scroll events
-                // with a delta of zero are emitted
-                if !event.delta.pixel_delta(px(1.)).y.is_zero() {
-                    this.context_menu.take();
-                    cx.notify();
-                }
-            }))
+            .on_scroll_wheel(cx.listener(keymap_editor_view::handle_scroll_wheel))
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()
@@ -2470,19 +2178,65 @@ impl Focusable for KeybindingEditorModal {
     }
 }
 
+struct NewKeybindingEditorModal<'a> {
+    create: bool,
+    editing_keybind: ProcessedBinding,
+    editing_keybind_idx: usize,
+    keymap_editor: Entity<KeymapEditor>,
+    action_args_temp_dir: Option<&'a std::path::Path>,
+    workspace: WeakEntity<Workspace>,
+    fs: Arc<dyn Fs>,
+}
+
+fn input_field_editor(input: &InputField) -> Option<Entity<Editor>> {
+    input
+        .editor()
+        .as_any()
+        .downcast_ref::<Entity<Editor>>()
+        .cloned()
+}
+
+fn editor_is_showing_completions(
+    focus_handle: &FocusHandle,
+    editor_entity: &Entity<Editor>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    focus_handle.contains_focused(window, cx)
+        && editor_entity.read_with(cx, |editor, _cx| {
+            editor
+                .context_menu()
+                .borrow()
+                .as_ref()
+                .is_some_and(|menu| menu.visible())
+        })
+}
+
+fn field_is_showing_completions(field: &Entity<InputField>, window: &Window, cx: &App) -> bool {
+    let field = field.read(cx);
+    let Some(editor_entity) = input_field_editor(&field) else {
+        log::error!("Input field does not wrap an editor::Editor");
+        return false;
+    };
+    let focus_handle = field.focus_handle(cx);
+    editor_is_showing_completions(&focus_handle, &editor_entity, window, cx)
+}
+
 impl KeybindingEditorModal {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
-        create: bool,
-        editing_keybind: ProcessedBinding,
-        editing_keybind_idx: usize,
-        keymap_editor: Entity<KeymapEditor>,
-        action_args_temp_dir: Option<&std::path::Path>,
-        workspace: WeakEntity<Workspace>,
-        fs: Arc<dyn Fs>,
+        params: NewKeybindingEditorModal<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let NewKeybindingEditorModal {
+            create,
+            editing_keybind,
+            editing_keybind_idx,
+            keymap_editor,
+            action_args_temp_dir,
+            workspace,
+            fs,
+        } = params;
         let keybind_editor = cx
             .new(|cx| KeystrokeInput::new(editing_keybind.keystrokes().map(Vec::from), window, cx));
 
@@ -2498,12 +2252,10 @@ impl KeybindingEditorModal {
                 input.set_text(&context, window, cx);
             }
 
-            let editor_entity = input.editor();
-            let editor_entity = editor_entity
-                .as_any()
-                .downcast_ref::<Entity<Editor>>()
-                .unwrap()
-                .clone();
+            let Some(editor_entity) = input_field_editor(&input) else {
+                log::error!("Keybinding context input field does not wrap an editor::Editor");
+                return input;
+            };
             let workspace = workspace.clone();
             cx.spawn(async move |_input_handle, cx| {
                 let contexts = cx
@@ -2547,11 +2299,10 @@ impl KeybindingEditorModal {
                     .label("Action")
                     .label_size(LabelSize::Default);
 
-                let editor_entity = input.editor();
-                let editor_entity = editor_entity
-                    .as_any()
-                    .downcast_ref::<Entity<Editor>>()
-                    .unwrap();
+                let Some(editor_entity) = input_field_editor(&input) else {
+                    log::error!("Action input field does not wrap an editor::Editor");
+                    return input;
+                };
                 editor_entity.update(cx, |editor, _cx| {
                     editor.set_completion_provider(Some(std::rc::Rc::new(
                         ActionCompletionProvider::new(actions, humanized_names),
@@ -2972,44 +2723,19 @@ impl KeybindingEditorModal {
         Ok(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn is_any_editor_showing_completions(&self, window: &Window, cx: &App) -> bool {
-        let is_editor_showing_completions =
-            |focus_handle: &FocusHandle, editor_entity: &Entity<Editor>| -> bool {
-                focus_handle.contains_focused(window, cx)
-                    && editor_entity.read_with(cx, |editor, _cx| {
-                        editor
-                            .context_menu()
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|menu| menu.visible())
-                    })
-            };
-
-        self.action_editor.as_ref().is_some_and(|action_editor| {
-            let focus_handle = action_editor.read(cx).focus_handle(cx);
-            let editor_entity = action_editor.read(cx).editor();
-            let editor_entity = editor_entity
-                .as_any()
-                .downcast_ref::<Entity<Editor>>()
-                .unwrap();
-            is_editor_showing_completions(&focus_handle, editor_entity)
-        }) || {
-            let focus_handle = self.context_editor.read(cx).focus_handle(cx);
-            let editor_entity = self.context_editor.read(cx).editor();
-            let editor_entity = editor_entity
-                .as_any()
-                .downcast_ref::<Entity<Editor>>()
-                .unwrap();
-            is_editor_showing_completions(&focus_handle, editor_entity)
-        } || self
-            .action_arguments_editor
+        self.action_editor
             .as_ref()
-            .is_some_and(|args_editor| {
-                let focus_handle = args_editor.read(cx).focus_handle(cx);
-                let editor_entity = &args_editor.read(cx).editor;
-                is_editor_showing_completions(&focus_handle, editor_entity)
-            })
+            .is_some_and(|action_editor| field_is_showing_completions(action_editor, window, cx))
+            || field_is_showing_completions(&self.context_editor, window, cx)
+            || self
+                .action_arguments_editor
+                .as_ref()
+                .is_some_and(|args_editor| {
+                    let focus_handle = args_editor.read(cx).focus_handle(cx);
+                    let editor_entity = &args_editor.read(cx).editor;
+                    editor_is_showing_completions(&focus_handle, editor_entity, window, cx)
+                })
     }
 
     fn key_context(&self) -> KeyContext {
@@ -3271,14 +2997,14 @@ impl KeybindingEditorModalFocusState {
             .map(|i| i as i32)
     }
 
-    fn focus_index(&self, mut index: i32, window: &mut Window, cx: &mut App) {
-        if index < 0 {
-            index = self.handles.len() as i32 - 1;
+    fn focus_index(&self, index: i32, window: &mut Window, cx: &mut App) {
+        let handle = match usize::try_from(index) {
+            Ok(index) => self.handles.get(index).or_else(|| self.handles.first()),
+            Err(_) => self.handles.last(),
+        };
+        if let Some(handle) = handle {
+            window.focus(handle, cx);
         }
-        if index >= self.handles.len() as i32 {
-            index = 0;
-        }
-        window.focus(&self.handles[index as usize], cx);
     }
 
     fn focus_next(&self, window: &mut Window, cx: &mut App) {
@@ -3592,121 +3318,224 @@ fn normalized_ctx_eq(
     a: &gpui::KeyBindingContextPredicate,
     b: &gpui::KeyBindingContextPredicate,
 ) -> bool {
-    use gpui::KeyBindingContextPredicate::*;
-    return match (a, b) {
-        (Identifier(_), Identifier(_)) => a == b,
-        (Equal(a_left, a_right), Equal(b_left, b_right)) => {
-            (a_left == b_left && a_right == b_right) || (a_left == b_right && a_right == b_left)
+    use gpui::KeyBindingContextPredicate::Not;
+    if let Not(a_expr) = a {
+        if let Not(b_expr) = b {
+            return normalized_ctx_eq(a_expr, b_expr);
         }
-        (NotEqual(a_left, a_right), NotEqual(b_left, b_right)) => {
-            (a_left == b_left && a_right == b_right) || (a_left == b_right && a_right == b_left)
-        }
-        (Descendant(a_parent, a_child), Descendant(b_parent, b_child)) => {
-            normalized_ctx_eq(a_parent, b_parent) && normalized_ctx_eq(a_child, b_child)
-        }
-        (Not(a_expr), Not(b_expr)) => normalized_ctx_eq(a_expr, b_expr),
-        // Handle double negation: !(!a) == a
-        (Not(a_expr), b) if matches!(a_expr.as_ref(), Not(_)) => {
-            let Not(a_inner) = a_expr.as_ref() else {
-                unreachable!();
-            };
-            normalized_ctx_eq(b, a_inner)
-        }
-        (a, Not(b_expr)) if matches!(b_expr.as_ref(), Not(_)) => {
-            let Not(b_inner) = b_expr.as_ref() else {
-                unreachable!();
-            };
-            normalized_ctx_eq(a, b_inner)
-        }
-        (And(a_left, a_right), And(b_left, b_right))
-            if matches!(a_left.as_ref(), And(_, _))
-                || matches!(a_right.as_ref(), And(_, _))
-                || matches!(b_left.as_ref(), And(_, _))
-                || matches!(b_right.as_ref(), And(_, _)) =>
-        {
-            let mut a_operands = Vec::new();
-            flatten_and(a, &mut a_operands);
-            let mut b_operands = Vec::new();
-            flatten_and(b, &mut b_operands);
-            compare_operand_sets(&a_operands, &b_operands)
-        }
-        (And(a_left, a_right), And(b_left, b_right)) => {
-            (normalized_ctx_eq(a_left, b_left) && normalized_ctx_eq(a_right, b_right))
-                || (normalized_ctx_eq(a_left, b_right) && normalized_ctx_eq(a_right, b_left))
-        }
-        (Or(a_left, a_right), Or(b_left, b_right))
-            if matches!(a_left.as_ref(), Or(_, _))
-                || matches!(a_right.as_ref(), Or(_, _))
-                || matches!(b_left.as_ref(), Or(_, _))
-                || matches!(b_right.as_ref(), Or(_, _)) =>
-        {
-            let mut a_operands = Vec::new();
-            flatten_or(a, &mut a_operands);
-            let mut b_operands = Vec::new();
-            flatten_or(b, &mut b_operands);
-            compare_operand_sets(&a_operands, &b_operands)
-        }
-        (Or(a_left, a_right), Or(b_left, b_right)) => {
-            (normalized_ctx_eq(a_left, b_left) && normalized_ctx_eq(a_right, b_right))
-                || (normalized_ctx_eq(a_left, b_right) && normalized_ctx_eq(a_right, b_left))
-        }
-        _ => false,
+        return negation_ctx_eq(a_expr, b);
+    }
+    if let Not(b_expr) = b {
+        return negation_ctx_eq(b_expr, a);
+    }
+    non_negated_ctx_eq(a, b)
+}
+
+// Handle double negation: !(!a) == a
+fn negation_ctx_eq(
+    inner: &gpui::KeyBindingContextPredicate,
+    other: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::Not;
+    let Not(a_inner) = inner else {
+        return false;
     };
+    normalized_ctx_eq(other, a_inner)
+}
 
-    fn flatten_and<'a>(
-        pred: &'a gpui::KeyBindingContextPredicate,
-        operands: &mut Vec<&'a gpui::KeyBindingContextPredicate>,
-    ) {
-        use gpui::KeyBindingContextPredicate::*;
-        match pred {
-            And(left, right) => {
-                flatten_and(left, operands);
-                flatten_and(right, operands);
-            }
-            _ => operands.push(pred),
+fn non_negated_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::*;
+    match a {
+        Identifier(_) => identifier_ctx_eq(a, b),
+        Equal(_, _) => equal_ctx_eq(a, b),
+        NotEqual(_, _) => not_equal_ctx_eq(a, b),
+        Descendant(_, _) => descendant_ctx_eq(a, b),
+        Not(_) => false,
+        And(_, _) => and_ctx_eq(a, b),
+        Or(_, _) => or_ctx_eq(a, b),
+    }
+}
+
+fn identifier_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::Identifier;
+    let Identifier(_) = b else {
+        return false;
+    };
+    a == b
+}
+
+fn equal_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::Equal;
+    let (Equal(a_left, a_right), Equal(b_left, b_right)) = (a, b) else {
+        return false;
+    };
+    (a_left == b_left && a_right == b_right) || (a_left == b_right && a_right == b_left)
+}
+
+fn not_equal_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::NotEqual;
+    let (NotEqual(a_left, a_right), NotEqual(b_left, b_right)) = (a, b) else {
+        return false;
+    };
+    (a_left == b_left && a_right == b_right) || (a_left == b_right && a_right == b_left)
+}
+
+fn descendant_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::Descendant;
+    let (Descendant(a_parent, a_child), Descendant(b_parent, b_child)) = (a, b) else {
+        return false;
+    };
+    normalized_ctx_eq(a_parent, b_parent) && normalized_ctx_eq(a_child, b_child)
+}
+
+fn and_ctx_eq(a: &gpui::KeyBindingContextPredicate, b: &gpui::KeyBindingContextPredicate) -> bool {
+    if and_is_nested(a, b) {
+        let mut a_operands = Vec::new();
+        flatten_and(a, &mut a_operands);
+        let mut b_operands = Vec::new();
+        flatten_and(b, &mut b_operands);
+        compare_operand_sets(&a_operands, &b_operands)
+    } else {
+        and_pair_ctx_eq(a, b)
+    }
+}
+
+fn and_is_nested(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::And;
+    let (And(a_left, a_right), And(b_left, b_right)) = (a, b) else {
+        return false;
+    };
+    matches!(a_left.as_ref(), And(_, _))
+        || matches!(a_right.as_ref(), And(_, _))
+        || matches!(b_left.as_ref(), And(_, _))
+        || matches!(b_right.as_ref(), And(_, _))
+}
+
+fn and_pair_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::And;
+    let (And(a_left, a_right), And(b_left, b_right)) = (a, b) else {
+        return false;
+    };
+    (normalized_ctx_eq(a_left, b_left) && normalized_ctx_eq(a_right, b_right))
+        || (normalized_ctx_eq(a_left, b_right) && normalized_ctx_eq(a_right, b_left))
+}
+
+fn or_ctx_eq(a: &gpui::KeyBindingContextPredicate, b: &gpui::KeyBindingContextPredicate) -> bool {
+    if or_is_nested(a, b) {
+        let mut a_operands = Vec::new();
+        flatten_or(a, &mut a_operands);
+        let mut b_operands = Vec::new();
+        flatten_or(b, &mut b_operands);
+        compare_operand_sets(&a_operands, &b_operands)
+    } else {
+        or_pair_ctx_eq(a, b)
+    }
+}
+
+fn or_is_nested(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::Or;
+    let (Or(a_left, a_right), Or(b_left, b_right)) = (a, b) else {
+        return false;
+    };
+    matches!(a_left.as_ref(), Or(_, _))
+        || matches!(a_right.as_ref(), Or(_, _))
+        || matches!(b_left.as_ref(), Or(_, _))
+        || matches!(b_right.as_ref(), Or(_, _))
+}
+
+fn or_pair_ctx_eq(
+    a: &gpui::KeyBindingContextPredicate,
+    b: &gpui::KeyBindingContextPredicate,
+) -> bool {
+    use gpui::KeyBindingContextPredicate::Or;
+    let (Or(a_left, a_right), Or(b_left, b_right)) = (a, b) else {
+        return false;
+    };
+    (normalized_ctx_eq(a_left, b_left) && normalized_ctx_eq(a_right, b_right))
+        || (normalized_ctx_eq(a_left, b_right) && normalized_ctx_eq(a_right, b_left))
+}
+
+fn flatten_and<'a>(
+    pred: &'a gpui::KeyBindingContextPredicate,
+    operands: &mut Vec<&'a gpui::KeyBindingContextPredicate>,
+) {
+    use gpui::KeyBindingContextPredicate::*;
+    match pred {
+        And(left, right) => {
+            flatten_and(left, operands);
+            flatten_and(right, operands);
+        }
+        Identifier(_) | Equal(_, _) | NotEqual(_, _) | Descendant(_, _) | Not(_) | Or(_, _) => {
+            operands.push(pred)
         }
     }
+}
 
-    fn flatten_or<'a>(
-        pred: &'a gpui::KeyBindingContextPredicate,
-        operands: &mut Vec<&'a gpui::KeyBindingContextPredicate>,
-    ) {
-        use gpui::KeyBindingContextPredicate::*;
-        match pred {
-            Or(left, right) => {
-                flatten_or(left, operands);
-                flatten_or(right, operands);
-            }
-            _ => operands.push(pred),
+fn flatten_or<'a>(
+    pred: &'a gpui::KeyBindingContextPredicate,
+    operands: &mut Vec<&'a gpui::KeyBindingContextPredicate>,
+) {
+    use gpui::KeyBindingContextPredicate::*;
+    match pred {
+        Or(left, right) => {
+            flatten_or(left, operands);
+            flatten_or(right, operands);
+        }
+        Identifier(_) | Equal(_, _) | NotEqual(_, _) | Descendant(_, _) | Not(_) | And(_, _) => {
+            operands.push(pred)
         }
     }
+}
 
-    fn compare_operand_sets(
-        a: &[&gpui::KeyBindingContextPredicate],
-        b: &[&gpui::KeyBindingContextPredicate],
-    ) -> bool {
-        if a.len() != b.len() {
+fn compare_operand_sets(
+    a: &[&gpui::KeyBindingContextPredicate],
+    b: &[&gpui::KeyBindingContextPredicate],
+) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+
+    // For each operand in a, find a matching operand in b
+    let mut b_matched = vec![false; b.len()];
+    for a_operand in a {
+        let mut found = false;
+        for (b_operand, matched) in b.iter().zip(&mut b_matched) {
+            if !*matched && normalized_ctx_eq(a_operand, b_operand) {
+                *matched = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
             return false;
         }
-
-        // For each operand in a, find a matching operand in b
-        let mut b_matched = vec![false; b.len()];
-        for a_operand in a {
-            let mut found = false;
-            for (b_idx, b_operand) in b.iter().enumerate() {
-                if !b_matched[b_idx] && normalized_ctx_eq(a_operand, b_operand) {
-                    b_matched[b_idx] = true;
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                return false;
-            }
-        }
-
-        true
     }
+
+    true
 }
 
 impl SerializableItem for KeymapEditor {
@@ -3943,6 +3772,45 @@ mod tests {
             })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    #[gpui::test]
+    async fn stale_match_without_binding_is_dropped(cx: &mut TestAppContext) {
+        let keymap_content = r#"[{"bindings": {"alt-cmd-shift-c": "zed::OpenKeymap"}}]"#;
+        let (_fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let keybind_count = keymap_editor.read_with(&cx, |editor, _| editor.keybindings.len());
+        keymap_editor.update_in(&mut cx, |editor, _, _| {
+            editor.string_match_candidates = Arc::new(vec![
+                StringMatchCandidate::new(0, "Привет 👋"),
+                StringMatchCandidate::new(keybind_count, "Действие 🚀"),
+            ]);
+        });
+
+        KeymapEditor::update_matches(
+            keymap_editor.downgrade(),
+            String::new(),
+            Vec::new(),
+            &mut cx.to_async(),
+        )
+        .await
+        .expect("matches should update");
+        cx.run_until_parked();
+
+        keymap_editor.read_with(&cx, |editor, _| {
+            let ids = editor
+                .matches
+                .iter()
+                .map(|matched| matched.candidate_id)
+                .collect::<Vec<_>>();
+            assert_eq!(ids, vec![0]);
+            assert_eq!(
+                editor
+                    .matches
+                    .first()
+                    .map(|matched| matched.string.as_str()),
+                Some("Привет 👋")
+            );
+        });
     }
 
     #[test]
