@@ -22,6 +22,7 @@ members = [
     "crates/diagnostics",
     "crates/edit_history",
     "crates/editor",
+    "crates/editor_db",
     "crates/encoding_selector",
     "crates/env_var",
     "crates/extension",
@@ -189,6 +190,7 @@ derive_refineable = { path = "crates/refineable/derive_refineable" }
 diagnostics = { path = "crates/diagnostics" }
 edit_history = { path = "crates/edit_history" }
 editor = { path = "crates/editor" }
+editor_db = { path = "crates/editor_db" }
 encoding_selector = { path = "crates/encoding_selector" }
 env_var = { path = "crates/env_var" }
 extension = { path = "crates/extension" }

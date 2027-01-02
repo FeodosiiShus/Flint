@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
 use anyhow::Result;
 use db::{
     query,
@@ -19,13 +27,27 @@ use util::ResultExt as _;
 use workspace::{ItemId, WorkspaceDb, WorkspaceId};
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub(crate) struct SerializedEditor {
-    pub(crate) abs_path: Option<PathBuf>,
-    pub(crate) contents: Option<String>,
-    pub(crate) language: Option<String>,
-    pub(crate) mtime: Option<MTime>,
+pub struct SavedFile {
+    pub mtime: Option<MTime>,
     /// The file that the edits started from.
-    pub(crate) saved_digest: Option<ContentDigest>,
+    pub saved_digest: Option<ContentDigest>,
+}
+
+impl SavedFile {
+    pub fn new(mtime: Option<MTime>, saved_digest: Option<ContentDigest>) -> Self {
+        Self {
+            mtime,
+            saved_digest,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SerializedEditor {
+    pub abs_path: Option<PathBuf>,
+    pub contents: Option<String>,
+    pub language: Option<String>,
+    pub saved: SavedFile,
 }
 
 impl StaticColumnCount for SerializedEditor {
@@ -36,71 +58,94 @@ impl StaticColumnCount for SerializedEditor {
 
 impl Bind for SerializedEditor {
     fn bind(&self, statement: &Statement, start_index: i32) -> Result<i32> {
-        let start_index = statement.bind(&self.abs_path, start_index)?;
-        let start_index = statement.bind(
-            &self
-                .abs_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-            start_index,
-        )?;
-        let start_index = statement.bind(&self.contents, start_index)?;
-        let start_index = statement.bind(&self.language, start_index)?;
-
-        let start_index = match self
-            .mtime
-            .and_then(|mtime| mtime.to_seconds_and_nanos_for_persistence())
-        {
-            Some((seconds, nanos)) => {
-                let start_index = statement.bind(&(seconds as i64), start_index)?;
-                statement.bind(&(nanos as i32), start_index)?
-            }
-            None => {
-                let start_index = statement.bind::<Option<i64>>(&None, start_index)?;
-                statement.bind::<Option<i32>>(&None, start_index)?
-            }
-        };
-        let saved_digest = self
-            .saved_digest
-            .and_then(|digest| Some(format!("{}/{digest}", digest_key(self.mtime)?)));
-        statement.bind(&saved_digest, start_index)
+        let start_index = bind_editor_fields(statement, self, start_index)?;
+        bind_saved_file(statement, &self.saved, start_index)
     }
 }
 
 impl Column for SerializedEditor {
     fn column(statement: &mut Statement, start_index: i32) -> Result<(Self, i32)> {
-        let (abs_path, start_index): (Option<PathBuf>, i32) =
-            Column::column(statement, start_index)?;
-        let (_abs_path, start_index): (Option<PathBuf>, i32) =
-            Column::column(statement, start_index)?;
-        let (contents, start_index): (Option<String>, i32) =
-            Column::column(statement, start_index)?;
-        let (language, start_index): (Option<String>, i32) =
-            Column::column(statement, start_index)?;
-        let (mtime_seconds, start_index): (Option<i64>, i32) =
-            Column::column(statement, start_index)?;
-        let (mtime_nanos, start_index): (Option<i32>, i32) =
-            Column::column(statement, start_index)?;
+        let (fields, start_index) = read_editor_fields(statement, start_index)?;
+        let (saved, start_index) = read_saved_file(statement, start_index)?;
+        Ok((Self { saved, ..fields }, start_index))
+    }
+}
 
-        let (saved_digest, start_index): (Option<String>, i32) =
-            Column::column(statement, start_index)?;
+fn bind_editor_fields(
+    statement: &Statement,
+    editor: &SerializedEditor,
+    start_index: i32,
+) -> Result<i32> {
+    let start_index = statement.bind(&editor.abs_path, start_index)?;
+    let start_index = statement.bind(
+        &editor
+            .abs_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        start_index,
+    )?;
+    let start_index = statement.bind(&editor.contents, start_index)?;
+    statement.bind(&editor.language, start_index)
+}
 
-        let mtime = mtime_seconds
-            .zip(mtime_nanos)
-            .map(|(seconds, nanos)| MTime::from_seconds_and_nanos(seconds as u64, nanos as u32));
+fn bind_saved_file(statement: &Statement, saved: &SavedFile, start_index: i32) -> Result<i32> {
+    let start_index = bind_mtime(statement, saved.mtime, start_index)?;
+    let saved_digest = saved
+        .saved_digest
+        .and_then(|digest| Some(format!("{}/{digest}", digest_key(saved.mtime)?)));
+    statement.bind(&saved_digest, start_index)
+}
 
-        let editor = Self {
+fn bind_mtime(statement: &Statement, mtime: Option<MTime>, start_index: i32) -> Result<i32> {
+    match mtime.and_then(|mtime| mtime.to_seconds_and_nanos_for_persistence()) {
+        Some((seconds, nanos)) => {
+            let start_index = statement.bind(&(seconds as i64), start_index)?;
+            statement.bind(&(nanos as i32), start_index)
+        }
+        None => {
+            let start_index = statement.bind::<Option<i64>>(&None, start_index)?;
+            statement.bind::<Option<i32>>(&None, start_index)
+        }
+    }
+}
+
+fn read_editor_fields(
+    statement: &mut Statement,
+    start_index: i32,
+) -> Result<(SerializedEditor, i32)> {
+    let (abs_path, start_index): (Option<PathBuf>, i32) = Column::column(statement, start_index)?;
+    let (_abs_path, start_index): (Option<PathBuf>, i32) = Column::column(statement, start_index)?;
+    let (contents, start_index): (Option<String>, i32) = Column::column(statement, start_index)?;
+    let (language, start_index): (Option<String>, i32) = Column::column(statement, start_index)?;
+    Ok((
+        SerializedEditor {
             abs_path,
             contents,
             language,
-            mtime,
-            saved_digest: saved_digest.and_then(|stored| {
-                let (key, digest) = stored.split_once('/')?;
-                (digest_key(mtime)?.as_str() == key).then(|| digest.parse().log_err())?
-            }),
-        };
-        Ok((editor, start_index))
-    }
+            saved: SavedFile::default(),
+        },
+        start_index,
+    ))
+}
+
+fn read_saved_file(statement: &mut Statement, start_index: i32) -> Result<(SavedFile, i32)> {
+    let (mtime_seconds, start_index): (Option<i64>, i32) = Column::column(statement, start_index)?;
+    let (mtime_nanos, start_index): (Option<i32>, i32) = Column::column(statement, start_index)?;
+    let (saved_digest, start_index): (Option<String>, i32) =
+        Column::column(statement, start_index)?;
+
+    let mtime = mtime_seconds
+        .zip(mtime_nanos)
+        .map(|(seconds, nanos)| MTime::from_seconds_and_nanos(seconds as u64, nanos as u32));
+    let saved_digest = parse_saved_digest(saved_digest, mtime);
+    Ok((SavedFile::new(mtime, saved_digest), start_index))
+}
+
+fn parse_saved_digest(stored: Option<String>, mtime: Option<MTime>) -> Option<ContentDigest> {
+    stored.and_then(|stored| {
+        let (key, digest) = stored.split_once('/')?;
+        (digest_key(mtime)?.as_str() == key).then(|| digest.parse().log_err())?
+    })
 }
 
 /// Stored in front of a digest to tell which save it belongs to. A version of Flint from before
@@ -465,74 +510,62 @@ mod tests {
         let workspace_id = db.next_id().await.unwrap();
         let editor_db = cx.update(|cx| EditorDb::global(cx));
 
-        let serialized_editor = SerializedEditor {
-            abs_path: Some(PathBuf::from("testing.txt")),
-            contents: None,
-            language: None,
-            mtime: None,
-            saved_digest: None,
-        };
-
-        editor_db
-            .save_serialized_editor(1234, workspace_id, serialized_editor.clone())
-            .await
-            .unwrap();
-
-        let have = editor_db
-            .get_serialized_editor(1234, workspace_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(have, serialized_editor);
-
         // Now update contents and language
-        let serialized_editor = SerializedEditor {
-            abs_path: Some(PathBuf::from("testing.txt")),
-            contents: Some("Test".to_owned()),
-            language: Some("Go".to_owned()),
-            mtime: None,
-            saved_digest: None,
-        };
-
-        editor_db
-            .save_serialized_editor(1234, workspace_id, serialized_editor.clone())
-            .await
-            .unwrap();
-
-        let have = editor_db
-            .get_serialized_editor(1234, workspace_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(have, serialized_editor);
+        save_and_get_editor(
+            &editor_db,
+            workspace_id,
+            SerializedEditor {
+                abs_path: Some(PathBuf::from("testing.txt")),
+                contents: None,
+                language: None,
+                saved: SavedFile::new(None, None),
+            },
+        )
+        .await;
+        save_and_get_editor(
+            &editor_db,
+            workspace_id,
+            SerializedEditor {
+                abs_path: Some(PathBuf::from("testing.txt")),
+                contents: Some("Test".to_owned()),
+                language: Some("Go".to_owned()),
+                saved: SavedFile::new(None, None),
+            },
+        )
+        .await;
 
         // Now set all the fields to NULL
-        let serialized_editor = SerializedEditor {
-            abs_path: None,
-            contents: None,
-            language: None,
-            mtime: None,
-            saved_digest: None,
-        };
-
-        editor_db
-            .save_serialized_editor(1234, workspace_id, serialized_editor.clone())
-            .await
-            .unwrap();
-
-        let have = editor_db
-            .get_serialized_editor(1234, workspace_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(have, serialized_editor);
+        save_and_get_editor(
+            &editor_db,
+            workspace_id,
+            SerializedEditor {
+                abs_path: None,
+                contents: None,
+                language: None,
+                saved: SavedFile::new(None, None),
+            },
+        )
+        .await;
 
         // Storing and retrieving mtime
-        let serialized_editor = SerializedEditor {
-            abs_path: None,
-            contents: None,
-            language: None,
-            mtime: Some(MTime::from_seconds_and_nanos(100, 42)),
-            saved_digest: None,
-        };
+        save_and_get_editor(
+            &editor_db,
+            workspace_id,
+            SerializedEditor {
+                abs_path: None,
+                contents: None,
+                language: None,
+                saved: SavedFile::new(Some(MTime::from_seconds_and_nanos(100, 42)), None),
+            },
+        )
+        .await;
+    }
 
+    async fn save_and_get_editor(
+        editor_db: &EditorDb,
+        workspace_id: WorkspaceId,
+        serialized_editor: SerializedEditor,
+    ) {
         editor_db
             .save_serialized_editor(1234, workspace_id, serialized_editor.clone())
             .await
@@ -593,7 +626,7 @@ mod tests {
         let editor_db = EditorDb(connection);
         let old_row = SerializedEditor {
             contents: Some("unsaved".to_string()),
-            mtime: Some(MTime::from_seconds_and_nanos(100, 42)),
+            saved: SavedFile::new(Some(MTime::from_seconds_and_nanos(100, 42)), None),
             ..Default::default()
         };
         assert_eq!(
@@ -602,7 +635,7 @@ mod tests {
         );
 
         let new_row = SerializedEditor {
-            saved_digest: Some(ContentDigest::of_bytes(b"saved")),
+            saved: SavedFile::new(old_row.saved.mtime, Some(ContentDigest::of_bytes(b"saved"))),
             ..old_row
         };
         editor_db
@@ -636,8 +669,7 @@ mod tests {
             editor_db.get_serialized_editor(7, workspace_id).unwrap(),
             Some(SerializedEditor {
                 contents: Some("edited later".to_string()),
-                mtime: Some(MTime::from_seconds_and_nanos(200, 42)),
-                saved_digest: None,
+                saved: SavedFile::new(Some(MTime::from_seconds_and_nanos(200, 42)), None),
                 ..Default::default()
             }),
             "the digest of the older file must not be taken for the one of the newer file"

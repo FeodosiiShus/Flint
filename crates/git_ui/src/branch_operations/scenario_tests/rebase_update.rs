@@ -60,6 +60,26 @@ async fn assert_updated_with_local_changes(root: &Path) {
 }
 
 #[gpui::test]
+async fn dismissing_an_update_conflicts_dialog_after_resolving_outside_reports_a_stopped_rebase(
+    cx: &mut TestAppContext,
+) {
+    let (mut fixture, root) = conflicting_update_with_local_changes(cx).await;
+
+    fixture.click_action(CONFLICTS_LEFT_OPEN, "Resolve…");
+    fixture
+        .wait_for("the conflicts dialog", |fixture| {
+            open_conflicts(fixture).is_some()
+        })
+        .await;
+    std::fs::write(root.join("file.txt"), FIRST_LINE_OTHER).expect("resolved file");
+    git(&root, &["add", "file.txt"]).await;
+    close_conflicts(&mut fixture).await;
+    reported(&mut fixture, "Rebase stopped").await;
+
+    assert!(root.join(".git/rebase-merge").exists());
+}
+
+#[gpui::test]
 async fn finishing_an_update_from_its_notification_restores_the_local_changes(
     cx: &mut TestAppContext,
 ) {

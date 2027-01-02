@@ -21,12 +21,16 @@ async fn resolve_update_from_notification(
             )
         })?
         .await;
-    if !resolution.should_finish_merge {
+    if resolution.proceed {
+        if resolution.should_finish_merge {
+            complete_rebase(context, report, cx).await;
+        }
         return Ok(());
     }
-    if resolution.proceed {
-        complete_rebase(context, report, cx).await;
-    } else {
+    if resolution.all_resolved {
+        integrate::notify(context, rebase_stopped_notice(), cx);
+    }
+    if resolution.should_finish_merge || resolution.all_resolved {
         report_kept_stash(context, report, cx);
     }
     Ok(())

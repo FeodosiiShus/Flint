@@ -3384,6 +3384,7 @@ dependencies = [
  "ctor",
  "db",
  "edit_history",
+ "editor_db",
  "emojis",
  "file_icons",
  "fs",
@@ -3453,6 +3454,21 @@ dependencies = [
  "zed_actions",
  "zlog",
  "ztracing",
+]
+
+[[package]]
+name = "editor_db"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "db",
+ "fs",
+ "gpui",
+ "itertools 0.14.0",
+ "log",
+ "tempfile",
+ "util",
+ "workspace",
 ]
 
 [[package]]
@@ -13609,7 +13625,6 @@ version = "0.1.0"
 dependencies = [
  "assets",
  "background_image",
- "chrono",
  "component",
  "dify",
  "documented",
