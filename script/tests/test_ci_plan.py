@@ -653,7 +653,7 @@ class MeasuredCodeTest(PlanTest):
         )
         self.write("script/ci-performance", "one")
         for path in ("rust-toolchain.toml", ".cargo/config.toml", ".github/actions/setup-rust/action.yml"):
-            self.write(path, "one")
+            self.write(path, '[toolchain]\nchannel = "stable"\n' if path == "rust-toolchain.toml" else "")
         self.base = self.snapshot()
 
     def codes(self):
@@ -684,7 +684,8 @@ class MeasuredCodeTest(PlanTest):
             ".github/actions/setup-rust/action.yml",
             "crates/performance_checks/src/performance_checks.rs",
         ):
-            self.append(path)
+            # A comment in TOML and YAML, which cargo still reads.
+            self.append(path, "\n# changed\n")
             code, base_code = self.codes()
             self.assertEqual(code, base_code)
             self.assertNotEqual(code, before)
