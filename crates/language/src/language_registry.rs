@@ -290,10 +290,8 @@ impl LanguageRegistry {
     }
 
     pub fn register_server_activation(&self, name: LanguageServerName, rule: ServerActivationRule) {
-        self.state
-            .write()
-            .server_activation_rules
-            .insert(name, Arc::new(rule));
+        let mut state = self.state.write();
+        state.server_activation_rules.insert(name, Arc::new(rule));
     }
 
     pub fn server_activation_rule(
@@ -1161,8 +1159,9 @@ impl ServerStatusSender {
 mod tests {
     use super::*;
     use crate::FakeLspAdapter;
+    use fs::Fs;
+    use server_activation::ProjectFit;
     use util::rel_path::RelPath;
-    use {fs::Fs, server_activation::ProjectFit};
 
     #[test]
     fn dropping_server_status_subscription_unregisters_sender() {
