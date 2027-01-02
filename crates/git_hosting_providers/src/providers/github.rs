@@ -13,8 +13,9 @@ use urlencoding::encode;
 
 use git::{
     BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    PullRequest, RemoteUrl,
+    PullRequest,
 };
+use git_remote_url::RemoteUrl;
 
 use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 

@@ -20,6 +20,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 git.workspace = true
+git_remote_url.workspace = true
 gpui.workspace = true
 http_client.workspace = true
 itertools.workspace = true

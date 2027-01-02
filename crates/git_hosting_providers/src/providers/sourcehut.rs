@@ -3,10 +3,8 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use url::Url;
 
-use git::{
-    BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    RemoteUrl,
-};
+use git::{BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote};
+use git_remote_url::RemoteUrl;
 
 use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 

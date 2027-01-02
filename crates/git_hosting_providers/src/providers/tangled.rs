@@ -1,9 +1,7 @@
 use std::str::FromStr;
 
-use git::{
-    BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    RemoteUrl,
-};
+use git::{BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote};
+use git_remote_url::RemoteUrl;
 use url::Url;
 
 pub struct Tangled {

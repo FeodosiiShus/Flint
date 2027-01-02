@@ -4671,6 +4671,7 @@ dependencies = [
  "async-trait",
  "futures",
  "git",
+ "git_remote_url",
  "gpui",
  "http_client",
  "indoc",
@@ -4684,6 +4685,16 @@ dependencies = [
  "url",
  "urlencoding",
  "util",
+]
+
+[[package]]
+name = "git_remote_url"
+version = "0.1.0"
+dependencies = [
+ "derive_more",
+ "pretty_assertions",
+ "regex",
+ "url",
 ]
 
 [[package]]

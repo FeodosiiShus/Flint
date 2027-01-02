@@ -14,8 +14,8 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use anyhow::Result;
 use git::GitHostingProviderRegistry;
-use git::RemoteUrl;
 use git::repository::GitRepository;
+use git_remote_url::RemoteUrl;
 use gpui::App;
 use url::Url;
 
