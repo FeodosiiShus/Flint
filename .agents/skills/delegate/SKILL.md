@@ -86,7 +86,7 @@ Look once after about 30 minutes, again when a task takes longer than that, and 
 script/agent-watch --stages <run id>
 ```
 
-It prints once and returns: the jobs and, for each task, only the stages it went through, with their times. Tell the user for each task where it is, how long it has worked, and any sign of the table. Normal is one `write` of up to 25 minutes, then `review` twice at once for two or three minutes, then `fix` and a review of the fix. These are the signs that the factory goes wrong:
+It prints once and returns: the jobs and, for each task, only the stages it went through, with their times. A line `=== step <name>: fixes 1 of 3, not counted 0, corrections 0` comes after each step of a round: how many fixes it has used of those it may, how many more it got because only a linter found something, and how often Clippy corrected the code by itself, so that it was checked again. It ends with `proof asked` once the writer was asked to prove a bug fix, and with the verdict once there is one. Tell the user for each task where it is, how long it has worked, and any sign of the table. Normal is one `write` of up to 25 minutes, then `review` twice at once for two or three minutes, then `fix` and a review of the fix. These are the signs that the factory goes wrong:
 
 | What you see                                                   | What it means                                                   |
 | -------------------------------------------------------------- | --------------------------------------------------------------- |

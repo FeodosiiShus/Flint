@@ -174,12 +174,33 @@ def build_graph(worker):
     return graph.compile()
 
 
-def run_round(worker, *, go_on=False, most_fixes=3):
-    initial = {"go_on": go_on, "most_fixes": most_fixes, "fixes": 0, "not_counted": 0, "corrections": 0,
-               "proving": False, "correction_pending": False, "fix_argument": "normal", "after_budget": "", "terminal": "", "result": ""}
-    final = build_graph(worker).invoke(initial, config={"recursion_limit": 10000})
-    result = final.get("result") if isinstance(final, dict) else ""
+def step_line(node, state):
+    line = (f"=== step {node}: fixes {state['fixes']} of {state['most_fixes']}, "
+            f"not counted {state['not_counted']}, corrections {state['corrections']}")
+    if state["proving"]:
+        line += ", proof asked"
+    verdict = state["result"] or state["terminal"]
+    if verdict:
+        line += f", verdict {verdict}"
+    return line
+
+
+def run_round(worker, *, go_on=False, most_fixes=3, say=None):
+    state = {"go_on": go_on, "most_fixes": most_fixes, "fixes": 0, "not_counted": 0, "corrections": 0,
+             "proving": False, "correction_pending": False, "fix_argument": "normal", "after_budget": "", "terminal": "", "result": ""}
+    steps = build_graph(worker).stream(dict(state), config={"recursion_limit": 10000}, stream_mode="updates")
+    for step in steps:
+        for node, update in step.items():
+            if isinstance(update, dict):
+                state.update(update)
+            if say is not None:
+                say(step_line(node, state))
+    result = state["result"]
     return result if result in TERMINALS else "FAIL"
+
+
+def say_in_the_log(line):
+    print(line, flush=True)
 
 
 def main(argv=None):
@@ -214,7 +235,7 @@ def main(argv=None):
         most_fixes = 3
     failure = None
     try:
-        run_round(worker, go_on=os.environ.get("GO_ON") == "true", most_fixes=most_fixes)
+        run_round(worker, go_on=os.environ.get("GO_ON") == "true", most_fixes=most_fixes, say=say_in_the_log)
     except WorkerDied as error:
         failure = error.returncode
     finally:
