@@ -9,12 +9,16 @@ mod mappings;
 mod plain_ansi_text;
 mod process_ended;
 mod pty_info;
+mod subprocess;
+mod terminal_builder;
+mod terminal_events;
 pub mod terminal_settings;
 #[cfg(not(windows))]
 use anyhow::Context as _;
 use anyhow::{Result, bail};
 use futures_lite::future::yield_now;
 use log::trace;
+pub use terminal_builder::{CopyTemplate, TerminalBuilderParams};
 
 use futures::{
     FutureExt,
@@ -34,11 +38,13 @@ use futures::StreamExt;
 use pty_info::{ProcessIdGetter, PtyProcessInfo};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
+use subprocess::{
+    SubprocessCommand, SubprocessHandle, SubprocessIo, convert_lf_to_crlf, spawn_subprocess,
+};
 use terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape, TerminalSettings};
 use theme::{ActiveTheme, Theme};
 use urlencoding;
 use util::{
-    ResultExt as _,
     paths::PathStyle,
     shell::{Shell, ShellKind},
     truncate_and_trailoff,
@@ -73,13 +79,12 @@ use crate::alacritty::current_child_signal_mask;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches, apply_config,
-    clear_saved_screen, content_text, display_offset, display_only_term_config,
-    find_from_terminal_point, full_content_range, is_alternate_screen, last_non_empty_lines,
-    make_content, new_term, open_pty, pty_options, pty_term_config, resize, restore_selection,
-    screen_lines, scroll_display, scroll_to_point, search_matches, selection_text,
-    set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
-    snapshot_selection, spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode, total_lines,
-    update_selection as update_term_selection, update_selection_to_vi_cursor,
+    clear_saved_screen, content_text, display_offset, display_only_term_config, full_content_range,
+    is_alternate_screen, last_non_empty_lines, make_content, new_term, open_pty, pty_options,
+    pty_term_config, resize, restore_selection, screen_lines, scroll_display, scroll_to_point,
+    search_matches, selection_text, set_default_cursor_style, set_selection as set_term_selection,
+    shrink_to_used, snapshot_selection, spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode,
+    total_lines, update_selection as update_term_selection, update_selection_to_vi_cursor,
     update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
@@ -1055,24 +1060,8 @@ impl TerminalBuilder {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    pub fn new(
-        working_directory: Option<PathBuf>,
-        mode: TerminalMode,
-        shell: Shell,
-        mut env: HashMap<String, String>,
-        cursor_shape: SettingsCursorShape,
-        alternate_scroll: AlternateScroll,
-        max_scroll_history_lines: Option<usize>,
-        path_hyperlink_regexes: Vec<String>,
-        path_hyperlink_timeout: Duration,
-        is_remote_terminal: bool,
-        window_id: u64,
-        cx: &App,
-        activation_script: Vec<String>,
-        path_style: PathStyle,
-    ) -> Task<Result<TerminalBuilder>> {
-        let version = release_channel::AppVersion::global(cx);
+    pub fn new(params: TerminalBuilderParams, cx: &App) -> Task<Result<TerminalBuilder>> {
+        let version = release_channel::AppVersion::global(cx).to_string();
         let background_executor = cx.background_executor().clone();
         // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
         // allocation / acquiring a controlling terminal fails with `ENOTTY`.
@@ -1086,286 +1075,13 @@ impl TerminalBuilder {
             Err(error) => return Task::ready(Err(error)),
         };
         let fut = futures::future::lazy(move |_| {
-            let completion_tx = match mode.0 {
-                TerminalModeKind::Interactive => None,
-                TerminalModeKind::InteractiveWithCompletion(completion_tx) => Some(completion_tx),
-            };
-
-            // Remove SHLVL so the spawned shell initializes it to 1, matching
-            // the behavior of standalone terminal emulators like iTerm2/Kitty/Alacritty.
-            for variable in util::shell_env::VARIABLES_SET_BY_EACH_SHELL {
-                env.remove(variable);
-            }
-
-            // If the parent environment doesn't have a locale set
-            // (As is the case when launched from a .app on MacOS),
-            // and the Project doesn't have a locale set, then
-            // set a fallback for our child environment to use.
-            if std::env::var("LANG").is_err() {
-                env.entry("LANG".to_string())
-                    .or_insert_with(|| "en_US.UTF-8".to_string());
-            }
-
-            insert_zed_terminal_env(&mut env, &version);
-
-            #[derive(Default)]
-            struct ShellParams {
-                program: String,
-                args: Option<Vec<String>>,
-                title_override: Option<String>,
-            }
-
-            impl ShellParams {
-                fn new(
-                    program: String,
-                    args: Option<Vec<String>>,
-                    title_override: Option<String>,
-                ) -> Self {
-                    log::debug!("Using {program} as shell");
-                    Self {
-                        program,
-                        args,
-                        title_override,
-                    }
-                }
-            }
-
-            let shell_params = match shell.clone() {
-                Shell::System => {
-                    if cfg!(windows) {
-                        Some(ShellParams::new(
-                            util::shell::get_windows_system_shell(),
-                            None,
-                            None,
-                        ))
-                    } else {
-                        None
-                    }
-                }
-                Shell::Program(program) => Some(ShellParams::new(program, None, None)),
-                Shell::WithArguments {
-                    program,
-                    args,
-                    title_override,
-                } => Some(ShellParams::new(program, Some(args), title_override)),
-            };
-            let terminal_title_override =
-                shell_params.as_ref().and_then(|e| e.title_override.clone());
-
-            #[cfg(windows)]
-            let shell_program = shell_params.as_ref().map(|params| {
-                use util::ResultExt;
-
-                Self::resolve_path(&params.program)
-                    .log_err()
-                    .unwrap_or(params.program.clone())
-            });
-
-            // Note: when remoting, this shell_kind will scrutinize `ssh` or
-            // `wsl.exe` as a shell and fall back to posix or powershell based on
-            // the compilation target. This is fine right now due to the restricted
-            // way we use the return value, but would become incorrect if we
-            // supported remoting into windows.
-            let shell_kind = shell.shell_kind(cfg!(windows));
-
-            let scrolling_history = max_scroll_history_lines
-                .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
-                .min(MAX_SCROLL_HISTORY_LINES);
-            let config = pty_term_config(scrolling_history, cursor_shape);
-
-            //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
-            //TODO: Remove with a bounded sender which can be dispatched on &self
-            let (events_tx, events_rx) = unbounded();
-            //Set up the terminal...
-            let term = new_term(
-                &config,
-                TerminalBounds::default(),
-                events_tx.clone(),
-                alternate_scroll,
-                0,
-            );
-
-            // When `no_pty` is set (headless hosts), run the command as a plain
-            // subprocess and pump its piped output into the same emulator the
-            // PTY path would feed.
-            let (terminal_type, subprocess) = if no_pty {
-                let (program, args) = match &shell_params {
-                    Some(params) => (
-                        params.program.clone(),
-                        params.args.clone().unwrap_or_default(),
-                    ),
-                    None => (util::shell::get_system_shell(), Vec::new()),
-                };
-                let subprocess = match spawn_subprocess(
-                    program,
-                    args,
-                    env.clone(),
-                    working_directory.clone(),
-                    term.clone(),
-                    events_tx,
-                    &background_executor,
-                ) {
-                    Ok(subprocess) => subprocess,
-                    Err(error) => {
-                        bail!(TerminalError {
-                            directory: working_directory,
-                            program: shell_params.as_ref().map(|params| params.program.clone()),
-                            args: shell_params.as_ref().and_then(|params| params.args.clone()),
-                            title_override: terminal_title_override,
-                            source: std::io::Error::other(format!("{error:#}")),
-                        });
-                    }
-                };
-                (TerminalType::DisplayOnly, Some(subprocess))
-            } else {
-                let alacritty_shell = shell_params.as_ref().map(|params| {
-                    (
-                        params.program.clone(),
-                        params.args.clone().unwrap_or_default(),
-                    )
-                });
-                let pty_options = pty_options(
-                    alacritty_shell,
-                    working_directory.clone(),
-                    env.clone(),
-                    // We pass in the foreground thread's signal mask to the child process via pty_options,
-                    // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
-                    // otherwise the terminal would inherit the background executor's signal mask which blocks
-                    // some terminal signals
-                    #[cfg(not(windows))]
-                    child_signal_mask,
-                    #[cfg(windows)]
-                    shell_kind.tty_escape_args(),
-                );
-
-                //Setup the pty...
-                let pty = match open_pty(&pty_options, TerminalBounds::default(), window_id) {
-                    Ok(pty) => pty,
-                    Err(error) => {
-                        bail!(TerminalError {
-                            directory: working_directory,
-                            program: shell_params.as_ref().map(|params| params.program.clone()),
-                            args: shell_params.as_ref().and_then(|params| params.args.clone()),
-                            title_override: terminal_title_override,
-                            source: error,
-                        });
-                    }
-                };
-
-                let pid_getter = ProcessIdGetter::from(&pty);
-
-                //And connect them together
-                let pty_tx =
-                    spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
-
-                (
-                    TerminalType::Pty {
-                        resources: PtyResources::Active(pty_tx),
-                        info: Arc::new(PtyProcessInfo::new(pid_getter)),
-                    },
-                    None,
-                )
-            };
-
-            let terminal = Terminal {
-                terminal_type,
-                subprocess,
-                completion_tx,
-                term,
-                term_config: config,
-                output_processor: None,
-                output_events_tx: None,
-                output_generation: 0,
-                title_override: terminal_title_override,
-                events: VecDeque::with_capacity(10), //Should never get this high.
-                last_content: Default::default(),
-                last_mouse: None,
-                mouse_down_position: None,
-                matches: Vec::new(),
-
-                selection_head: None,
-                breadcrumb_text: String::new(),
-                scroll_px: px(0.),
-                next_link_id: 0,
-                selection_phase: SelectionPhase::Ended,
-                pressed_buttons: HashMap::default(),
-                drag_selection: None,
-                hyperlink_regex_searches: RegexSearches::new(
-                    &path_hyperlink_regexes,
-                    path_hyperlink_timeout,
-                ),
-                vi_mode_enabled: false,
-                is_remote_terminal,
-                last_mouse_move_time: Instant::now(),
-                last_hyperlink_search_position: None,
-                mouse_down_hyperlink: None,
-                #[cfg(windows)]
-                shell_program,
-                activation_script: activation_script.clone(),
-                template: CopyTemplate {
-                    shell,
-                    env,
-                    cursor_shape,
-                    alternate_scroll,
-                    max_scroll_history_lines,
-                    path_hyperlink_regexes,
-                    path_hyperlink_timeout,
-                    window_id,
-                },
-                child_exited: None,
-                keyboard_input_sent: false,
-                init_command_startup_marker: None,
-                init_command_startup_tx: None,
-                event_loop_task: Task::ready(Ok(())),
+            terminal_builder::build_terminal(terminal_builder::TerminalBuild {
+                params,
+                version,
                 background_executor,
-                path_style,
-                cwd_history: if is_remote_terminal {
-                    Vec::new()
-                } else {
-                    working_directory
-                        .as_ref()
-                        .map(|working_directory| {
-                            vec![CwdHistoryEntry {
-                                scrollback_position: i32::MIN,
-                                working_directory: working_directory.clone(),
-                            }]
-                        })
-                        .unwrap_or_default()
-                },
-                pending_cwd_boundary: None,
-                cwd_history_total_lines: None,
-                #[cfg(any(test, feature = "test-support"))]
-                input_log: Vec::new(),
-                #[cfg(test)]
-                suppress_hyperlink_throttle_once: false,
-                #[cfg(any(test, feature = "test-support"))]
-                pty_write_log: Default::default(),
-            };
-
-            if !activation_script.is_empty() {
-                for activation_script in activation_script {
-                    terminal.write_to_pty(activation_script.into_bytes());
-                    // Simulate enter key press
-                    // NOTE(PowerShell): using `\r\n` will put PowerShell in a continuation mode (infamous >> character)
-                    // and generally mess up the rendering.
-                    terminal.write_to_pty(b"\x0d");
-                }
-                // In order to clear the screen at this point, we have two options:
-                // 1. We can send a shell-specific command such as "clear" or "cls"
-                // 2. We can "echo" a marker message that we will then catch when handling a Wakeup event
-                //    and clear the screen using `terminal.clear()` method
-                // We cannot issue a `terminal.clear()` command at this point as alacritty is evented
-                // and while we have sent the activation script to the pty, it will be executed asynchronously.
-                // Therefore, we somehow need to wait for the activation script to finish executing before we
-                // can proceed with clearing the screen.
-                terminal.write_to_pty(shell_kind.clear_screen_command().as_bytes());
-                // Simulate enter key press
-                terminal.write_to_pty(b"\x0d");
-            }
-
-            Ok(TerminalBuilder {
-                terminal,
-                events_rx,
+                no_pty,
+                #[cfg(not(windows))]
+                child_signal_mask,
             })
         });
         cx.background_spawn(fut)
@@ -1454,7 +1170,10 @@ impl TerminalBuilder {
         let mut buf = vec![0u16; required_length as usize];
         let size = unsafe { SearchPathW(None, &HSTRING::from(&path), None, Some(&mut buf), None) };
 
-        Ok(String::from_utf16(&buf[..size as usize])?)
+        let Some(path) = buf.get(..size as usize) else {
+            bail!("SearchPathW returned a path longer than its buffer");
+        };
+        Ok(String::from_utf16(path)?)
     }
 }
 
@@ -1536,17 +1255,6 @@ struct CwdHistoryEntry {
     /// Line offset in the retained scrollback buffer.
     scrollback_position: i32,
     working_directory: PathBuf,
-}
-
-struct CopyTemplate {
-    shell: Shell,
-    env: HashMap<String, String>,
-    cursor_shape: SettingsCursorShape,
-    alternate_scroll: AlternateScroll,
-    max_scroll_history_lines: Option<usize>,
-    path_hyperlink_regexes: Vec<String>,
-    path_hyperlink_timeout: Duration,
-    window_id: u64,
 }
 
 const FIND_HYPERLINK_THROTTLE_PX: Pixels = px(5.0);
@@ -1681,152 +1389,22 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            &InternalEvent::Resize(new_bounds) => {
-                let new_bounds = normalize_terminal_bounds(new_bounds);
-                trace!("Resizing: new_bounds={new_bounds:?}");
-
-                let columns_changed =
-                    self.last_content.terminal_bounds.num_columns() != new_bounds.num_columns();
-                self.last_content.terminal_bounds = new_bounds;
-
-                if let TerminalType::Pty {
-                    resources: PtyResources::Active(pty_tx),
-                    ..
-                } = &self.terminal_type
-                {
-                    pty_tx.resize(new_bounds);
-                }
-
-                resize(term, new_bounds);
-                self.cwd_history_total_lines = None;
-                if columns_changed {
-                    self.reset_cwd_history();
-                }
-                // If there are matches we need to emit a wake up event to
-                // invalidate the matches and recalculate their locations
-                // in the new terminal layout
-                if !self.matches.is_empty() {
-                    cx.emit(Event::Wakeup);
-                }
-            }
-            InternalEvent::Clear => {
-                trace!("Clearing");
-                clear_saved_screen(term);
-                self.reset_cwd_history();
-                cx.emit(Event::Wakeup);
-            }
-            InternalEvent::Scroll(scroll) => {
-                trace!("Scrolling: scroll={scroll:?}");
-                scroll_display(term, *scroll);
-                self.refresh_hovered_word(window, cx);
-
-                if self.vi_mode_enabled {
-                    update_vi_cursor_for_scroll(term, *scroll);
-                    if let Some(selection_head) = update_selection_to_vi_cursor(term) {
-                        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                        if let Some(selection_text) = selection_text(term) {
-                            cx.write_to_primary(ClipboardItem::new_string(selection_text));
-                        }
-
-                        self.selection_head = Some(selection_head);
-                        cx.emit(Event::SelectionsChanged)
-                    }
-                }
-            }
-            InternalEvent::SetSelection(selection) => {
-                trace!("Setting selection: selection={selection:?}");
-                set_term_selection(term, selection.as_ref());
-
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                if let Some(selection_text) = selection_text(term) {
-                    cx.write_to_primary(ClipboardItem::new_string(selection_text));
-                }
-
-                if let Some(selection) = selection {
-                    self.selection_head = Some(selection.head);
-                }
-                cx.emit(Event::SelectionsChanged)
-            }
-            InternalEvent::UpdateSelection(position) => {
-                trace!("Updating selection: position={position:?}");
-                let (point, side) = grid_point_and_side(
-                    *position,
-                    self.last_content.terminal_bounds,
-                    display_offset(term),
-                );
-
-                if update_term_selection(term, point, side) {
-                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                    if let Some(selection_text) = selection_text(term) {
-                        cx.write_to_primary(ClipboardItem::new_string(selection_text));
-                    }
-
-                    self.selection_head = Some(point);
-                    cx.emit(Event::SelectionsChanged)
-                }
-            }
-
-            InternalEvent::Copy(keep_selection) => {
-                trace!("Copying selection: keep_selection={keep_selection:?}");
-                if let Some(txt) = selection_text(term).filter(|text| !text.is_empty()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(txt));
-                    if !keep_selection.unwrap_or_else(|| {
-                        let settings = TerminalSettings::get_global(cx);
-                        settings.keep_selection_on_copy
-                    }) {
-                        self.events.push_back(InternalEvent::SetSelection(None));
-                    }
-                }
-            }
-            InternalEvent::ScrollToPoint(point) => {
-                trace!("Scrolling to point: point={point:?}");
-                scroll_to_point(term, *point);
-                self.refresh_hovered_word(window, cx);
-            }
-            InternalEvent::MoveViCursorToPoint(point) => {
-                trace!("Move vi cursor to point: point={point:?}");
-                vi_goto_point(term, *point);
-                self.refresh_hovered_word(window, cx);
-            }
-            InternalEvent::ToggleViMode => {
-                trace!("Toggling vi mode");
-                self.vi_mode_enabled = !self.vi_mode_enabled;
-                toggle_term_vi_mode(term);
-            }
-            InternalEvent::ViMotion(motion) => {
-                trace!("Performing vi motion: motion={motion:?}");
-                vi_motion(term, *motion);
-            }
-            InternalEvent::FindHyperlink(position, open) => {
-                trace!("Finding hyperlink at position: position={position:?}, open={open:?}");
-
-                let point = grid_point(
-                    *position,
-                    self.last_content.terminal_bounds,
-                    display_offset(term),
-                );
-
-                match find_from_terminal_point(
-                    term,
-                    point,
-                    &mut self.hyperlink_regex_searches,
-                    self.path_style,
-                ) {
-                    Some(hyperlink) => {
-                        let working_directory = self.working_directory_of_link(&hyperlink, term);
-                        self.process_hyperlink(hyperlink, *open, working_directory, cx);
-                    }
-                    None => {
-                        self.clear_hyperlink(cx);
-                    }
-                }
-            }
-            InternalEvent::ProcessHyperlink(hyperlink, open) => {
-                let working_directory = self.working_directory_of_link(hyperlink, term);
-                self.process_hyperlink(hyperlink.clone(), *open, working_directory, cx);
-            }
+        if terminal_events::process_resize_event(self, term, event, cx) {
+            return;
         }
+        if terminal_events::process_scroll_event(self, term, event, window, cx) {
+            return;
+        }
+        if terminal_events::process_selection_event(self, term, event, cx) {
+            return;
+        }
+        if terminal_events::process_copy_event(self, term, event, cx) {
+            return;
+        }
+        if terminal_events::process_vi_event(self, term, event, window, cx) {
+            return;
+        }
+        terminal_events::process_hyperlink_event(self, term, event, cx);
     }
 
     fn working_directory_of_link(
@@ -1891,12 +1469,8 @@ impl Terminal {
 
     fn find_hyperlink_at_point(&mut self, point: Point) -> Option<HyperlinkMatch> {
         let term_lock = self.term.lock();
-        find_from_terminal_point(
-            &term_lock,
-            point,
-            &mut self.hyperlink_regex_searches,
-            self.path_style,
-        )
+        self.hyperlink_regex_searches
+            .find_from_terminal_point(&term_lock, point, self.path_style)
     }
 
     pub fn link_at_position(&mut self, position: GpuiPoint<Pixels>) -> Option<String> {
@@ -3281,161 +2855,17 @@ impl Terminal {
 
     pub fn clone_builder(&self, cx: &App, cwd: Option<PathBuf>) -> Task<Result<TerminalBuilder>> {
         TerminalBuilder::new(
-            cwd,
-            TerminalMode::interactive(),
-            self.template.shell.clone(),
-            self.template.env.clone(),
-            self.template.cursor_shape,
-            self.template.alternate_scroll,
-            self.template.max_scroll_history_lines,
-            self.template.path_hyperlink_regexes.clone(),
-            self.template.path_hyperlink_timeout,
-            self.is_remote_terminal,
-            self.template.window_id,
+            TerminalBuilderParams {
+                working_directory: cwd,
+                mode: TerminalMode::interactive(),
+                template: self.template.clone(),
+                is_remote_terminal: self.is_remote_terminal,
+                activation_script: self.activation_script.clone(),
+                path_style: self.path_style,
+            },
             cx,
-            self.activation_script.clone(),
-            self.path_style,
         )
     }
-}
-
-/// Converts bare LFs into CRLFs so output captured from a pipe (rather than a
-/// PTY) wraps correctly in Alacritty. A PTY's line discipline performs this
-/// `ONLCR` translation for us; piped output (e.g. `ls` run outside a PTY) only
-/// emits `\n`, which moves Alacritty's cursor down without returning it to
-/// column zero and makes the rendered output look misaligned. Alacritty has no
-/// setting for this, so we insert a `\r` before each `\n` that lacks one.
-fn convert_lf_to_crlf(bytes: &[u8], previous_byte_was_cr: &mut bool) -> Vec<u8> {
-    let mut converted = Vec::with_capacity(bytes.len());
-    for &byte in bytes {
-        if byte == b'\n' && !*previous_byte_was_cr {
-            converted.push(b'\r');
-        }
-        converted.push(byte);
-        *previous_byte_was_cr = byte == b'\r';
-    }
-    converted
-}
-
-/// Owns a non-PTY subprocess and the background task pumping its output
-/// into the terminal emulator. Used by headless hosts (e.g. the eval CLI) where
-/// PTY allocation fails with `ENOTTY`. Dropping this kills the child.
-struct SubprocessHandle {
-    child: Arc<parking_lot::Mutex<Option<util::process::Child>>>,
-    _reader: Task<()>,
-}
-
-impl SubprocessHandle {
-    fn kill(&self) {
-        if let Some(child) = self.child.lock().as_mut() {
-            child.kill().log_err();
-        }
-    }
-}
-
-/// Spawns `program`/`args` as a plain subprocess with piped stdout/stderr and
-/// drives its output into `term`, mirroring what the Alacritty event loop does
-/// for a PTY but without one. Used when [`HeadlessTerminal`] is enabled.
-fn spawn_subprocess(
-    program: String,
-    args: Vec<String>,
-    env: HashMap<String, String>,
-    working_directory: Option<PathBuf>,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-    executor: &BackgroundExecutor,
-) -> Result<SubprocessHandle> {
-    use futures::io::AsyncReadExt as _;
-    use std::process::Stdio;
-
-    let mut command = util::command::new_std_command(&program);
-    command.args(&args);
-    command.envs(&env);
-    if let Some(directory) = &working_directory {
-        command.current_dir(directory);
-    }
-
-    let mut child =
-        util::process::Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::piped())?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child = Arc::new(parking_lot::Mutex::new(Some(child)));
-
-    let reader = executor.spawn({
-        let child = child.clone();
-        let executor = executor.clone();
-        async move {
-            // stdout and stderr are pumped concurrently, each through its own
-            // parser; the shared term mutex serializes grid mutation.
-            type BoxedReader = Box<dyn futures::io::AsyncRead + Unpin + Send>;
-            let pump = |reader: Option<BoxedReader>| {
-                let term = term.clone();
-                let events_tx = events_tx.clone();
-                async move {
-                    let Some(mut reader) = reader else { return };
-                    let mut processor = Processor::<StdSyncHandler>::new();
-                    let mut buffer = [0u8; 8192];
-                    let mut previous_byte_was_cr = false;
-                    loop {
-                        match reader.read(&mut buffer).await {
-                            Ok(0) => return,
-                            Err(error) => {
-                                log::warn!("failed to read subprocess output: {error}");
-                                return;
-                            }
-                            Ok(count) => {
-                                let converted =
-                                    convert_lf_to_crlf(&buffer[..count], &mut previous_byte_was_cr);
-                                {
-                                    let mut term = term.lock();
-                                    processor.advance(&mut *term, &converted);
-                                }
-                                events_tx
-                                    .unbounded_send(PtyEvent::Event(
-                                        TerminalBackendEvent::Wakeup,
-                                        0,
-                                    ))
-                                    .ok();
-                            }
-                        }
-                    }
-                }
-            };
-            let stdout = stdout.map(|reader| Box::new(reader) as BoxedReader);
-            let stderr = stderr.map(|reader| Box::new(reader) as BoxedReader);
-            futures::future::join(pump(stdout), pump(stderr)).await;
-
-            // Both pipes are closed, so the child has exited or is about to.
-            // Poll for its status without holding the lock across an await.
-            let status = loop {
-                let status = match child.lock().as_mut() {
-                    Some(child) => match child.try_status() {
-                        Ok(status) => status,
-                        Err(error) => {
-                            log::warn!("failed to get subprocess exit status: {error}");
-                            break None;
-                        }
-                    },
-                    None => Some(ExitStatus::default()),
-                };
-                match status {
-                    Some(status) => break Some(status),
-                    None => executor.timer(Duration::from_millis(20)).await,
-                }
-            };
-            child.lock().take();
-            let event = match status {
-                Some(status) => TerminalBackendEvent::ChildExit(status),
-                None => TerminalBackendEvent::Exit,
-            };
-            events_tx.unbounded_send(PtyEvent::Event(event, 0)).ok();
-        }
-    });
-
-    Ok(SubprocessHandle {
-        child,
-        _reader: reader,
-    })
 }
 
 impl Drop for Terminal {
@@ -4596,24 +4026,28 @@ mod tests {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive_with_completion(completion_tx),
-                    Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
+                    TerminalBuilderParams {
+                        working_directory: None,
+                        mode: TerminalMode::interactive_with_completion(completion_tx),
+                        template: CopyTemplate {
+                            shell: Shell::WithArguments {
+                                program,
+                                args,
+                                title_override: None,
+                            },
+                            env: HashMap::default(),
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: vec![],
+                            path_hyperlink_timeout: Duration::ZERO,
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: vec![],
+                        path_style: PathStyle::local(),
                     },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
                     cx,
-                    vec![],
-                    PathStyle::local(),
                 )
             })
             .await
@@ -4639,51 +4073,33 @@ mod tests {
             .update(|cx| {
                 cx.set_global(HeadlessTerminal(true));
                 TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive_with_completion(completion_tx),
-                    Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
+                    TerminalBuilderParams {
+                        working_directory: None,
+                        mode: TerminalMode::interactive_with_completion(completion_tx),
+                        template: CopyTemplate {
+                            shell: Shell::WithArguments {
+                                program,
+                                args,
+                                title_override: None,
+                            },
+                            env: HashMap::default(),
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: vec![],
+                            path_hyperlink_timeout: Duration::ZERO,
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: vec![],
+                        path_style: PathStyle::local(),
                     },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
                     cx,
-                    vec![],
-                    PathStyle::local(),
                 )
             })
             .await
             .unwrap();
         (cx.new(|cx| builder.subscribe(cx)), completion_rx)
-    }
-
-    #[test]
-    fn test_convert_lf_to_crlf_preserves_split_crlf() {
-        let mut previous_byte_was_cr = false;
-        assert_eq!(
-            convert_lf_to_crlf(b"one\n", &mut previous_byte_was_cr),
-            b"one\r\n"
-        );
-        assert!(!previous_byte_was_cr);
-
-        let mut previous_byte_was_cr = false;
-        assert_eq!(
-            convert_lf_to_crlf(b"two\r", &mut previous_byte_was_cr),
-            b"two\r"
-        );
-        assert!(previous_byte_was_cr);
-        assert_eq!(
-            convert_lf_to_crlf(b"\nthree", &mut previous_byte_was_cr),
-            b"\nthree"
-        );
-        assert!(!previous_byte_was_cr);
     }
 
     /// Regression test for the agent terminal failing with `Not a tty (os error
@@ -5125,28 +4541,32 @@ mod tests {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive(),
-                    Shell::WithArguments {
-                        program: "/bin/sh".to_string(),
-                        args: vec![
-                            "-c".to_string(),
-                            "echo \"fpath=[$FPATH] other=[$FLINT_TEST_VARIABLE]\"; sleep 5"
-                                .to_string(),
-                        ],
-                        title_override: None,
+                    TerminalBuilderParams {
+                        working_directory: None,
+                        mode: TerminalMode::interactive(),
+                        template: CopyTemplate {
+                            shell: Shell::WithArguments {
+                                program: "/bin/sh".to_string(),
+                                args: vec![
+                                    "-c".to_string(),
+                                    "echo \"fpath=[$FPATH] other=[$FLINT_TEST_VARIABLE]\"; sleep 5"
+                                        .to_string(),
+                                ],
+                                title_override: None,
+                            },
+                            env,
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: vec![],
+                            path_hyperlink_timeout: Duration::ZERO,
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: vec![],
+                        path_style: PathStyle::local(),
                     },
-                    env,
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
                     cx,
-                    vec![],
-                    PathStyle::local(),
                 )
             })
             .await
@@ -5171,20 +4591,24 @@ mod tests {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive_with_completion(completion_tx),
-                    Shell::System,
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
+                    TerminalBuilderParams {
+                        working_directory: None,
+                        mode: TerminalMode::interactive_with_completion(completion_tx),
+                        template: CopyTemplate {
+                            shell: Shell::System,
+                            env: HashMap::default(),
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: vec![],
+                            path_hyperlink_timeout: Duration::ZERO,
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: Vec::new(),
+                        path_style: PathStyle::local(),
+                    },
                     cx,
-                    Vec::new(),
-                    PathStyle::local(),
                 )
             })
             .await
@@ -5237,20 +4661,24 @@ mod tests {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive(),
-                    Shell::System,
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
+                    TerminalBuilderParams {
+                        working_directory: None,
+                        mode: TerminalMode::interactive(),
+                        template: CopyTemplate {
+                            shell: Shell::System,
+                            env: HashMap::default(),
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: vec![],
+                            path_hyperlink_timeout: Duration::ZERO,
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: Vec::new(),
+                        path_style: PathStyle::local(),
+                    },
                     cx,
-                    Vec::new(),
-                    PathStyle::local(),
                 )
             })
             .await
@@ -5298,24 +4726,28 @@ mod tests {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive_with_completion(completion_tx),
-                    Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
+                    TerminalBuilderParams {
+                        working_directory: None,
+                        mode: TerminalMode::interactive_with_completion(completion_tx),
+                        template: CopyTemplate {
+                            shell: Shell::WithArguments {
+                                program,
+                                args,
+                                title_override: None,
+                            },
+                            env: HashMap::default(),
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: Vec::new(),
+                            path_hyperlink_timeout: Duration::ZERO,
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: Vec::new(),
+                        path_style: PathStyle::local(),
                     },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    Vec::new(),
-                    Duration::ZERO,
-                    false,
-                    0,
                     cx,
-                    Vec::new(),
-                    PathStyle::local(),
                 )
             })
             .await
@@ -6856,20 +6288,24 @@ mod tests {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    Some(root),
-                    TerminalMode::interactive(),
-                    Shell::Program("/bin/sh".to_string()),
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec!["[^ ]+".to_string()],
-                    Duration::from_secs(1),
-                    false,
-                    0,
+                    TerminalBuilderParams {
+                        working_directory: Some(root),
+                        mode: TerminalMode::interactive(),
+                        template: CopyTemplate {
+                            shell: Shell::Program("/bin/sh".to_string()),
+                            env: HashMap::default(),
+                            cursor_shape: SettingsCursorShape::default(),
+                            alternate_scroll: AlternateScroll::On,
+                            max_scroll_history_lines: None,
+                            path_hyperlink_regexes: vec!["[^ ]+".to_string()],
+                            path_hyperlink_timeout: Duration::from_secs(1),
+                            window_id: 0,
+                        },
+                        is_remote_terminal: false,
+                        activation_script: vec![],
+                        path_style: PathStyle::local(),
+                    },
                     cx,
-                    vec![],
-                    PathStyle::local(),
                 )
             })
             .await

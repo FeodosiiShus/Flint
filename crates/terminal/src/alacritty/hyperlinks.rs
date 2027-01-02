@@ -5,28 +5,28 @@
 use alacritty_terminal::{
     Term,
     event::EventListener,
-    grid::Dimensions,
+    grid::{Dimensions, Grid},
     index::{Boundary, Column, Direction as AlacDirection, Point as AlacPoint},
     term::{
-        cell::Flags,
+        cell::{Flags, Hyperlink as AlacHyperlink},
         search::{Match, RegexIter, RegexSearch},
     },
 };
-use log::{info, warn};
+use log::warn;
 use regex::Regex;
-use std::{
-    ops::{Index, Range as StdRange},
-    time::{Duration, Instant},
-};
+use std::{ops::Range as StdRange, time::Duration};
 use url::Url;
 use util::paths::{PathStyle, UrlExt};
 
 use crate::Range;
 
+mod path;
+use path::PathSearch;
+
 const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file://|git://|ssh:|ftp://|flint://|zed://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>"\s{-}\^⟨⟩`']+"#;
 const WIDE_CHAR_SPACERS: Flags =
     Flags::from_bits(Flags::LEADING_WIDE_CHAR_SPACER.bits() | Flags::WIDE_CHAR_SPACER.bits())
-        .unwrap();
+        .expect("leading and wide char spacer are valid cell flags");
 
 pub(crate) struct RegexSearches {
     url_regex: Option<RegexSearch>,
@@ -92,66 +92,123 @@ impl RegexSearches {
     }
 }
 
-pub(crate) fn find_from_grid_point<T: EventListener>(
-    term: &Term<T>,
-    point: AlacPoint,
-    regex_searches: &mut RegexSearches,
-    path_style: PathStyle,
-) -> Option<HyperlinkMatch> {
-    let grid = term.grid();
-    let link = grid.index(point).hyperlink();
-    let found_word = if let Some(ref url) = link {
-        let mut min_index = point;
-        loop {
-            let new_min_index = min_index.sub(term, Boundary::Cursor, 1);
-            if new_min_index == min_index || grid.index(new_min_index).hyperlink() != link {
-                break;
-            } else {
-                min_index = new_min_index
-            }
+impl RegexSearches {
+    pub(crate) fn find_from_grid_point<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        point: AlacPoint,
+        path_style: PathStyle,
+    ) -> Option<HyperlinkMatch> {
+        self.find_word(term, point)
+            .map(|found_word| normalize_found_word(found_word, path_style))
+    }
+
+    pub(crate) fn find_from_terminal_point(
+        &mut self,
+        term: &super::AlacrittyTerm,
+        point: crate::Point,
+        path_style: PathStyle,
+    ) -> Option<HyperlinkMatch> {
+        let point = point.to_alacritty().grid_clamp(term, Boundary::Grid);
+        self.find_from_grid_point(term, point, path_style)
+    }
+
+    fn find_word<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        point: AlacPoint,
+    ) -> Option<(String, bool, Match)> {
+        let grid = term.grid();
+        let link = cell_at(grid, point).and_then(|cell| cell.hyperlink());
+        if let Some(ref url) = link {
+            return Some(find_osc8_word(term, point, url));
         }
 
-        let mut max_index = point;
-        loop {
-            let new_max_index = max_index.add(term, Boundary::Cursor, 1);
-            if new_max_index == max_index || grid.index(new_max_index).hyperlink() != link {
-                break;
-            } else {
-                max_index = new_max_index
-            }
-        }
-
-        let url = url.uri().to_owned();
-        let url_match = min_index..=max_index;
-
-        Some((url, true, url_match))
-    } else {
         let (line_start, line_end) = (term.line_search_left(point), term.line_search_right(point));
-        let url_match = regex_searches.url_regex.as_mut().and_then(|url_regex| {
-            RegexIter::new(line_start, line_end, AlacDirection::Right, term, url_regex)
-                .find(|rm| rm.contains(&point))
-                .map(|url_match| {
-                    let url = term.bounds_to_string(*url_match.start(), *url_match.end());
-                    sanitize_url_punctuation(url, url_match, term)
-                })
-        });
-
-        if let Some((url, url_match)) = url_match {
+        let search = PathSearch {
+            start: line_start,
+            end: line_end,
+            hovered: point,
+        };
+        if let Some((url, url_match)) = self.url_match(term, search) {
             Some((url, true, url_match))
         } else {
-            path_match(
-                &term,
-                line_start,
-                line_end,
-                point,
-                &mut regex_searches.path_hyperlink_regexes,
-                regex_searches.path_hyperlink_timeout,
-            )
-            .map(|(path, path_match)| (path, false, path_match))
+            self.path_match(term, search)
+                .map(|(path, path_match)| (path, false, path_match))
         }
-    };
+    }
 
-    found_word.map(|found_word| normalize_found_word(found_word, path_style))
+    fn url_match<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        search: PathSearch,
+    ) -> Option<(String, Match)> {
+        let url_regex = self.url_regex.as_mut()?;
+        RegexIter::new(
+            search.start,
+            search.end,
+            AlacDirection::Right,
+            term,
+            url_regex,
+        )
+        .find(|rm| rm.contains(&search.hovered))
+        .map(|url_match| {
+            let url = term.bounds_to_string(*url_match.start(), *url_match.end());
+            sanitize_url_punctuation(url, url_match, term)
+        })
+    }
+}
+
+fn find_osc8_word<T: EventListener>(
+    term: &Term<T>,
+    point: AlacPoint,
+    url: &AlacHyperlink,
+) -> (String, bool, Match) {
+    let grid = term.grid();
+    let link = Some(url);
+    let mut min_index = point;
+    loop {
+        let new_min_index = min_index.sub(term, Boundary::Cursor, 1);
+        if new_min_index == min_index
+            || cell_at(grid, new_min_index)
+                .and_then(|cell| cell.hyperlink())
+                .as_ref()
+                != link
+        {
+            break;
+        } else {
+            min_index = new_min_index
+        }
+    }
+
+    let mut max_index = point;
+    loop {
+        let new_max_index = max_index.add(term, Boundary::Cursor, 1);
+        if new_max_index == max_index
+            || cell_at(grid, new_max_index)
+                .and_then(|cell| cell.hyperlink())
+                .as_ref()
+                != link
+        {
+            break;
+        } else {
+            max_index = new_max_index
+        }
+    }
+
+    let url = url.uri().to_owned();
+    let url_match = min_index..=max_index;
+
+    (url, true, url_match)
+}
+
+pub(super) fn cell_at<T>(grid: &Grid<T>, point: AlacPoint) -> Option<&T> {
+    let previous_point = if point.column > Column(0) {
+        AlacPoint::new(point.line, point.column - 1)
+    } else {
+        AlacPoint::new(point.line - 1, grid.last_column())
+    };
+    grid.iter_from(previous_point).next().map(|cell| cell.cell)
 }
 
 fn normalize_found_word(
@@ -288,203 +345,6 @@ fn sanitize_url_punctuation<T: EventListener>(
     }
 }
 
-/// Returns the byte offset just past the first unbalanced `(` in `s`, or `None`
-/// if all parentheses are balanced. Used to strip prefixes like `Update(` from
-/// path matches while preserving balanced parens in filenames like `file(copy).txt`.
-fn first_unbalanced_open_paren(s: &str) -> Option<usize> {
-    let mut balance: i32 = 0;
-    let mut first_unmatched = None;
-    for (i, c) in s.char_indices() {
-        match c {
-            '(' => {
-                if balance == 0 {
-                    first_unmatched = Some(i + c.len_utf8());
-                }
-                balance += 1;
-            }
-            ')' => {
-                balance -= 1;
-                if balance <= 0 {
-                    balance = 0;
-                    first_unmatched = None;
-                }
-            }
-            _ => {}
-        }
-    }
-    first_unmatched.filter(|_| balance > 0)
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn path_match<T>(
-    term: &Term<T>,
-    line_start: AlacPoint,
-    line_end: AlacPoint,
-    hovered: AlacPoint,
-    path_hyperlink_regexes: &mut Vec<Regex>,
-    path_hyperlink_timeout: Duration,
-) -> Option<(String, Match)> {
-    if path_hyperlink_regexes.is_empty() || path_hyperlink_timeout.as_millis() == 0 {
-        return None;
-    }
-    debug_assert!(line_start <= hovered);
-    debug_assert!(line_end >= hovered);
-    let search_start_time = Instant::now();
-
-    let timed_out = || {
-        let elapsed_time = Instant::now().saturating_duration_since(search_start_time);
-        (elapsed_time > path_hyperlink_timeout)
-            .then_some((elapsed_time.as_millis(), path_hyperlink_timeout.as_millis()))
-    };
-
-    // This used to be: `let line = term.bounds_to_string(line_start, line_end)`, however, that
-    // api compresses tab characters into a single space, whereas we require a cell accurate
-    // string representation of the line. The below algorithm does this, but seems a bit odd.
-    // Maybe there is a clean api for doing this, but I couldn't find it.
-    let mut line = String::with_capacity(
-        (line_end.line.0 - line_start.line.0 + 1) as usize * term.grid().columns(),
-    );
-    let first_cell = &term.grid()[line_start];
-    let mut prev_len = 0;
-    line.push(first_cell.c);
-    let mut hovered_point_byte_offset = None;
-
-    if line_start == hovered {
-        hovered_point_byte_offset = Some(0);
-    }
-
-    for cell in term.grid().iter_from(line_start) {
-        if cell.point > line_end {
-            break;
-        }
-
-        if !cell.flags.intersects(WIDE_CHAR_SPACERS) {
-            prev_len = line.len();
-            match cell.c {
-                ' ' | '\t' => line.push(' '),
-                c => line.push(c),
-            }
-        }
-
-        if cell.point == hovered {
-            debug_assert!(hovered_point_byte_offset.is_none());
-            hovered_point_byte_offset = Some(prev_len);
-        }
-    }
-    let line = line.trim_ascii_end();
-    let hovered_point_byte_offset = hovered_point_byte_offset?;
-    if line.len() <= hovered_point_byte_offset {
-        return None;
-    }
-    let found_from_range = |path_range: StdRange<usize>,
-                            link_range: StdRange<usize>,
-                            position: Option<(u32, Option<u32>)>| {
-        let advance_point_by_str = |mut point: AlacPoint, s: &str| {
-            for _ in s.chars() {
-                point = term
-                    .expand_wide(point, AlacDirection::Right)
-                    .add(term, Boundary::Grid, 1);
-            }
-
-            // There does not appear to be an alacritty api that is
-            // "move to start of current wide char", so we have to do it ourselves.
-            let flags = term.grid().index(point).flags;
-            if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                AlacPoint::new(point.line + 1, Column(0))
-            } else if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                AlacPoint::new(point.line, point.column - 1)
-            } else {
-                point
-            }
-        };
-
-        let link_start = advance_point_by_str(line_start, &line[..link_range.start]);
-        let link_end = advance_point_by_str(link_start, &line[link_range]);
-        let link_match = link_start
-            ..=term
-                .expand_wide(link_end, AlacDirection::Left)
-                .sub(term, Boundary::Grid, 1);
-
-        (
-            {
-                let mut path = line[path_range].to_string();
-                position.inspect(|(line, column)| {
-                    path += &format!(":{line}");
-                    column.inspect(|column| path += &format!(":{column}"));
-                });
-                path
-            },
-            link_match,
-        )
-    };
-
-    for regex in path_hyperlink_regexes {
-        let mut path_found = false;
-
-        for (line_start_offset, captures) in regex
-            .captures_iter(&line)
-            .map(|captures| (0usize, captures))
-        {
-            path_found = true;
-            let match_range = captures.get(0).unwrap().range();
-            let (mut path_range, line_column) = if let Some(path) = captures.name("path") {
-                let parse = |name: &str| {
-                    captures
-                        .name(name)
-                        .and_then(|capture| capture.as_str().parse().ok())
-                };
-
-                (
-                    path.range(),
-                    parse("line").map(|line| (line, parse("column"))),
-                )
-            } else {
-                (match_range.clone(), None)
-            };
-            let mut link_range = captures
-                .name("link")
-                .map_or_else(|| match_range.clone(), |link| link.range());
-
-            path_range.start += line_start_offset;
-            path_range.end += line_start_offset;
-            link_range.start += line_start_offset;
-            link_range.end += line_start_offset;
-
-            // Strip prefix up to the first unbalanced `(` in the matched path.
-            // This handles delimiter parens like `Update(.claude/SKILL.md)` while
-            // preserving balanced parens in filenames like `file(copy).txt`.
-            // Analogous to `sanitize_url_punctuation` which strips unbalanced
-            // trailing `)` from URLs.
-            if let Some(trim) = first_unbalanced_open_paren(&line[path_range.clone()]) {
-                path_range.start += trim;
-                link_range.start = link_range.start.max(path_range.start);
-            }
-
-            if !link_range.contains(&hovered_point_byte_offset) {
-                // No match, just skip.
-                continue;
-            }
-            let found = found_from_range(path_range, link_range, line_column);
-
-            if found.1.contains(&hovered) {
-                return Some(found);
-            }
-        }
-
-        if path_found {
-            return None;
-        }
-
-        if let Some((timed_out_ms, timeout_ms)) = timed_out() {
-            warn!("Timed out processing path hyperlink regexes after {timed_out_ms}ms");
-            info!("{timeout_ms}ms time out specified in `terminal.path_hyperlink_timeout_ms`");
-            return None;
-        }
-    }
-
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use crate::terminal_settings::TerminalSettings;
@@ -499,7 +359,12 @@ mod tests {
     };
     use regex::Regex;
     use settings::{self, Settings, SettingsContent};
-    use std::{cell::RefCell, ops::RangeInclusive, path::PathBuf, rc::Rc};
+    use std::{
+        cell::RefCell,
+        ops::{Index, RangeInclusive},
+        path::PathBuf,
+        rc::Rc,
+    };
     use url::Url;
     use util::paths::PathWithPosition;
 
@@ -562,13 +427,13 @@ mod tests {
         }
         let mut searches = RegexSearches::default();
         let mut url_at = |column| {
-            find_from_grid_point(
-                &term,
-                AlacPoint::new(Line(0), Column(column)),
-                &mut searches,
-                PathStyle::Unix,
-            )
-            .map(|found| found.text)
+            searches
+                .find_from_grid_point(
+                    &term,
+                    AlacPoint::new(Line(0), Column(column)),
+                    PathStyle::Unix,
+                )
+                .map(|found| found.text)
         };
         assert_eq!(url_at(10).as_deref(), Some("http://example.com/page"));
         assert_eq!(url_at(30).as_deref(), Some("http://[::1]"));
@@ -734,9 +599,20 @@ mod tests {
             use crate::alacritty::hyperlinks::tests::{ test_hyperlink, HyperlinkKind };
 
             let source_location = format!("{}:{}", std::file!(), std::line!());
+            let context =
+                crate::alacritty::hyperlinks::tests::HyperlinkTestContext {
+                    hyperlink_kind: HyperlinkKind::$hyperlink_kind,
+                    source_location: &source_location,
+                };
             for columns in $columns {
-                test_hyperlink(columns, $total_cells, $lines, HyperlinkKind::$hyperlink_kind,
-                    &source_location);
+                test_hyperlink(
+                    alacritty_terminal::term::test::TermSize::new(
+                        columns,
+                        $total_cells / columns + 2,
+                    ),
+                    $lines,
+                    &context,
+                );
             }
         } };
     }
@@ -1410,10 +1286,9 @@ mod tests {
                 }
 
                 TEST_REGEX_SEARCHES.with(|regex_searches| {
-                    find_from_grid_point(
+                    regex_searches.borrow_mut().find_from_grid_point(
                         &term,
                         point,
-                        &mut regex_searches.borrow_mut(),
                         PathStyle::local(),
                     )
                 })
@@ -1563,7 +1438,7 @@ mod tests {
         }
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum HyperlinkKind {
         FileIri,
         Iri,
@@ -1971,12 +1846,15 @@ mod tests {
         }
     }
 
-    fn test_hyperlink<'a>(
-        columns: usize,
-        total_cells: usize,
-        test_lines: impl Iterator<Item = &'a str>,
+    struct HyperlinkTestContext<'a> {
         hyperlink_kind: HyperlinkKind,
-        source_location: &str,
+        source_location: &'a str,
+    }
+
+    fn test_hyperlink<'a>(
+        term_size: TermSize,
+        test_lines: impl Iterator<Item = &'a str>,
+        context: &HyperlinkTestContext<'_>,
     ) {
         const CARGO_DIR_REGEX: &str =
             r#"\s+(Compiling|Checking|Documenting) [^(]+\((?<link>(?<path>.+))\)"#;
@@ -2008,19 +1886,17 @@ mod tests {
                 });
         }
 
-        let term_size = TermSize::new(columns, total_cells / columns + 2);
         let (term, expected_hyperlink) =
-            build_term_from_test_lines(hyperlink_kind, term_size, test_lines);
+            build_term_from_test_lines(context.hyperlink_kind, term_size, test_lines);
         let hyperlink_found = TEST_REGEX_SEARCHES.with(|regex_searches| {
-            find_from_grid_point(
+            regex_searches.borrow_mut().find_from_grid_point(
                 &term,
                 expected_hyperlink.hovered_grid_point,
-                &mut regex_searches.borrow_mut(),
                 PathStyle::local(),
             )
         });
         let check_hyperlink_match =
-            CheckHyperlinkMatch::new(&term, &expected_hyperlink, source_location);
+            CheckHyperlinkMatch::new(&term, &expected_hyperlink, context.source_location);
         match hyperlink_found {
             Some(hyperlink) if !hyperlink.is_url => {
                 let hyperlink_match = hyperlink.range.to_alacritty();
@@ -2039,7 +1915,8 @@ mod tests {
                 {
                     assert!(
                         false,
-                        "No hyperlink found\n     at {source_location}:\n{}",
+                        "No hyperlink found\n     at {}:\n{}",
+                        context.source_location,
                         check_hyperlink_match.format_renderable_content()
                     )
                 }

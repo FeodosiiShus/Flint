@@ -14,7 +14,7 @@ use alacritty_terminal::{
     event::{Event as AlacTermEvent, EventListener, Notify, WindowSize},
     event_loop::{EventLoop, Msg, Notifier},
     grid::{Dimensions, Grid, GridIterator, Row, Scroll as AlacScroll},
-    index::{Boundary, Column, Direction as AlacDirection, Line, Point as AlacPoint},
+    index::{Column, Direction as AlacDirection, Line, Point as AlacPoint},
     selection::{
         Selection as AlacSelection, SelectionRange as AlacSelectionRange,
         SelectionType as AlacSelectionType,
@@ -34,7 +34,6 @@ use alacritty_terminal::{
 };
 use anyhow::{Context as _, Result};
 use futures::channel::mpsc::UnboundedSender;
-use util::paths::PathStyle;
 use vte::ansi::Handler;
 #[cfg(target_os = "windows")]
 use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
@@ -1079,16 +1078,6 @@ pub(super) fn update_selection_to_vi_cursor(term: &mut Term<ZedListener>) -> Opt
     selection.update(point, AlacDirection::Right);
     term.selection = Some(selection);
     Some(terminal_point_from_alacritty(point))
-}
-
-pub(super) fn find_from_terminal_point(
-    term: &AlacrittyTerm,
-    point: Point,
-    regex_searches: &mut RegexSearches,
-    path_style: PathStyle,
-) -> Option<HyperlinkMatch> {
-    let point = point.to_alacritty().grid_clamp(term, Boundary::Grid);
-    hyperlinks::find_from_grid_point(term, point, regex_searches, path_style)
 }
 
 fn logical_line_for_row(grid: &Grid<AlacCell>, current: i32, topmost: i32) -> (i32, String) {

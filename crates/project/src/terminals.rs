@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 use task::{Shell, ShellBuilder, ShellKind};
-use terminal::{Terminal, TerminalBuilder, TerminalMode, terminal_settings::TerminalSettings};
+use terminal::{
+    CopyTemplate, Terminal, TerminalBuilder, TerminalBuilderParams, TerminalMode,
+    terminal_settings::TerminalSettings,
+};
 use util::{ResultExt as _, command::new_std_command, maybe, rel_path::RelPath};
 
 use crate::{Event, Project, ProjectPath};
@@ -33,6 +36,35 @@ async fn closest_existing_directory(fs: Arc<dyn Fs>, directory: PathBuf) -> Path
         }
     }
     paths::home_dir().clone()
+}
+
+fn terminal_settings_location(
+    project: &Project,
+    path: Option<&Arc<Path>>,
+    cx: &mut Context<Project>,
+) -> Option<SettingsLocation<'static>> {
+    let path = path?;
+    let (worktree, _) = project.find_worktree(path, cx)?;
+    Some(SettingsLocation {
+        worktree_id: worktree.read(cx).id(),
+        path: RelPath::empty(),
+    })
+}
+
+fn remove_local_terminal_handle(
+    project: &mut Project,
+    id: gpui::EntityId,
+    cx: &mut Context<Project>,
+) {
+    let handles = &mut project.terminals.local_handles;
+
+    if let Some(index) = handles
+        .iter()
+        .position(|terminal| terminal.entity_id() == id)
+    {
+        handles.remove(index);
+        cx.notify();
+    }
 }
 
 impl Project {
@@ -139,15 +171,7 @@ impl Project {
     ) -> Task<Result<Entity<Terminal>>> {
         let path = cwd.map(|p| Arc::from(&*p));
 
-        let mut settings_location = None;
-        if let Some(path) = path.as_ref()
-            && let Some((worktree, _)) = self.find_worktree(path, cx)
-        {
-            settings_location = Some(SettingsLocation {
-                worktree_id: worktree.read(cx).id(),
-                path: RelPath::empty(),
-            });
-        }
+        let settings_location = terminal_settings_location(self, path.as_ref(), cx);
         let settings = TerminalSettings::get(settings_location, cx).clone();
         let detect_venv = settings.detect_venv.as_option().is_some();
 
@@ -202,20 +226,26 @@ impl Project {
             let builder = project
                 .update(cx, move |_, cx| {
                     anyhow::Ok(TerminalBuilder::new(
-                        path.map(|path| path.to_path_buf()),
-                        TerminalMode::interactive(),
-                        settings.shell,
-                        env,
-                        settings.cursor_shape,
-                        settings.alternate_scroll,
-                        settings.max_scroll_history_lines,
-                        settings.path_hyperlink_regexes,
-                        Duration::from_millis(settings.path_hyperlink_timeout_ms),
-                        false,
-                        cx.entity_id().as_u64(),
+                        TerminalBuilderParams {
+                            working_directory: path.map(|path| path.to_path_buf()),
+                            mode: TerminalMode::interactive(),
+                            template: CopyTemplate {
+                                shell: settings.shell,
+                                env,
+                                cursor_shape: settings.cursor_shape,
+                                alternate_scroll: settings.alternate_scroll,
+                                max_scroll_history_lines: settings.max_scroll_history_lines,
+                                path_hyperlink_regexes: settings.path_hyperlink_regexes,
+                                path_hyperlink_timeout: Duration::from_millis(
+                                    settings.path_hyperlink_timeout_ms,
+                                ),
+                                window_id: cx.entity_id().as_u64(),
+                            },
+                            is_remote_terminal: false,
+                            activation_script,
+                            path_style,
+                        },
                         cx,
-                        activation_script,
-                        path_style,
                     ))
                 })??
                 .await?;
@@ -228,15 +258,7 @@ impl Project {
 
                 let id = terminal_handle.entity_id();
                 cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
-                    let handles = &mut project.terminals.local_handles;
-
-                    if let Some(index) = handles
-                        .iter()
-                        .position(|terminal| terminal.entity_id() == id)
-                    {
-                        handles.remove(index);
-                        cx.notify();
-                    }
+                    remove_local_terminal_handle(project, id, cx);
                 })
                 .detach();
 
@@ -274,15 +296,7 @@ impl Project {
 
                 let id = terminal_handle.entity_id();
                 cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
-                    let handles = &mut project.terminals.local_handles;
-
-                    if let Some(index) = handles
-                        .iter()
-                        .position(|terminal| terminal.entity_id() == id)
-                    {
-                        handles.remove(index);
-                        cx.notify();
-                    }
+                    remove_local_terminal_handle(project, id, cx);
                 })
                 .detach();
 
