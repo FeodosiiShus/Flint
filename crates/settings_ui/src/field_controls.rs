@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::{
+use settings_controls::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
     font_picker, icon_theme_picker, theme_picker,
 };

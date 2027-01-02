@@ -1,7 +1,7 @@
 use gpui::{AnyView, ClickEvent, ElementId, Role};
 use ui::{ButtonLike, prelude::*};
 
-use crate::components::LINK_ICON_GAP;
+use crate::LINK_ICON_GAP;
 
 #[derive(IntoElement)]
 pub struct SettingsActionLink {

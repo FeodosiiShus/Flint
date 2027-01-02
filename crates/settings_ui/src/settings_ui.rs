@@ -3,7 +3,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 6010 lines")
 )]
-pub mod components;
 mod field_controls;
 mod page_data;
 mod search_index;
@@ -29,6 +28,7 @@ use serde::Deserialize;
 use settings::{
     IntoGpui, Settings, SettingsContent, SettingsStore, initial_project_settings_content,
 };
+use settings_controls::{SettingsActionLink, SettingsSectionHeader, text_field_a11y_state};
 use std::{
     any::{Any, TypeId, type_name},
     cell::RefCell,
@@ -55,7 +55,6 @@ use zed_actions::{
     OpenProjectSettings, OpenSettings, OpenSettingsAt, OpenSettingsAtTarget, OpenSettingsPage,
 };
 
-use crate::components::{SettingsActionLink, SettingsSectionHeader, text_field_a11y_state};
 use field_controls::{
     FieldRenderContext, ScopeTrigger, render_checkbox, render_dropdown,
     render_editable_number_field, render_font_picker, render_icon_theme_picker,
