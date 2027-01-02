@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/agents_window",
+    "crates/apca_contrast",
     "crates/askpass",
     "crates/assets",
     "crates/background_image",
@@ -20,6 +21,7 @@ members = [
     "crates/dap",
     "crates/db",
     "crates/diagnostics",
+    "crates/diff_tabs",
     "crates/disk_watch",
     "crates/edit_history",
     "crates/editor",
@@ -91,6 +93,7 @@ members = [
     "crates/outline",
     "crates/path",
     "crates/path_matching",
+    "crates/path_range",
     "crates/paths",
     "crates/performance_checks",
     "crates/picker",
@@ -150,6 +153,7 @@ members = [
     "crates/which_key",
     "crates/workspace",
     "crates/worktree",
+    "crates/x11_clipboard",
     "crates/zed",
     "crates/zed_actions",
     "crates/zed_env_vars",
@@ -171,6 +175,7 @@ edition = "2024"
 #
 
 agents_window = { path = "crates/agents_window" }
+apca_contrast = { path = "crates/apca_contrast" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 background_image = { path = "crates/background_image" }
@@ -190,6 +195,7 @@ dap = { path = "crates/dap" }
 db = { path = "crates/db" }
 derive_refineable = { path = "crates/refineable/derive_refineable" }
 diagnostics = { path = "crates/diagnostics" }
+diff_tabs = { path = "crates/diff_tabs" }
 disk_watch = { path = "crates/disk_watch" }
 edit_history = { path = "crates/edit_history" }
 editor = { path = "crates/editor" }
@@ -260,6 +266,7 @@ open_path_prompt = { path = "crates/open_path_prompt" }
 outline = { path = "crates/outline" }
 path = { path = "crates/path" }
 path_matching = { path = "crates/path_matching" }
+path_range = { path = "crates/path_range" }
 paths = { path = "crates/paths" }
 perf = { path = "tooling/perf" }
 picker = { path = "crates/picker" }
@@ -318,6 +325,7 @@ watch = { path = "crates/watch" }
 which_key = { path = "crates/which_key" }
 workspace = { path = "crates/workspace" }
 worktree = { path = "crates/worktree" }
+x11_clipboard = { path = "crates/x11_clipboard" }
 zed_actions = { path = "crates/zed_actions" }
 zed_env_vars = { path = "crates/zed_env_vars" }
 zlog = { path = "crates/zlog" }

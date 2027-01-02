@@ -1,9 +1,6 @@
 use super::{SoloDiffButtonStates, SoloDiffView};
-use crate::{
-    diff_hunk_toolbar::{ToolbarWidth, more_actions_popover},
-    multi_diff_view::MultiDiffView,
-    text_diff_view::TextDiffView,
-};
+use crate::diff_hunk_toolbar::{ToolbarWidth, more_actions_popover};
+use diff_tabs::{multi_diff_view::MultiDiffView, text_diff_view::TextDiffView};
 use editor::{
     SplittableEditor,
     actions::{GoToHunk, GoToPreviousHunk},

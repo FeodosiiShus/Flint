@@ -16,8 +16,8 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::channel::{mpsc, oneshot};
 use futures::future;
 
+use diff_tabs::multi_diff_view::MultiDiffView;
 use futures::{FutureExt, StreamExt};
-use git_ui::multi_diff_view::MultiDiffView;
 use git_ui_core::file_diff_view::FileDiffView;
 use gpui::{App, AsyncApp, Global, TaskExt, WindowHandle};
 use settings::Settings;
