@@ -337,6 +337,13 @@ esac
 
 # Stands in for script/local-ci-tests.
 FAKE_TESTS = WITNESS + """if [ "$1" != nextest ]; then
+  if [ -n "${FAKE_LOOKS_AT_GIT:-}" ] && [ ! -s "$FAKE_BUILT" ]; then
+    # Git has to read a file again whose time is another one, and then writes the index to remember that.
+    touch -d "2 minutes ago" code
+    index="$(git hash-object .git/index)"
+    git diff --name-only HEAD
+    if [ "$(git hash-object .git/index)" != "$index" ]; then echo "$index" > "$FAKE_BUILT.index"; fi
+  fi
   echo "$*" >> "$FAKE_BUILT"
   # As a compiler: it stops at code that is broken.
   if grep -q "does not compile" crates/*/code 2> /dev/null; then echo "error: the finding"; exit 101; fi
@@ -564,6 +571,7 @@ class AgentTaskTest(unittest.TestCase):
         self.leaks = set(leaks.read_text().split()) if leaks.exists() else set()
         built = root / "built"
         self.built = built.read_text().splitlines() if built.exists() else []
+        self.wrote_the_index = (root / "built.index").exists()
         self.omp = [json.loads(line) for line in (root / "omp").read_text().splitlines()] if (root / "omp").exists() else []
         self.endpoints = [dict(re.findall(r"(?m)^\s+([\w-]+):\s*\n\s+baseUrl: (\S+)", session["models"])) for session in self.omp]
         self.nginx = (root / "nginx").read_text() if (root / "nginx").exists() else ""
@@ -734,6 +742,13 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertIn(f"\n+{code}\n", patch)
                 self.assertNotIn("tried", patch, "the reviewers only read")
                 self.assertEqual(self.left["verdict"], f"{verdict}\n")
+
+    def test_the_early_build_leaves_the_index_of_git_alone(self):
+        # It looked at the change while the script added files, and the round ended with "index.lock: File exists".
+        result, stages, _ = self.run_task(task="# Fix the code.\nIn crates/editor/editor.rs", FAKE_LOOKS_AT_GIT="yes")
+        self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
+        self.assertEqual(self.built[0], "--no-run -p editor")
+        self.assertFalse(self.wrote_the_index)
 
     def test_what_clippy_can_correct_by_itself_costs_no_session(self):
         cases = [

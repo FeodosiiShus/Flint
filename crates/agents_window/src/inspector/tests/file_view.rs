@@ -311,7 +311,7 @@ async fn a_new_edit_on_disk_adds_marks(cx: &mut TestAppContext) {
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        inspector.read_file_again(&path("src/main.rs"), window, cx);
+        super::disk_helpers::read_file_again(inspector, &path("src/main.rs"), window, cx);
     });
     cx.run_until_parked();
     draw(cx);

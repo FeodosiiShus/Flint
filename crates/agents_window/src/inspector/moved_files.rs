@@ -62,7 +62,10 @@ impl Inspector {
                         Some(moved_to) => {
                             this.follow_moved_file(&path, identity, moved_to, window, cx)
                         }
-                        None => this.start_load(&path, window, cx),
+                        None => {
+                            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                            disk_sync.start_load(&mut parts, &path, window, cx);
+                        }
                     }
                 }
                 this.search_moved_files(window, cx);
@@ -95,16 +98,19 @@ impl Inspector {
         if self.tabs.iter().any(|tab| tab.path == moved_to) {
             let closed = self.tabs.remove(index);
             self.keep_focus_of_content(&closed.content, window, cx);
-            self.read_file_again(moved_to, window, cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.read_file_again(&mut parts, moved_to, window, cx);
         } else if let Some(tab) = self.tabs.get_mut(index) {
             tab.path = moved_to.to_path_buf();
             tab.disk.set_identity(Some(identity));
             if path.extension() != moved_to.extension() {
                 tab.recolor(language_registry, cx).detach();
             }
-            self.start_load(moved_to, window, cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.start_load(&mut parts, moved_to, window, cx);
         }
-        self.sync_disk_watch(cx);
+        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+        disk_sync.sync_disk_watch(&mut parts, cx);
         cx.notify();
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "apca_contrast"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 1
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/apca_contrast.rs"
+doctest = false
+
+[dependencies]
+gpui.workspace = true

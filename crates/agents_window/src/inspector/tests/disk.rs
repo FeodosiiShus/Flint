@@ -484,14 +484,14 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
     let (mut window, _first, _second, inspector) = window_with_a_reviewed_file(cx).await;
     let fs = window.app_state.fs.as_fake();
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
-        inspector.start_load(&path("a.rs"), window, cx);
+        super::disk_helpers::start_load(inspector, &path("a.rs"), window, cx);
         inspector.tabs[0].path = path("renamed.rs");
     });
     window.cx.run_until_parked();
     fs.insert_file(path("renamed.rs"), b"renamed\n".to_vec())
         .await;
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
-        inspector.read_file_again(&path("renamed.rs"), window, cx);
+        super::disk_helpers::read_file_again(inspector, &path("renamed.rs"), window, cx);
     });
     window.cx.run_until_parked();
     window.draw();

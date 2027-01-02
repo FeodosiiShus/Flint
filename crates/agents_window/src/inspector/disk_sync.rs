@@ -1,22 +1,21 @@
 //! Keeps the panel as the files are on disk and in the editor.
 
+use disk_watch::{ChangeCollector, Changes};
+use gpui::AppContext;
 use smol::channel::Sender;
 
 use super::{
-    disk_watch::{ChangeCollector, Changes, watch_folders},
-    editor_files::EditorFiles,
-    file_loading::LoadNext,
-    moved_files::MovedFiles,
-    *,
+    editor_files::EditorFiles, file_actions::NameEdit, file_loading::LoadNext,
+    file_tree::expanded_folders, moved_files::MovedFiles, *,
 };
 
 /// The least time between two readings while files go on changing.
 const PAUSE_BETWEEN_READINGS: Duration = Duration::from_millis(200);
 
-pub(super) struct DiskSync {
-    pub changes: ChangeCollector,
-    pub editor_files: EditorFiles,
-    pub moved_files: MovedFiles,
+pub(crate) struct DiskSync {
+    pub(super) changes: ChangeCollector,
+    pub(super) editor_files: EditorFiles,
+    pub(super) moved_files: MovedFiles,
     /// Only while the panel is on screen.
     watch: Option<FolderWatch>,
     _show_changes: Task<()>,
@@ -29,15 +28,74 @@ struct FolderWatch {
     _new_editors: Subscription,
 }
 
+/// The parts of the panel that following files on disk works on. What the panel itself has to do
+/// afterwards comes back from the operations.
+pub(in crate::inspector) struct DiskParts<'a> {
+    pub(in crate::inspector) file_tree: &'a mut FileTree,
+    pub(in crate::inspector) tabs: &'a mut Vec<FileTab>,
+    pub(in crate::inspector) changed_files: &'a [ChangedFile],
+    pub(in crate::inspector) edit: Option<&'a NameEdit>,
+    pub(in crate::inspector) directory: &'a Path,
+    pub(in crate::inspector) fs: Arc<dyn Fs>,
+    pub(in crate::inspector) changes_view: Entity<ChangesView>,
+}
+
+macro_rules! disk_parts {
+    ($inspector:expr) => {{
+        let Inspector {
+            disk_sync,
+            disk_refresh,
+            file_tree,
+            tabs,
+            changes,
+            file_actions,
+            directory,
+            fs,
+            changes_view,
+            ..
+        } = $inspector;
+        (
+            disk_sync,
+            disk_refresh,
+            DiskParts {
+                file_tree,
+                tabs,
+                changed_files: changes.as_slice(),
+                edit: file_actions.edit(),
+                directory: directory.as_path(),
+                fs: fs.clone(),
+                changes_view: changes_view.clone(),
+            },
+        )
+    }};
+}
+
+pub(crate) use disk_parts;
+
+/// A load of `path` that started at `started_at`, while the tab may have moved to another path.
+struct LoadTarget<'a> {
+    path: &'a Path,
+    started_at: usize,
+    previous_identity: Option<FileIdentity>,
+}
+
+/// What is left after a load looked at the file on disk.
+enum LoadStep {
+    Done,
+    FindMoved(FileIdentity),
+    Read(Option<Task<()>>),
+}
+
 impl DiskSync {
-    pub fn new(window: &mut Window, cx: &mut Context<Inspector>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Inspector>) -> Self {
         let (changes, woken) = ChangeCollector::new();
         let show_changes = cx.spawn_in(window, {
             let changes = changes.clone();
             async move |this, cx| {
                 while woken.recv().await.is_ok() {
                     let shown = this.update_in(cx, |this, window, cx| {
-                        this.show_changes_on_disk(changes.take(), window, cx)
+                        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                        disk_sync.show_changes_on_disk(changes.take(), &mut parts, window, cx)
                     });
                     if shown.is_err() {
                         return;
@@ -55,71 +113,74 @@ impl DiskSync {
         }
     }
 
-    pub fn is_watching(&self) -> bool {
+    pub(super) fn is_watching(&self) -> bool {
         self.watch.is_some()
     }
-}
 
-impl FileTab {
-    pub(super) fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            content: FileContent::Loading,
-            disk: DiskFile::new(),
-            loading: FileLoading::new(),
-            diff_sync: FileDiffSync::new(),
-            place: None,
-        }
-    }
-}
-
-impl Inspector {
     /// Follows the files that are shown while the panel is on screen. What changed before has to
     /// be read by the caller.
-    pub(crate) fn set_on_screen(&mut self, on_screen: bool, cx: &mut Context<Self>) {
+    pub(super) fn apply_on_screen(
+        &mut self,
+        parts: &mut DiskParts<'_>,
+        on_screen: bool,
+        cx: &mut Context<Inspector>,
+    ) {
         if !on_screen {
-            self.tabs.iter().for_each(|tab| tab.content.pause_video(cx));
+            parts
+                .tabs
+                .iter()
+                .for_each(|tab| tab.content.pause_video(cx));
         }
-        if self.disk_sync.is_watching() == on_screen {
+        if self.is_watching() == on_screen {
             return;
         }
         if !on_screen {
-            self.disk_sync.watch = None;
-            self.disk_sync.editor_files = EditorFiles::default();
+            self.watch = None;
+            self.editor_files = EditorFiles::default();
             return;
         }
         let (wanted, folders) = smol::channel::unbounded();
-        self.disk_sync.watch = Some(FolderWatch {
+        self.watch = Some(FolderWatch {
             folders: HashSet::default(),
             wanted,
-            _task: cx.background_spawn(watch_folders(
-                self.fs.clone(),
-                self.directory.clone(),
+            _task: cx.background_spawn(self.changes.clone().watch_folders(
+                parts.fs.clone(),
+                parts.directory.to_path_buf(),
                 folders,
-                self.disk_sync.changes.clone(),
             )),
             _new_editors: self.follow_new_editors(cx),
         });
-        self.sync_disk_watch(cx);
+        self.sync_disk_watch(parts, cx);
     }
 
     /// Watches the folders that the tree shows and those of the open files, and nothing else.
-    pub(super) fn sync_disk_watch(&mut self, cx: &mut Context<Self>) {
-        let mut folders = super::file_tree::expanded_folders(&self.file_tree.listings)
+    pub(super) fn sync_disk_watch(
+        &mut self,
+        parts: &mut DiskParts<'_>,
+        cx: &mut Context<Inspector>,
+    ) {
+        let mut folders = expanded_folders(&parts.file_tree.listings)
             .into_iter()
-            .filter(|folder| self.is_in_open_folders(folder))
+            .filter(|folder| {
+                parts
+                    .file_tree
+                    .listings
+                    .is_in_open_folders(folder, parts.directory)
+            })
             .collect::<HashSet<_>>();
-        folders.extend(self.file_tree.visible_chain_folders(
-            &self.changes.clone(),
-            self.file_actions.edit().cloned().as_ref(),
-        ));
         folders.extend(
-            self.tabs
+            parts
+                .file_tree
+                .visible_chain_folders(parts.changed_files, parts.edit),
+        );
+        folders.extend(
+            parts
+                .tabs
                 .iter()
                 .filter_map(|tab| tab.path.parent().map(Path::to_path_buf)),
         );
-        folders.insert(self.directory.clone());
-        let Some(watch) = &mut self.disk_sync.watch else {
+        folders.insert(parts.directory.to_path_buf());
+        let Some(watch) = &mut self.watch else {
             return;
         };
         if watch.folders != folders {
@@ -127,60 +188,54 @@ impl Inspector {
             // Nobody receives them if the session's folder is gone.
             watch.wanted.try_send(folders).ok();
         }
-        self.sync_editor_files(cx);
-    }
-
-    fn is_in_open_folders(&self, folder: &Path) -> bool {
-        folder
-            .ancestors()
-            .skip(1)
-            .take_while(|ancestor| *ancestor != self.directory)
-            .all(|ancestor| self.file_tree.listings.is_expanded(ancestor))
+        self.sync_editor_files(parts.tabs.as_slice(), cx);
     }
 
     fn show_changes_on_disk(
         &mut self,
         changes: Changes,
+        parts: &mut DiskParts<'_>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Inspector>,
     ) {
-        if !self.disk_sync.is_watching() {
+        if !self.is_watching() {
             return;
         }
         if changes.editor_files {
-            self.sync_editor_files(cx);
+            self.sync_editor_files(parts.tabs.as_slice(), cx);
         }
-        for path in changed_open_files(&self.tabs, &changes) {
-            self.read_file_again(&path, window, cx);
+        for path in changed_open_files(parts.tabs.as_slice(), &changes) {
+            self.read_file_again(parts, &path, window, cx);
         }
-        let chain_folders = self.file_tree.visible_chain_folders(
-            &self.changes.clone(),
-            self.file_actions.edit().cloned().as_ref(),
-        );
+        let chain_folders = parts
+            .file_tree
+            .visible_chain_folders(parts.changed_files, parts.edit);
         for folder in folders_to_load(
-            &self.file_tree.listings,
+            &parts.file_tree.listings,
             FoldersToLoad {
                 changes: &changes,
-                root: &self.directory,
+                root: parts.directory,
                 chain_folders: &chain_folders,
             },
         ) {
-            self.file_tree.listings.load(self.fs.clone(), folder, cx);
+            parts.file_tree.listings.load(parts.fs.clone(), folder, cx);
         }
         if !changes.listings.is_empty() || !changes.folders.is_empty() {
-            self.file_tree.invalidate_filter_index(cx);
-            self.file_tree
+            parts.file_tree.invalidate_filter_index(cx);
+            parts
+                .file_tree
                 .ignored
-                .refresh(self.fs.clone(), self.directory.clone(), cx);
-            self.file_tree.rerun_filter(
-                self.file_tree
-                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                .refresh(parts.fs.clone(), parts.directory.to_path_buf(), cx);
+            parts.file_tree.rerun_filter(
+                parts
+                    .file_tree
+                    .search_context_for(parts.fs.clone(), parts.directory.to_path_buf()),
                 cx,
             );
-            self.file_tree.check_deleted_files(
-                &self.changes.clone(),
-                self.fs.clone(),
-                self.changes_view.clone(),
+            parts.file_tree.check_deleted_files(
+                parts.changed_files,
+                parts.fs.clone(),
+                parts.changes_view.clone(),
                 window,
                 cx,
             );
@@ -189,35 +244,46 @@ impl Inspector {
 
     /// Reads again what the panel shows of the disk, which the user, a command or another agent
     /// may have changed.
-    pub(crate) fn read_disk_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.disk_refresh = None;
-        let open_files = self
+    pub(super) fn read_disk(
+        &mut self,
+        parts: &mut DiskParts<'_>,
+        refresh: &mut Option<Task<()>>,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) {
+        *refresh = None;
+        let open_files = parts
             .tabs
             .iter()
             .map(|tab| tab.path.clone())
             .collect::<Vec<_>>();
-        self.sync_editor_files(cx);
+        self.sync_editor_files(parts.tabs.as_slice(), cx);
         for path in open_files {
-            self.read_file_again(&path, window, cx);
+            self.read_file_again(parts, &path, window, cx);
         }
-        let mut directories = super::file_tree::expanded_folders(&self.file_tree.listings);
-        directories.push(self.directory.clone());
+        let mut directories = expanded_folders(&parts.file_tree.listings);
+        directories.push(parts.directory.to_path_buf());
         for directory in directories {
-            self.file_tree.listings.load(self.fs.clone(), directory, cx);
+            parts
+                .file_tree
+                .listings
+                .load(parts.fs.clone(), directory, cx);
         }
-        self.file_tree.invalidate_filter_index(cx);
-        self.file_tree
+        parts.file_tree.invalidate_filter_index(cx);
+        parts
+            .file_tree
             .ignored
-            .refresh(self.fs.clone(), self.directory.clone(), cx);
-        self.file_tree.rerun_filter(
-            self.file_tree
-                .search_context_for(self.fs.clone(), self.directory.clone()),
+            .refresh(parts.fs.clone(), parts.directory.to_path_buf(), cx);
+        parts.file_tree.rerun_filter(
+            parts
+                .file_tree
+                .search_context_for(parts.fs.clone(), parts.directory.to_path_buf()),
             cx,
         );
-        self.file_tree.check_deleted_files(
-            &self.changes.clone(),
-            self.fs.clone(),
-            self.changes_view.clone(),
+        parts.file_tree.check_deleted_files(
+            parts.changed_files,
+            parts.fs.clone(),
+            parts.changes_view.clone(),
             window,
             cx,
         );
@@ -226,20 +292,29 @@ impl Inspector {
     /// Reads an open file again, after the reading that is under way, if there is one.
     pub(super) fn read_file_again(
         &mut self,
+        parts: &mut DiskParts<'_>,
         path: &Path,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Inspector>,
     ) {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
-            return;
-        };
-        if tab.loading.request_again() {
-            self.start_load(path, window, cx);
+        let start = parts
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.path == path)
+            .is_some_and(|tab| tab.loading.request_again());
+        if start {
+            self.start_load(parts, path, window, cx);
         }
     }
 
-    pub(super) fn start_load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((started_at, tab)) = self
+    pub(super) fn start_load(
+        &mut self,
+        parts: &mut DiskParts<'_>,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) {
+        let Some((started_at, tab)) = parts
             .tabs
             .iter_mut()
             .enumerate()
@@ -249,69 +324,100 @@ impl Inspector {
         };
         let previous_identity = tab.disk.identity();
         tab.loading.begin();
-        let fs = self.fs.clone();
+        let fs = parts.fs.clone();
         let path = path.to_path_buf();
         let spawned = cx.spawn_in(window, async move |this, cx| {
             let metadata = fs.metadata(&path).await;
             let is_missing = metadata.as_ref().is_ok_and(Option::is_none);
             let identity = metadata.log_err().flatten().as_ref().map(FileIdentity::of);
-            let load =
-                this.update_in(cx, |this, window, cx| {
-                    let tab = this.loading_tab(&path, started_at, previous_identity)?;
-                    let next = tab.after_metadata(&path, is_missing, cx);
-                    match next {
-                        LoadNext::Restart(Some(current)) => this.start_load(&current, window, cx),
-                        LoadNext::Restart(None) => {}
-                        LoadNext::FindMoved(identity) => {
-                            this.look_for_moved_file(path.clone(), identity, window, cx);
-                        }
-                        LoadNext::Read => {
-                            return this.tabs.iter().find(|tab| tab.path == path).map(|tab| {
-                                tab.load_file(&this.changes, this.fs.clone(), window, cx)
-                            });
-                        }
+            let load = this.update_in(cx, |this, window, cx| {
+                let step = {
+                    let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                    disk_sync.next_load(
+                        &mut parts,
+                        LoadTarget {
+                            path: &path,
+                            started_at,
+                            previous_identity,
+                        },
+                        is_missing,
+                        window,
+                        cx,
+                    )
+                };
+                match step {
+                    LoadStep::Done => None,
+                    LoadStep::FindMoved(identity) => {
+                        this.look_for_moved_file(path.clone(), identity, window, cx);
+                        None
                     }
-                    None
-                });
+                    LoadStep::Read(load) => load,
+                }
+            });
             // Whoever looks for the file reads it afterwards.
             let Ok(Some(load)) = load else {
                 return;
             };
             load.await;
             this.update_in(cx, |this, window, cx| {
-                let Some(current) = this
-                    .loading_tab(&path, started_at, previous_identity)
+                let current = {
+                    let (_, _disk_refresh, mut parts) = disk_parts!(this);
+                    loading_tab(
+                        &mut parts,
+                        &LoadTarget {
+                            path: &path,
+                            started_at,
+                            previous_identity,
+                        },
+                    )
                     .and_then(|tab| tab.finish_load(identity))
-                else {
-                    return;
                 };
-                this.start_load(&current, window, cx);
+                if let Some(current) = current {
+                    let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                    disk_sync.start_load(&mut parts, &current, window, cx);
+                }
             })
             .log_err();
         });
         tab.loading.keep_load(spawned);
     }
 
-    fn loading_tab(
+    fn next_load(
         &mut self,
-        path: &Path,
-        started_at: usize,
-        previous_identity: Option<FileIdentity>,
-    ) -> Option<&mut FileTab> {
-        if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
-            return self.tabs.get_mut(index);
+        parts: &mut DiskParts<'_>,
+        target: LoadTarget<'_>,
+        is_missing: bool,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) -> LoadStep {
+        let Some(tab) = loading_tab(parts, &target) else {
+            return LoadStep::Done;
+        };
+        let next = tab.after_metadata(target.path, is_missing, cx);
+        match next {
+            LoadNext::Restart(Some(current)) => {
+                self.start_load(parts, &current, window, cx);
+                LoadStep::Done
+            }
+            LoadNext::Restart(None) => LoadStep::Done,
+            LoadNext::FindMoved(identity) => LoadStep::FindMoved(identity),
+            LoadNext::Read => LoadStep::Read(
+                parts
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.path == target.path)
+                    .map(|tab| tab.load_file(parts.changed_files, parts.fs.clone(), window, cx)),
+            ),
         }
-        let tab = self.tabs.get_mut(started_at)?;
-        (tab.loading.is_loading() && tab.path != path && tab.disk.identity() == previous_identity)
-            .then_some(tab)
     }
 
     pub(super) fn handle_thread_event(
         &mut self,
         thread: &Entity<AgentThread>,
         event: &ThreadEvent,
+        refresh: &mut Option<Task<()>>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Inspector>,
     ) {
         let entries = thread.read(cx).shown_entries();
         let may_have_changed_files = match event {
@@ -331,15 +437,67 @@ impl Inspector {
             | ThreadEvent::TitleChanged
             | ThreadEvent::SpawnSession { .. } => false,
         };
-        if !may_have_changed_files || self.disk_refresh.is_some() {
+        if !may_have_changed_files || refresh.is_some() {
             return;
         }
-        self.disk_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+        *refresh = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DISK_REFRESH_DELAY).await;
-            this.update_in(cx, |this, window, cx| this.read_disk_again(window, cx))
-                .log_err();
+            this.update_in(cx, |this, window, cx| {
+                let (disk_sync, disk_refresh, mut parts) = disk_parts!(this);
+                disk_sync.read_disk(&mut parts, disk_refresh, window, cx)
+            })
+            .log_err();
         }));
     }
+
+    pub(crate) fn set_on_screen(
+        inspector: &Entity<Inspector>,
+        on_screen: bool,
+        cx: &mut impl AppContext,
+    ) {
+        inspector.update(cx, |inspector, cx| {
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(inspector);
+            disk_sync.apply_on_screen(&mut parts, on_screen, cx);
+        });
+    }
+
+    pub(crate) fn read_disk_again(
+        inspector: &Entity<Inspector>,
+        window: &mut Window,
+        cx: &mut impl AppContext,
+    ) {
+        inspector.update(cx, |inspector, cx| {
+            let (disk_sync, disk_refresh, mut parts) = disk_parts!(inspector);
+            disk_sync.read_disk(&mut parts, disk_refresh, window, cx);
+        });
+    }
+}
+
+impl FileTab {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            content: FileContent::Loading,
+            disk: DiskFile::new(),
+            loading: FileLoading::new(),
+            diff_sync: FileDiffSync::new(),
+            place: None,
+        }
+    }
+}
+
+fn loading_tab<'a>(
+    parts: &'a mut DiskParts<'_>,
+    target: &LoadTarget<'_>,
+) -> Option<&'a mut FileTab> {
+    if let Some(index) = parts.tabs.iter().position(|tab| tab.path == target.path) {
+        return parts.tabs.get_mut(index);
+    }
+    let tab = parts.tabs.get_mut(target.started_at)?;
+    (tab.loading.is_loading()
+        && tab.path != target.path
+        && tab.disk.identity() == target.previous_identity)
+        .then_some(tab)
 }
 
 fn changed_open_files(tabs: &[FileTab], changes: &Changes) -> Vec<PathBuf> {

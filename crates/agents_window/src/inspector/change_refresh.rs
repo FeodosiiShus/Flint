@@ -70,7 +70,8 @@ impl Inspector {
             self.file_tree.listings.load(self.fs.clone(), parent, cx);
         }
         for path in edited_files {
-            self.read_file_again(&path, window, cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.read_file_again(&mut parts, &path, window, cx);
         }
         if has_other_files {
             self.file_tree.invalidate_filter_index(cx);

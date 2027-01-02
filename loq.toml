@@ -683,7 +683,7 @@ path = "crates/gpui_linux/src/linux/x11/client.rs"
 max_lines = 3218
 
 [[rules]]
-path = "crates/gpui_linux/src/linux/x11/clipboard.rs"
+path = "crates/x11_clipboard/src/x11_clipboard.rs"
 max_lines = 1292
 
 [[rules]]

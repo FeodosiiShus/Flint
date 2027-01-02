@@ -10,10 +10,7 @@ use http_client::{
     github::{AssetKind, GitHubLspBinaryVersion, build_asset_url},
     github_download::download_server_binary,
 };
-use language::{
-    LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain, find_installed_package,
-    package_resolution_directories,
-};
+use language::{LspAdapter, LspAdapterDelegate, LspInstaller, Toolchain};
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
 use node_runtime::NodeRuntime;
 use project::Fs;
@@ -21,6 +18,7 @@ use project::lsp_store::language_server_settings_for;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use server_activation::{find_installed_package, package_resolution_directories};
 use settings::SettingsLocation;
 use smol::{fs, stream::StreamExt};
 use std::{

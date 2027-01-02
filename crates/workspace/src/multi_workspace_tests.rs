@@ -15,9 +15,12 @@ use gpui::{
     AnyWindowHandle, TestActivation, TestAppContext, UpdateGlobal as _, VisualTestContext,
     WindowHandle,
 };
+use language::{FakeLspAdapter, rust_lang};
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
+
+mod server_activation;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -1647,173 +1650,6 @@ async fn test_next_and_previous_project_cycle_the_project_tabs(cx: &mut TestAppC
     }
 }
 
-struct OxlintFit;
-
-impl language::ServerProjectFit for OxlintFit {
-    fn probe<'life0, 'life1, 'life2, 'life3, 'async_trait>(
-        &'life0 self,
-        worktree_root: &'life1 Path,
-        _: &'life2 [PathBuf],
-        fs: &'life3 dyn Fs,
-    ) -> std::pin::Pin<Box<dyn Future<Output = language::ProjectFit> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        'life3: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            match language::find_installed_package(fs, worktree_root, "oxlint").await {
-                Some(installed) => language::ProjectFit {
-                    serves: true,
-                    installation: Some(installed.installation()),
-                },
-                None => language::ProjectFit {
-                    serves: false,
-                    installation: None,
-                },
-            }
-        })
-    }
-}
-
-fn workspace_folder_capabilities() -> lsp::ServerCapabilities {
-    lsp::ServerCapabilities {
-        workspace: Some(lsp::WorkspaceServerCapabilities {
-            workspace_folders: Some(lsp::WorkspaceFoldersServerCapabilities {
-                supported: Some(true),
-                change_notifications: Some(lsp::OneOf::Left(true)),
-            }),
-            file_operations: None,
-        }),
-        ..lsp::ServerCapabilities::default()
-    }
-}
-
-#[gpui::test]
-async fn test_worktree_project_tab_gets_language_servers_from_its_repository(
-    cx: &mut TestAppContext,
-) {
-    use futures::{FutureExt as _, StreamExt as _};
-
-    init_test(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        path!("/repos/app"),
-        json!({
-            ".git": {
-                "worktrees": {
-                    "feature": {
-                        "commondir": "../..",
-                        "HEAD": "ref: refs/heads/feature",
-                        "gitdir": "/worktrees/feature/.git",
-                    },
-                },
-            },
-            "node_modules": {
-                "oxlint": { "package.json": r#"{ "name": "oxlint", "version": "1.20.0" }"# },
-            },
-            "package.json": r#"{ "name": "app" }"#,
-        }),
-    )
-    .await;
-    fs.insert_tree(
-        path!("/worktrees/feature"),
-        json!({
-            ".git": "gitdir: /repos/app/.git/worktrees/feature",
-            ".linterrc": "",
-            "package.json": r#"{ "name": "feature" }"#,
-            "src": { "main.rs": "fn main() {}" },
-        }),
-    )
-    .await;
-    cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
-
-    let project_main = Project::test(fs.clone(), [path!("/repos/app").as_ref()], cx).await;
-    let project_worktree = Project::test(fs, [path!("/worktrees/feature").as_ref()], cx).await;
-    let language_registry =
-        project_worktree.read_with(cx, |project, _| project.languages().clone());
-    language_registry.add(language::rust_lang());
-    language_registry.register_server_activation(
-        language::LanguageServerName::new_static("the-linter"),
-        language::ServerActivationRule::new(&["**/.linterrc"], &[]),
-    );
-    language_registry.register_server_project_fit(
-        language::LanguageServerName::new_static("the-linter"),
-        Arc::new(OxlintFit),
-    );
-    let mut linters = language_registry.register_fake_lsp(
-        "Rust",
-        language::FakeLspAdapter {
-            name: "the-linter",
-            capabilities: workspace_folder_capabilities(),
-            ..Default::default()
-        },
-    );
-
-    let (buffer, _handle) = project_worktree
-        .update(cx, |project, cx| {
-            project.open_local_buffer_with_lsp(path!("/worktrees/feature/src/main.rs"), cx)
-        })
-        .await
-        .unwrap();
-    linters.next().await.unwrap();
-    cx.run_until_parked();
-    assert!(
-        linters.next().now_or_never().is_none(),
-        "the worktree project starts the linter installed in its repository"
-    );
-
-    let main_lsp_store_id =
-        project_main.read_with(cx, |project, _| project.lsp_store().entity_id());
-    let worktree_lsp_store_id =
-        project_worktree.read_with(cx, |project, _| project.lsp_store().entity_id());
-    assert_ne!(
-        main_lsp_store_id, worktree_lsp_store_id,
-        "each project tab keeps its own LSP store"
-    );
-
-    let (multi_workspace, cx) =
-        setup_multi_workspace(&[project_main.clone(), project_worktree.clone()], cx);
-    multi_workspace.read_with(cx, |multi_workspace, cx| {
-        assert_eq!(multi_workspace.workspaces().count(), 2);
-        assert!(multi_workspace.workspaces().any(|workspace| {
-            workspace.read(cx).project().entity_id() == project_worktree.entity_id()
-        }));
-        assert!(multi_workspace.workspaces().any(|workspace| {
-            workspace.read(cx).project().entity_id() == project_main.entity_id()
-        }));
-    });
-
-    let worktree_servers = project_worktree.update(cx, |project, cx| {
-        project.lsp_store().update(cx, |lsp_store, cx| {
-            buffer.update(cx, |buffer, cx| {
-                lsp_store
-                    .running_language_servers_for_local_buffer(buffer, cx)
-                    .map(|(_, server)| server.server_id())
-                    .collect::<Vec<_>>()
-            })
-        })
-    });
-    assert_eq!(
-        worktree_servers.len(),
-        1,
-        "the worktree project tab keeps its running linter server"
-    );
-    assert_eq!(
-        project_main.read_with(cx, |project, cx| {
-            project
-                .lsp_store()
-                .read(cx)
-                .language_server_statuses()
-                .count()
-        }),
-        0,
-        "the main repository project tab has no language servers of its own"
-    );
-}
-
 #[gpui::test]
 async fn test_closing_a_project_tab_activates_its_neighbour_and_forgets_the_project(
     cx: &mut TestAppContext,
@@ -1892,41 +1728,131 @@ async fn test_closing_a_project_tab_activates_its_neighbour_and_forgets_the_proj
     });
 }
 
-#[gpui::test]
-async fn test_closing_a_project_tab_stops_only_its_language_servers(cx: &mut TestAppContext) {
-    use futures::{StreamExt as _, future};
-
-    init_test(cx);
-    let fs = FakeFs::new(cx.executor());
+async fn insert_project_roots(fs: &FakeFs) {
     fs.insert_tree(path!("/root_a"), json!({ "a.rs": "fn a() {}" }))
         .await;
     fs.insert_tree(path!("/root_b"), json!({ "b.rs": "fn b() {}" }))
         .await;
-    cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+}
+
+async fn create_project_pair(
+    fs: std::sync::Arc<FakeFs>,
+    cx: &mut TestAppContext,
+) -> (Entity<Project>, Entity<Project>) {
     let project_a = Project::test(fs.clone(), [path!("/root_a").as_ref()], cx).await;
     let project_b = Project::test(fs, [path!("/root_b").as_ref()], cx).await;
-    let register_fake_server = |project: &Entity<Project>, cx: &mut TestAppContext| {
-        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
-        language_registry.add(language::rust_lang());
-        language_registry.register_fake_lsp("Rust", language::FakeLspAdapter::default())
-    };
-    let mut fake_servers_a = register_fake_server(&project_a, cx);
-    let mut fake_servers_b = register_fake_server(&project_b, cx);
+    (project_a, project_b)
+}
 
-    let (buffer_a, _handle_a) = project_a
+fn register_project_language_server(
+    project: &Entity<Project>,
+    cx: &mut TestAppContext,
+) -> futures::channel::mpsc::UnboundedReceiver<lsp::FakeLanguageServer> {
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    language_registry.register_fake_lsp("Rust", FakeLspAdapter::default())
+}
+
+async fn open_test_language_server(
+    project: &Entity<Project>,
+    path: &str,
+    servers: &mut futures::channel::mpsc::UnboundedReceiver<lsp::FakeLanguageServer>,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Buffer>,
+    project::lsp_store::OpenLspBufferHandle,
+    lsp::FakeLanguageServer,
+) {
+    let (buffer, handle) = project
         .update(cx, |project, cx| {
-            project.open_local_buffer_with_lsp(path!("/root_a/a.rs"), cx)
+            project.open_local_buffer_with_lsp(path, cx)
         })
         .await
-        .unwrap();
-    let mut fake_server_a = fake_servers_a.next().await.unwrap();
-    let (buffer_b, handle_b) = project_b
-        .update(cx, |project, cx| {
-            project.open_local_buffer_with_lsp(path!("/root_b/b.rs"), cx)
-        })
-        .await
-        .unwrap();
-    let mut fake_server_b = fake_servers_b.next().await.unwrap();
+        .expect("the test buffer belongs to the project");
+    let server = servers.next().await.expect("the language server starts");
+    (buffer, handle, server)
+}
+
+fn publish_background_diagnostic(server: &mut lsp::FakeLanguageServer) {
+    server.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
+        uri: lsp::Uri::from_file_path(path!("/root_a/a.rs"))
+            .expect("the test file path is absolute"),
+        version: None,
+        diagnostics: vec![lsp::Diagnostic {
+            range: lsp::Range::new(lsp::Position::new(0, 3), lsp::Position::new(0, 4)),
+            severity: Some(lsp::DiagnosticSeverity::ERROR),
+            message: lsp::DiagnosticMessage::String("background error".to_string()),
+            ..Default::default()
+        }],
+    });
+}
+
+fn assert_background_project_receives_diagnostics(
+    project: &Entity<Project>,
+    cx: &mut VisualTestContext,
+) {
+    assert_eq!(
+        project.read_with(cx, |project, cx| project
+            .diagnostic_summary(false, cx)
+            .error_count),
+        1,
+        "the project in the background tab keeps receiving its server's diagnostics"
+    );
+}
+
+async fn close_workspace_tab(
+    multi_workspace: &Entity<MultiWorkspace>,
+    workspace_b: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) {
+    let close = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.close_workspace(workspace_b, window, cx)
+    });
+    assert!(close.await.expect("closing the project tab succeeds"));
+}
+
+struct RemainingProjectServers<'a> {
+    server_b: &'a mut lsp::FakeLanguageServer,
+    buffer_a: &'a Entity<Buffer>,
+    server_a: &'a mut lsp::FakeLanguageServer,
+}
+
+impl RemainingProjectServers<'_> {
+    async fn finish(&mut self, cx: &mut VisualTestContext) {
+        self.server_b
+            .receive_notification::<lsp::notification::Exit>()
+            .await;
+        self.buffer_a
+            .update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
+        assert_eq!(
+            self.server_a
+                .receive_notification::<lsp::notification::DidChangeTextDocument>()
+                .await
+                .text_document
+                .uri,
+            lsp::Uri::from_file_path(path!("/root_a/a.rs"))
+                .expect("the test file path is absolute"),
+            "the remaining project's server keeps running"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_closing_a_project_tab_stops_only_its_language_servers(cx: &mut TestAppContext) {
+    use futures::future;
+
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    insert_project_roots(&fs).await;
+    cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+    let (project_a, project_b) = create_project_pair(fs.clone(), cx).await;
+    let mut fake_servers_a = register_project_language_server(&project_a, cx);
+    let mut fake_servers_b = register_project_language_server(&project_b, cx);
+
+    let (buffer_a, _handle_a, mut fake_server_a) =
+        open_test_language_server(&project_a, path!("/root_a/a.rs"), &mut fake_servers_a, cx).await;
+    let (buffer_b, handle_b, mut fake_server_b) =
+        open_test_language_server(&project_b, path!("/root_b/b.rs"), &mut fake_servers_b, cx).await;
     fake_server_b.set_request_handler::<lsp::request::Shutdown, _, _>(|_, _| future::ready(Ok(())));
 
     let (multi_workspace, cx) =
@@ -1939,32 +1865,14 @@ async fn test_closing_a_project_tab_stops_only_its_language_servers(cx: &mut Tes
     });
     cx.run_until_parked();
 
-    fake_server_a.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
-        uri: lsp::Uri::from_file_path(path!("/root_a/a.rs")).unwrap(),
-        version: None,
-        diagnostics: vec![lsp::Diagnostic {
-            range: lsp::Range::new(lsp::Position::new(0, 3), lsp::Position::new(0, 4)),
-            severity: Some(lsp::DiagnosticSeverity::ERROR),
-            message: lsp::DiagnosticMessage::String("background error".to_string()),
-            ..Default::default()
-        }],
-    });
+    publish_background_diagnostic(&mut fake_server_a);
     cx.run_until_parked();
-    assert_eq!(
-        project_a.read_with(cx, |project, cx| project
-            .diagnostic_summary(false, cx)
-            .error_count),
-        1,
-        "the project in the background tab keeps receiving its server's diagnostics"
-    );
+    assert_background_project_receives_diagnostics(&project_a, cx);
 
     let lsp_store_b = project_b.read_with(cx, |project, _| project.lsp_store().downgrade());
     let weak_project_b = project_b.downgrade();
     drop((project_b, buffer_b, handle_b));
-    let close = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
-        multi_workspace.close_workspace(&workspace_b, window, cx)
-    });
-    assert!(close.await.unwrap());
+    close_workspace_tab(&multi_workspace, &workspace_b, cx).await;
     drop(workspace_b);
     // Dropped entities are released at the end of the next effect cycle.
     cx.update(|_, _| {});
@@ -1972,20 +1880,14 @@ async fn test_closing_a_project_tab_stops_only_its_language_servers(cx: &mut Tes
 
     weak_project_b.assert_released();
     lsp_store_b.assert_released();
-    fake_server_b
-        .receive_notification::<lsp::notification::Exit>()
-        .await;
 
-    buffer_a.update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
-    assert_eq!(
-        fake_server_a
-            .receive_notification::<lsp::notification::DidChangeTextDocument>()
-            .await
-            .text_document
-            .uri,
-        lsp::Uri::from_file_path(path!("/root_a/a.rs")).unwrap(),
-        "the remaining project's server keeps running"
-    );
+    RemainingProjectServers {
+        server_b: &mut fake_server_b,
+        buffer_a: &buffer_a,
+        server_a: &mut fake_server_a,
+    }
+    .finish(cx)
+    .await;
 }
 
 #[gpui::test]
@@ -3083,12 +2985,12 @@ async fn project_with_server(
         .await;
     let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
     let languages = project.read_with(cx, |project, _| project.languages().clone());
-    languages.add(language::rust_lang());
+    languages.add(rust_lang());
     let servers = languages.register_fake_lsp(
         "Rust",
-        language::FakeLspAdapter {
+        FakeLspAdapter {
             name: server_name,
-            ..language::FakeLspAdapter::default()
+            ..FakeLspAdapter::default()
         },
     );
     (project, servers)

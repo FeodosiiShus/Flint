@@ -1,0 +1,33 @@
+[package]
+name = "x11_clipboard"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[package.metadata.flint]
+layer = 1
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/x11_clipboard.rs"
+doctest = false
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui.workspace = true
+gpui_util.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+strum.workspace = true
+x11rb = { version = "0.13.1", features = [
+    "allow-unsafe-code",
+    "xkb",
+    "randr",
+    "xinput",
+    "cursor",
+    "resource_manager",
+    "sync",
+    "dri3",
+] }

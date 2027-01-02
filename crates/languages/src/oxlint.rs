@@ -42,7 +42,7 @@ impl OxlintLspAdapter {
 /// Finds oxlint the way Node resolves a package: in the worktree's `node_modules` or the
 /// nearest ancestor's, which covers a package opened inside a monorepo.
 async fn find_project_launcher(fs: &dyn Fs, worktree_root: &Path) -> Option<PathBuf> {
-    for directory in language::package_resolution_directories(fs, worktree_root).await {
+    for directory in server_activation::package_resolution_directories(fs, worktree_root).await {
         let launcher = directory.join(PROJECT_LAUNCHER);
         if fs.is_file(&launcher).await {
             return Some(launcher);

@@ -3,7 +3,6 @@
 use gpui::App;
 use theme::ActiveTheme;
 
-mod apca_contrast;
 mod color_contrast;
 mod constants;
 mod control_characters;
@@ -13,7 +12,6 @@ pub mod design_pictures;
 mod search_input;
 mod with_rem_size;
 
-pub use apca_contrast::*;
 pub use color_contrast::*;
 pub use constants::*;
 pub use control_characters::*;

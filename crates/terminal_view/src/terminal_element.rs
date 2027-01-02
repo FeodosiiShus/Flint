@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 3044 lines")
 )]
+use apca_contrast::ensure_minimum_contrast;
 use editor::{CursorLayout, EditorSettings, HighlightedRange, HighlightedRangeLine};
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element,
@@ -24,7 +25,6 @@ use terminal::{
 };
 use theme::{ActiveTheme, Theme};
 use theme_settings::ThemeSettings;
-use ui::utils::ensure_minimum_contrast;
 use ui::{ParentElement, Tooltip};
 use util::ResultExt;
 use workspace::Workspace;
@@ -2015,8 +2015,8 @@ pub fn convert_color(fg: &Color, theme: &Theme) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apca_contrast::apca_contrast;
     use gpui::{AbsoluteLength, Hsla, TestAppContext, font};
-    use ui::utils::apca_contrast;
 
     #[gpui::test]
     async fn terminal_input_handler_respects_read_only_mode(cx: &mut TestAppContext) {

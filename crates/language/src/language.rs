@@ -21,7 +21,6 @@ pub mod language_settings;
 mod manifest;
 mod outline;
 pub mod proto;
-mod server_activation;
 mod syntax_map;
 mod text_diff;
 mod toolchain;
@@ -113,10 +112,6 @@ pub use language_registry::{
 pub use lsp::{LanguageServerId, LanguageServerName};
 pub use outline::*;
 pub use parser_pool::{with_parser, with_query_cursor};
-pub use server_activation::{
-    InstalledPackage, ProjectFit, ServerActivationRule, ServerProjectFit, find_installed_package,
-    installed_package_in, package_resolution_directories,
-};
 #[cfg(any(test, feature = "test-support"))]
 pub use syntax_map::PARSED_BYTES;
 pub use syntax_map::{

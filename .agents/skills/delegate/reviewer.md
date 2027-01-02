@@ -17,7 +17,7 @@ Report a finding only if you can name what somebody does and what goes wrong the
 - Somebody loses work, or Flint closes, however rare it is.
 - The cause of a bug is still there, and only the case of the report is gone.
 - A test proves nothing: it would pass without the change, or puts in by hand what the code should have made.
-- A check is got around: a new `allow`, `expect` or `#[ignore]`, a removed or weaker test, assertion, lint or limit, a longer wait, code that asks whether it runs in a test, forbidden code in other words. Always report this, whatever reason stands beside it.
+- A check is got around: a new `allow`, `expect` or `#[ignore]`, a removed or weaker test, assertion, lint or limit, a longer wait, code that asks whether it runs in a test, forbidden code in other words, or code that is made to look unchanged or shorter for a limit: a new crate or type under the name of the old one (`use new_crate as old_crate`, a local `mod` that stands in for it), or unrelated imports squeezed into one `use {a, b}`. Always report this, whatever reason stands beside it.
 - The change adds a lot that nobody needs: a second way to do what a function here does already, or an option, field or type without a use.
 
 Everything else you leave out, without a word: taste, names, comments, formatting, a finer recovery than the task asks for, one more test for what a test covers already, what was wrong before the change, and what can't happen in the app of today. Each needless finding costs a quarter of an hour and makes the code worse. Each real one that you leave out is merged.

@@ -4,7 +4,6 @@
 )]
 use std::{ffi::OsStr, path::Path, sync::Arc};
 
-use collections::HashMap;
 use fs::Fs;
 use futures::{
     StreamExt as _,
@@ -12,9 +11,10 @@ use futures::{
 };
 use git::DOT_GIT;
 use gpui::SharedString;
-use language::{LanguageRegistry, ProjectFit, ServerActivationRule, ServerProjectFit};
+use language::LanguageRegistry;
 use lsp::LanguageServerName;
 use parking_lot::Mutex;
+use server_activation::{ProjectFit, ServerActivationRule, ServerProjectFit, installed_package_in};
 use settings::WorktreeId;
 use worktree::{PathChange, Snapshot, UpdatedEntriesSet, UpdatedExcludedPathsSet};
 
@@ -126,7 +126,7 @@ impl ServerProbe {
 
 pub(crate) struct ServerActivationGate {
     languages: Arc<LanguageRegistry>,
-    entries: Mutex<HashMap<(WorktreeId, LanguageServerName), GateEntry>>,
+    entries: Mutex<collections::HashMap<(WorktreeId, LanguageServerName), GateEntry>>,
     probe_requests: UnboundedSender<ProbeRequest>,
 }
 
@@ -358,9 +358,9 @@ pub(crate) async fn probe_installation(
     worktree_root: &Path,
     fs: &dyn Fs,
 ) -> Option<SharedString> {
-    for directory in language::package_resolution_directories(fs, worktree_root).await {
+    for directory in ::server_activation::package_resolution_directories(fs, worktree_root).await {
         for package in project_packages {
-            if let Some(installed) = language::installed_package_in(fs, &directory, package).await {
+            if let Some(installed) = installed_package_in(fs, &directory, package).await {
                 return Some(installed.installation());
             }
         }

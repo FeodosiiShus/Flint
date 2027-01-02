@@ -538,7 +538,11 @@ if [ -n "$AGENT_TASK_CRATES" ]; then
     echo "Building the tests of ${AGENT_TASK_CRATES} already"
     packages=()
     for crate in $AGENT_TASK_CRATES; do packages+=(-p "$crate"); done
-    env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" \
+    # An index of its own. Its "git diff" writes the index, also with GIT_OPTIONAL_LOCKS=0, while this script adds files:
+    # a round ended after one second because the index was locked.
+    early_index="${experiments}/early-index"
+    cp "$(git rev-parse --git-path index)" "$early_index"
+    env -u AGENT_TASK_WORK GIT_INDEX_FILE="$early_index" script/local-ci-tests --no-run "${packages[@]}" \
         > "${AGENT_TASK_WORK}/early-build.log" 2>&1 </dev/null 3>&- &
     early_build="$!"
 fi
