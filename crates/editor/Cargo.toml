@@ -36,6 +36,7 @@ test-support = [
 
 [dependencies]
 edit_history.workspace = true
+editor_db.workspace = true
 paths.workspace = true
 aho-corasick.workspace = true
 anyhow.workspace = true

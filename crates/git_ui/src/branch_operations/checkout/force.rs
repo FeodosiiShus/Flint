@@ -1,10 +1,10 @@
 use anyhow::{Error, Result};
-use git::repository::{GitFailureKind, RepoPath};
+use git::repository::{DiscardedChanges, GitFailureKind, RepoPath};
 use gpui::AsyncWindowContext;
 use util::ResultExt as _;
 
 use super::{
-    StepOutcome, StepRun, announce, execute_step, git_failure, receive, report_failure,
+    StepOutcome, StepRun, StoppedRebase, execute_step, git_failure, receive, report_failure,
     stash_and_retry,
 };
 use crate::branch_operations::smart_operation::{
@@ -54,70 +54,142 @@ async fn can_discard(
     receive(answer).await.log_err().unwrap_or(false)
 }
 
-/// Discards the local changes of `files` only and runs the step as usual. `git checkout --force`
-/// would also discard every change the dialog did not list.
-async fn force_step(
-    context: BranchContext,
-    run: StepRun,
-    mut files: Vec<String>,
+struct FailedStep {
+    files: Vec<String>,
+    discarded: DiscardedChanges,
+    error: Error,
+}
+
+struct ForcedStep {
+    files: Vec<String>,
+    discarded: DiscardedChanges,
+    outcome: Result<StepOutcome>,
+}
+
+async fn discard_for_step(
+    context: &BranchContext,
+    run: &StepRun,
+    files: &[String],
     cx: &mut AsyncWindowContext,
-) -> Option<StepOutcome> {
-    let discarding = repository_paths(&files).map(|paths| {
-        context
-            .repository
-            .update(cx, |repository, _| repository.discard_for_checkout(paths))
-    });
-    let discarded = match discarding {
-        Ok(discarding) => receive(discarding).await,
-        Err(error) => Err(error),
-    };
-    let discarded = match discarded {
-        Ok(discarded) => discarded,
+) -> Option<DiscardedChanges> {
+    match discard_changes(context, files, cx).await {
+        Ok(discarded) => Some(discarded),
         Err(error) => {
-            report_failure(&context, &run, &error, cx);
+            report_failure(context, run, &error, cx);
+            None
+        }
+    }
+}
+
+async fn discard_changes(
+    context: &BranchContext,
+    files: &[String],
+    cx: &mut AsyncWindowContext,
+) -> Result<DiscardedChanges> {
+    let paths = repository_paths(files)?;
+    let discarding = context
+        .repository
+        .update(cx, |repository, _| repository.discard_for_checkout(paths));
+    receive(discarding).await
+}
+
+async fn failed_step_files(
+    context: &BranchContext,
+    run: &StepRun,
+    failure: FailedStep,
+    cx: &mut AsyncWindowContext,
+) -> Option<Vec<String>> {
+    let FailedStep {
+        mut files,
+        discarded,
+        error,
+    } = failure;
+    let restoring = context.repository.update(cx, |repository, _| {
+        repository.restore_after_checkout(discarded)
+    });
+    match receive(restoring).await {
+        Ok(true) => {}
+        // The branch was switched anyway, so only the failure is left to show.
+        Ok(false) => {
+            report_failure(context, run, &error, cx);
             return None;
         }
+        Err(restore_error) => {
+            report_failure(context, run, &error, cx);
+            integrate::notify_failure(context, NOT_RESTORED_TITLE, &restore_error, cx);
+            return None;
+        }
+    }
+    let Some(new_files) = newly_overwritten(&error) else {
+        report_failure(context, run, &error, cx);
+        return None;
     };
-    match execute_step(&context.repository, &run.step, cx).await {
+    files.extend(new_files);
+    files.sort();
+    files.dedup();
+    Some(files)
+}
+
+async fn retry_after_failed_step(
+    context: BranchContext,
+    run: StepRun,
+    failure: FailedStep,
+    cx: &mut AsyncWindowContext,
+) -> Option<StepOutcome> {
+    let files = failed_step_files(&context, &run, failure, cx).await?;
+    Box::pin(ask(context, run, files, cx)).await
+}
+
+async fn finish_forced_step(
+    context: BranchContext,
+    run: StepRun,
+    step: ForcedStep,
+    cx: &mut AsyncWindowContext,
+) -> Option<StepOutcome> {
+    let ForcedStep {
+        files,
+        discarded,
+        outcome,
+    } = step;
+    match outcome {
         Ok(outcome) => {
             let forgetting = context
                 .repository
                 .update(cx, |repository, _| repository.forget_discarded(discarded));
             // A stash that stays behind loses nothing.
             receive(forgetting).await.log_err();
-            Some(announce(&context, &run, outcome, None, None, cx).await)
+            Some(
+                run.announce(&context, outcome, StoppedRebase::default(), cx)
+                    .await,
+            )
         }
         Err(error) => {
-            let restoring = context.repository.update(cx, |repository, _| {
-                repository.restore_after_checkout(discarded)
-            });
-            match receive(restoring).await {
-                Ok(true) => {}
-                // The branch was switched anyway, so only the failure is left to show.
-                Ok(false) => {
-                    report_failure(&context, &run, &error, cx);
-                    return None;
-                }
-                Err(restore_error) => {
-                    report_failure(&context, &run, &error, cx);
-                    integrate::notify_failure(&context, NOT_RESTORED_TITLE, &restore_error, cx);
-                    return None;
-                }
-            }
-            match newly_overwritten(&error) {
-                Some(new_files) => {
-                    files.extend(new_files);
-                    files.sort();
-                    files.dedup();
-                    Box::pin(ask(context, run, files, cx)).await
-                }
-                None => {
-                    report_failure(&context, &run, &error, cx);
-                    None
-                }
-            }
+            let failure = FailedStep {
+                files,
+                discarded,
+                error,
+            };
+            retry_after_failed_step(context, run, failure, cx).await
         }
     }
+}
+
+/// Discards the local changes of `files` only and runs the step as usual. `git checkout --force`
+/// would also discard every change the dialog did not list.
+async fn force_step(
+    context: BranchContext,
+    run: StepRun,
+    files: Vec<String>,
+    cx: &mut AsyncWindowContext,
+) -> Option<StepOutcome> {
+    let discarded = discard_for_step(&context, &run, &files, cx).await?;
+    let outcome = execute_step(&context.repository, &run.step, cx).await;
+    let step = ForcedStep {
+        files,
+        discarded,
+        outcome,
+    };
+    finish_forced_step(context, run, step, cx).await
 }
 
 /// Files that got local changes while the dialog was open.

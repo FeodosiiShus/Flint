@@ -3,8 +3,16 @@ use std::{cell::RefCell, rc::Rc};
 use gpui::App;
 
 use super::super::driver::DriverEffects;
-use super::{BranchNotice, DialogBehavior, DialogCall};
+use super::{BranchNotice, DialogCall};
 use crate::merge_tool::conflicts_dialog::request::{ConflictsDialogRequest, ConflictsDialogResult};
+#[derive(Clone, Copy)]
+pub(super) enum DialogBehavior {
+    CloseUnresolved { should_finish_merge: bool },
+    ResolveThenClose { should_finish_merge: bool },
+    ResolveOutsideThenClose { should_finish_merge: bool },
+    DropWithoutResult,
+}
+
 #[derive(Default)]
 pub(super) struct Probe {
     pub(super) dialogs: Rc<RefCell<Vec<DialogCall>>>,
@@ -47,7 +55,16 @@ impl Probe {
                     ),
                     DialogBehavior::ResolveThenClose {
                         should_finish_merge,
+                    }
+                    | DialogBehavior::ResolveOutsideThenClose {
+                        should_finish_merge,
                     } => {
+                        let processed_files =
+                            if matches!(behavior, DialogBehavior::ResolveThenClose { .. }) {
+                                entries.iter().map(|entry| entry.path.clone()).collect()
+                            } else {
+                                Vec::new()
+                            };
                         let conflicts: Vec<_> = entries
                             .iter()
                             .map(|entry| (entry.path.clone(), entry.stages))
@@ -60,7 +77,7 @@ impl Probe {
                             cx.update(|app| {
                                 on_closed(
                                     ConflictsDialogResult {
-                                        processed_files: Vec::new(),
+                                        processed_files,
                                         should_finish_merge,
                                     },
                                     app,
@@ -92,4 +109,43 @@ impl Probe {
             .map(|notice| notice.title.as_ref().map(|title| title.to_string()))
             .collect()
     }
+}
+
+use super::{
+    ConflictParams, RebaseCustomizerSpec, ResolveMode, ResolverBehavior, TestAppContext,
+    both_modified, dot_git, rebase_in_progress, run, setup,
+};
+use git::repository::RepositoryOperation;
+
+#[gpui::test]
+async fn rebase_is_not_continued_by_a_dismissed_dialog_after_files_are_resolved_outside(
+    cx: &mut TestAppContext,
+) {
+    let harness = setup(&[both_modified("a.txt")], cx).await;
+    harness
+        .fs
+        .set_operation_in_progress_for_repo(dot_git(), Some(RepositoryOperation::Rebase));
+    let probe = Probe::default();
+
+    let outcome = run(
+        &harness,
+        &probe,
+        DialogBehavior::ResolveOutsideThenClose {
+            should_finish_merge: false,
+        },
+        ConflictParams::for_rebase_process(RebaseCustomizerSpec {
+            upstream: None,
+            branch: None,
+            initial_branch: None,
+        }),
+        ResolverBehavior::ContinueRebase,
+        ResolveMode::Initial,
+        cx,
+    )
+    .await;
+
+    assert!(!outcome.proceed);
+    assert!(outcome.all_resolved);
+    assert!(rebase_in_progress(&harness));
+    assert!(probe.notices.borrow().is_empty());
 }

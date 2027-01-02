@@ -34,6 +34,14 @@ pub(crate) fn find_open_dialog(cx: &mut VisualTestContext) -> Option<OpenConflic
     })
 }
 
+pub(crate) fn close_without_settling(dialog: &mut OpenConflictsDialog) {
+    dialog
+        .dialog
+        .update_in(&mut dialog.cx, |dialog, window, cx| {
+            dialog.close_button_pressed(window, cx);
+        });
+}
+
 impl OpenConflictsDialog {
     pub(super) fn read<R>(&self, reader: impl FnOnce(&ConflictsDialog) -> R) -> R {
         self.dialog.read_with(&self.cx, |dialog, _| reader(dialog))

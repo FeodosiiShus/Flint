@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use anyhow::Result;
 use futures::channel::oneshot;
@@ -13,6 +12,8 @@ use project::Fs;
 use project::git_store::Repository;
 use util::ResultExt as _;
 use workspace::Workspace;
+
+pub(crate) use notifications::rebase_stop::{RebaseStop, classify_rebase_stop};
 
 use super::customizer::{
     CustomizerKind, RebaseCustomizerSpec, SmartRestoreSpec, UnstashSpec, build_dialog_texts,
@@ -53,11 +54,6 @@ const UNSTASH_UNRESOLVED_MESSAGE: &str =
 const LOCAL_CHANGES_NOT_RESTORED_TITLE: &str = "Local changes were not restored";
 const RESTORED_WITH_CONFLICTS_TITLE: &str = "Local changes were restored with conflicts";
 const RESTORED_WITH_CONFLICTS_MESSAGE: &str = "Your uncommitted changes were saved to stash.<br/>Unstash is not complete, you have unresolved merges in your working tree<br/>Resolve conflicts and drop the stash.";
-const EMPTY_COMMIT_INDICATORS: [&str; 2] = [
-    "No changes - did you forget to use 'git add'?",
-    "The previous cherry-pick is now empty",
-];
-const STOPPED_FOR_EDITING_INDICATOR: &str = "You can amend the commit now";
 
 #[derive(Clone)]
 pub(crate) struct ConflictContext {
@@ -308,6 +304,7 @@ pub(super) enum DialogCycle {
     NothingToMerge,
     AllMerged { should_finish_merge: bool },
     Remain { should_finish_merge: bool },
+    Dismissed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +314,7 @@ pub(super) enum NextStep {
     ProceedAfterAllMerged { should_finish_merge: bool },
     NotifyUnresolvedRemain,
     NotifyUnresolvedRemainAfterNotification,
+    Stop,
 }
 
 pub(super) fn next_step(cycle: DialogCycle, mode: ResolveMode) -> NextStep {
@@ -341,11 +339,18 @@ pub(super) fn next_step(cycle: DialogCycle, mode: ResolveMode) -> NextStep {
         (DialogCycle::Remain { .. }, ResolveMode::FromNotification) => {
             NextStep::NotifyUnresolvedRemainAfterNotification
         }
+        (DialogCycle::Dismissed, _) => NextStep::Stop,
     }
 }
 
 pub(super) fn outcome_for(cycle: DialogCycle, proceed: bool) -> ResolveOutcome {
     match cycle {
+        DialogCycle::Dismissed => ResolveOutcome {
+            proceed,
+            nothing_to_merge: false,
+            all_resolved: true,
+            should_finish_merge: false,
+        },
         DialogCycle::NothingToMerge => ResolveOutcome {
             proceed,
             nothing_to_merge: true,
@@ -407,52 +412,7 @@ pub(super) fn proceed_plan(behavior: ResolverBehavior, hook: Hook) -> ProceedPla
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RebaseStop {
-    NothingToCommit,
-    StoppedForEditing,
-    Other,
-}
-
-fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(&needle.to_lowercase())
-}
-
-pub(crate) fn classify_rebase_stop(output: &str) -> RebaseStop {
-    if EMPTY_COMMIT_INDICATORS
-        .iter()
-        .any(|indicator| contains_ignore_case(output, indicator))
-    {
-        RebaseStop::NothingToCommit
-    } else if contains_ignore_case(output, STOPPED_FOR_EDITING_INDICATOR) {
-        RebaseStop::StoppedForEditing
-    } else {
-        RebaseStop::Other
-    }
-}
-
-pub(super) fn plain_notification_text(markup: &str) -> String {
-    let mut text = String::with_capacity(markup.len());
-    let mut remaining = markup;
-    while let Some(tag_start) = remaining.find('<') {
-        text.push_str(&remaining[..tag_start]);
-        let from_tag = &remaining[tag_start..];
-        let Some(tag_end) = from_tag.find('>') else {
-            remaining = from_tag;
-            break;
-        };
-        let tag_name = from_tag[1..tag_end]
-            .trim_end_matches('/')
-            .trim()
-            .to_ascii_lowercase();
-        if tag_name == "br" {
-            text.push('\n');
-        }
-        remaining = &from_tag[tag_end + 1..];
-    }
-    text.push_str(remaining);
-    text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
-}
+pub(super) use notifications::plain_text::plain_text as plain_notification_text;
 
 pub(crate) fn stopped_for_editing_notice() -> BranchNotice {
     BranchNotice::info("").title(REBASE_STOPPED_FOR_EDITING_TITLE)
@@ -612,7 +572,7 @@ impl Resolver {
         let cycle = match self.dialog_cycle(cx).await {
             Ok(cycle) => cycle,
             Err(error) => {
-                self.notify_exception(&error, cx);
+                self.notify(exception_notice(&self.params, &error_message(&error)), cx);
                 return ResolveOutcome::default();
             }
         };
@@ -635,9 +595,13 @@ impl Resolver {
                 false
             }
             NextStep::NotifyUnresolvedRemainAfterNotification => {
-                self.notify_unresolved_remain_after_notification(cx);
+                self.notify(
+                    unresolved_after_notification_notice(&self.params, self.resolve_again()),
+                    cx,
+                );
                 false
             }
+            NextStep::Stop => false,
         };
         outcome_for(cycle, proceed)
     }
@@ -651,14 +615,14 @@ impl Resolver {
         match result {
             Ok(proceed) => proceed,
             Err(error) => {
-                self.notify_exception(&error, cx);
+                self.notify(exception_notice(&self.params, &error_message(&error)), cx);
                 false
             }
         }
     }
 
     async fn dialog_cycle(&self, cx: &mut AsyncApp) -> Result<DialogCycle> {
-        let entries = self.unmerged_files(cx).await?;
+        let entries = unmerged_files_on_disk(&self.context, cx).await?;
         if entries.is_empty() {
             return Ok(DialogCycle::NothingToMerge);
         }
@@ -667,18 +631,33 @@ impl Resolver {
             "conflicts dialog processed {} file(s)",
             result.processed_files.len()
         );
-        let remaining = self.unmerged_files(cx).await?;
-        let should_finish_merge = result.should_finish_merge;
-        Ok(if remaining.is_empty() {
-            self.remove_paths_deleted_on_both_sides(cx).await?;
-            DialogCycle::AllMerged {
-                should_finish_merge,
-            }
-        } else {
-            DialogCycle::Remain {
-                should_finish_merge,
-            }
-        })
+        let remaining_empty = unmerged_files_on_disk(&self.context, cx).await?.is_empty();
+        self.finish_dialog_cycle(cx, result, remaining_empty).await
+    }
+
+    async fn finish_dialog_cycle(
+        &self,
+        cx: &mut AsyncApp,
+        result: ConflictsDialogResult,
+        remaining_empty: bool,
+    ) -> Result<DialogCycle> {
+        if !remaining_empty {
+            return Ok(DialogCycle::Remain {
+                should_finish_merge: result.should_finish_merge,
+            });
+        }
+        self.remove_paths_deleted_on_both_sides(cx).await?;
+        Ok(
+            if result.processed_files.is_empty()
+                && matches!(self.behavior, ResolverBehavior::ContinueRebase)
+            {
+                DialogCycle::Dismissed
+            } else {
+                DialogCycle::AllMerged {
+                    should_finish_merge: result.should_finish_merge,
+                }
+            },
+        )
     }
 
     async fn remove_paths_deleted_on_both_sides(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -698,22 +677,14 @@ impl Resolver {
         removal.await
     }
 
-    fn project_fs(&self, cx: &AsyncApp) -> Result<Arc<dyn Fs>> {
-        self.context.workspace.read_with(cx, |workspace, cx| {
-            workspace.project().read(cx).fs().clone()
-        })
-    }
-
-    async fn unmerged_files(&self, cx: &mut AsyncApp) -> Result<Vec<UnmergedEntry>> {
-        unmerged_files_on_disk(&self.context, cx).await
-    }
-
     async fn show_dialog(
         &self,
         entries: Vec<UnmergedEntry>,
         cx: &mut AsyncApp,
     ) -> Result<ConflictsDialogResult> {
-        let fs = self.project_fs(cx)?;
+        let fs = self.context.workspace.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        })?;
         let files_count = entries.len();
         let reverse = self.params.reverse;
         let texts = cx.update(|app| {
@@ -803,14 +774,6 @@ impl Resolver {
         }
     }
 
-    async fn run_rebase(&self, action: RebaseAction, cx: &mut AsyncApp) -> Result<RebaseOutcome> {
-        let receiver = self
-            .context
-            .repository
-            .update(cx, |repository, _| repository.rebase(action));
-        receiver.await?
-    }
-
     async fn continue_rebase(&self, cx: &mut AsyncApp) -> bool {
         let saving = cx.update(|app| (self.effects.save_documents)(app));
         if let Err(error) = saving.await {
@@ -831,35 +794,87 @@ impl Resolver {
         }
         let mut action = RebaseAction::Continue;
         loop {
-            match self.run_rebase(action, cx).await {
-                Ok(RebaseOutcome::Completed { .. }) => return true,
-                Ok(RebaseOutcome::Aborted) => return false,
-                Ok(RebaseOutcome::Conflicted { .. }) => match self.dialog_cycle(cx).await {
-                    Err(error) => {
-                        self.notify_exception(&error, cx);
-                        return false;
-                    }
-                    Ok(DialogCycle::AllMerged { .. }) => action = RebaseAction::Continue,
-                    Ok(DialogCycle::Remain { .. } | DialogCycle::NothingToMerge) => {
-                        self.notify_unresolved_remain(cx);
-                        return false;
-                    }
-                },
-                Ok(RebaseOutcome::Stopped { output }) => match classify_rebase_stop(&output) {
-                    RebaseStop::NothingToCommit => action = RebaseAction::Skip,
-                    RebaseStop::StoppedForEditing => {
-                        self.notify(stopped_for_editing_notice(), cx);
-                        return false;
-                    }
-                    RebaseStop::Other => {
-                        self.notify(rebase_error_notice(&output), cx);
-                        return false;
-                    }
-                },
+            let outcome = match self.rebase_outcome(action.clone(), cx).await {
+                Ok(outcome) => outcome,
                 Err(error) => {
                     self.notify(rebase_error_notice(&error_message(&error)), cx);
                     return false;
                 }
+            };
+            if let Some(proceed) = self.apply_rebase_outcome(outcome, &mut action, cx).await {
+                return proceed;
+            }
+        }
+    }
+
+    async fn apply_rebase_outcome(
+        &self,
+        outcome: RebaseOutcome,
+        action: &mut RebaseAction,
+        cx: &mut AsyncApp,
+    ) -> Option<bool> {
+        match outcome {
+            RebaseOutcome::Completed { .. } => Some(true),
+            RebaseOutcome::Aborted => Some(false),
+            RebaseOutcome::Conflicted { .. } => {
+                if !self.continue_conflicted_rebase(cx).await {
+                    return Some(false);
+                }
+                *action = RebaseAction::Continue;
+                None
+            }
+            RebaseOutcome::Stopped { output } => {
+                match self.report_stopped_rebase(&output, cx).await {
+                    Some(next) => {
+                        *action = next;
+                        None
+                    }
+                    None => Some(false),
+                }
+            }
+        }
+    }
+
+    async fn rebase_outcome(
+        &self,
+        action: RebaseAction,
+        cx: &mut AsyncApp,
+    ) -> Result<RebaseOutcome> {
+        let receiver = self
+            .context
+            .repository
+            .update(cx, |repository, _| repository.rebase(action));
+        receiver
+            .await
+            .map_err(anyhow::Error::new)
+            .and_then(|result| result)
+    }
+
+    async fn continue_conflicted_rebase(&self, cx: &mut AsyncApp) -> bool {
+        match self.dialog_cycle(cx).await {
+            Err(error) => {
+                self.notify(exception_notice(&self.params, &error_message(&error)), cx);
+                false
+            }
+            Ok(DialogCycle::AllMerged { .. }) => true,
+            Ok(DialogCycle::Dismissed) => false,
+            Ok(DialogCycle::Remain { .. } | DialogCycle::NothingToMerge) => {
+                self.notify_unresolved_remain(cx);
+                false
+            }
+        }
+    }
+
+    async fn report_stopped_rebase(&self, output: &str, cx: &mut AsyncApp) -> Option<RebaseAction> {
+        match classify_rebase_stop(output) {
+            RebaseStop::NothingToCommit => Some(RebaseAction::Skip),
+            RebaseStop::StoppedForEditing => {
+                self.notify(stopped_for_editing_notice(), cx);
+                None
+            }
+            RebaseStop::Other => {
+                self.notify(rebase_error_notice(output), cx);
+                None
             }
         }
     }
@@ -893,17 +908,6 @@ impl Resolver {
         if let Some(notice) = unresolved_conflicts_notice(&self.params, self.resolve_again()) {
             self.notify(notice, cx);
         }
-    }
-
-    fn notify_unresolved_remain_after_notification(&self, cx: &mut AsyncApp) {
-        self.notify(
-            unresolved_after_notification_notice(&self.params, self.resolve_again()),
-            cx,
-        );
-    }
-
-    fn notify_exception(&self, error: &anyhow::Error, cx: &mut AsyncApp) {
-        self.notify(exception_notice(&self.params, &error_message(error)), cx);
     }
 }
 

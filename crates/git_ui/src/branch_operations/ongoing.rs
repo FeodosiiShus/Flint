@@ -15,6 +15,7 @@ use project::git_store::Repository;
 use util::ResultExt as _;
 
 use self::update_notification::resolve_update_action;
+
 use super::integrate;
 use super::smart_operation::{
     RestoreLabels, UPDATE_OPERATION_TITLE, forget_operation_stash,
@@ -29,6 +30,9 @@ use crate::merge_tool::conflict_resolution::{
     ConflictParams, RebaseCustomizerSpec, RebaseUpstream, ResolveMode, ResolverBehavior,
     retain_entries_on_disk,
 };
+pub(super) use notifications::rebase_text::{
+    applied_commits_message, rebase_conflict_message, rebase_success_message,
+};
 
 const ABORT_LABEL: &str = "Abort";
 const CANCEL_LABEL: &str = "Cancel";
@@ -40,7 +44,6 @@ const ALL_CONFLICTS_RESOLVED_MESSAGE: &str =
     "All conflicts have been resolved. Do you want to continue rebase?";
 const CONTINUE_REBASE_LABEL: &str = "Continue Rebase";
 const REBASE_RESTORE_OPERATION_TITLE: &str = "rebase";
-const STASHED_BEFORE_REBASE_NOTE: &str = "Local changes were stashed before rebase.";
 const VIEW_STASH_LABEL: &str = "View Stash…";
 const CHERRY_PICK_CONTINUE_PROGRESS_TITLE: &str = "Continuing cherry-pick\u{2026}";
 const CHERRY_PICK_CONTINUE_SUCCESS_TITLE: &str = "Cherry-pick continue successful";
@@ -50,7 +53,6 @@ const UNRESOLVED_CONFLICTS_TEXT: &str = "There are unresolved conflicts in the w
 pub(crate) const UNSTAGED_CHANGES_TEXT: &str =
     "There are unstaged changes in the working tree. Stage the resolved files and continue again.";
 pub(crate) const CONTINUE_REBASE_FAILED_TITLE: &str = "Continue rebase failed";
-const SHORT_SHA_LENGTH: usize = 8;
 const APPLIED_COMMIT_LIMIT: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,17 +332,6 @@ fn continue_cherry_pick(context: BranchContext, window: &mut Window, cx: &mut Ap
         .detach();
 }
 
-pub(super) fn applied_commits_message(commits: &[(String, String)]) -> String {
-    commits
-        .iter()
-        .map(|(sha, subject)| {
-            let short_sha = sha.get(..SHORT_SHA_LENGTH).unwrap_or(sha);
-            format!("{short_sha} {subject}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 async fn has_unstaged_tracked_changes(
     context: &BranchContext,
     cx: &mut AsyncWindowContext,
@@ -433,14 +424,6 @@ pub(super) struct RebaseReport {
     pub update: Option<UpdateProgress>,
 }
 
-pub(super) fn rebase_success_message(branch: Option<&str>, onto: Option<&str>) -> String {
-    match (branch, onto) {
-        (Some(branch), Some(onto)) => format!("Rebased {branch} on {onto}"),
-        (Some(branch), None) => format!("Rebased {branch}"),
-        (None, _) => "Rebase completed".to_string(),
-    }
-}
-
 fn rebase_restore_labels(report: &RebaseReport) -> RestoreLabels {
     if report.update.is_some() {
         return RestoreLabels::update();
@@ -449,14 +432,6 @@ fn rebase_restore_labels(report: &RebaseReport) -> RestoreLabels {
         REBASE_RESTORE_OPERATION_TITLE,
         report.onto.clone().unwrap_or_default(),
     )
-}
-
-pub(super) fn rebase_conflict_message(stashed: bool) -> String {
-    if stashed {
-        String::from(STASHED_BEFORE_REBASE_NOTE)
-    } else {
-        String::new()
-    }
 }
 
 pub(super) async fn rebase_once(
@@ -649,16 +624,18 @@ pub(super) async fn resolve_stopped_rebase(
     report: &RebaseReport,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let resolution = cx.update(|window, app| {
-        context.resolve_conflicts(
-            rebase_conflict_params(context, report),
-            ResolverBehavior::ContinueRebase,
-            ResolveMode::Initial,
-            window,
-            app,
-        )
-    })?;
-    if resolution.await.proceed {
+    let resolution = cx
+        .update(|window, app| {
+            context.resolve_conflicts(
+                rebase_conflict_params(context, report),
+                ResolverBehavior::ContinueRebase,
+                ResolveMode::Initial,
+                window,
+                app,
+            )
+        })?
+        .await;
+    if resolution.proceed {
         complete_rebase(context, report, cx).await;
     } else if conflicts_remain(context, cx).await {
         if report.update.is_none() {
@@ -667,6 +644,9 @@ pub(super) async fn resolve_stopped_rebase(
             report_kept_stash(context, report, cx);
         }
     } else {
+        if resolution.all_resolved {
+            integrate::notify(context, rebase_stopped_notice(), cx);
+        }
         report_kept_stash(context, report, cx);
     }
     Ok(())
@@ -751,6 +731,11 @@ async fn abort_rebase_flow(
         advance_rebase(context, report, RebaseAction::Abort, cx).await?;
     }
     Ok(())
+}
+
+pub(crate) fn rebase_stopped_notice() -> BranchNotice {
+    BranchNotice::info("The rebase was stopped. Continue it from the branches popup.")
+        .title("Rebase stopped")
 }
 
 pub(super) fn rebase_conflict_notice(
