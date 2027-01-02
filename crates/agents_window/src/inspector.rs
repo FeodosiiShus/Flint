@@ -14,8 +14,8 @@ use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ImageSource, KeyContext, Pixels, ScrollHandle, SharedString, Subscription, Task, WeakEntity,
-    Window, px, uniform_list,
+    KeyContext, Pixels, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, px,
+    uniform_list,
 };
 use language::{Buffer, LanguageRegistry};
 use media_viewer::{ImageView, VideoView};
@@ -29,7 +29,7 @@ use util::ResultExt as _;
 
 use crate::{
     CloseSession, ToggleReview, open_in_editor,
-    thread::{AgentThread, DiffLine, DiffState, FileDiff, FileKind, ThreadEntry, ThreadEvent},
+    thread::{AgentThread, DiffLine, DiffState, FileDiff},
     thread_view::{
         KnownCounts, files_changed_label, line_counts, named, relative_path, sum_of_counts,
     },
@@ -67,14 +67,12 @@ use file_actions::FileActions;
 pub(crate) use file_actions::{
     DraggedFiles, PathMenuAction, PathMenuActions, path_menu, reveal_in_file_manager,
 };
-use file_tab::{FileParts, FileTab, keep_focus_of_content};
+use file_tab::{FileParts, FileTab};
 use file_tree::FileTree;
 #[cfg(test)]
 pub(crate) use file_tree::Listing;
-pub(crate) use file_tree::{Folder, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata};
-use file_view::{FileTabBase, FileTabPlace};
-use messages::loading_message;
-use moved_files::FileIdentity;
+pub(crate) use file_tree::{Folder, MAX_WALK_ENTRIES};
+use file_view::FileTabPlace;
 use text_diff::TextDiff;
 use toolbar::PanelToolbar;
 
@@ -83,10 +81,7 @@ pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 /// Files larger than this are not shown; they are rarely source code.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// How long the panel waits after a command of the agent before it reads the disk again. Commands
-/// that end within that time cost one reading.
-const DISK_REFRESH_DELAY: Duration = Duration::from_millis(300);
-
+pub(super) const DISK_REFRESH_DELAY: Duration = Duration::from_millis(300);
 pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
     px((viewport_width.as_f32() * INSPECTOR_WIDTH_FRACTION)
         .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH))
@@ -233,8 +228,13 @@ impl Inspector {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    let mut panel = disk_sync::panel_of!(this);
-                    this.disk_sync.read_disk_again(&mut panel, window, cx);
+                    this.disk_sync.read_disk_again(
+                        &mut this.tabs,
+                        &mut this.file_tree,
+                        &this.changes,
+                        window,
+                        cx,
+                    );
                 }
             }),
         ];
@@ -263,7 +263,7 @@ impl Inspector {
                     fs: fs.clone(),
                     directory: directory.clone(),
                     language_registry: language_registry.clone(),
-                    changes_view: changes_view_for_disk.clone(),
+                    changes_view: changes_view_for_disk,
                 },
                 window,
                 cx,
@@ -289,15 +289,17 @@ impl Inspector {
         });
         this.file_tree
             .ignored
-            .refresh(fs.clone(), this.directory.clone(), cx);
+            .refresh(this.fs.clone(), this.directory.clone(), cx);
         this.file_tree.check_deleted_files(
             &this.changes.clone(),
-            fs.clone(),
+            this.fs.clone(),
             this.changes_view.clone(),
             window,
             cx,
         );
-        this.file_tree.listings.load(fs.clone(), directory, cx);
+        this.file_tree.listings.load(this.fs.clone(), directory, cx);
+        let _ = &this.disk_refresh;
+        this.disk_sync.language_registry = this.language_registry.clone();
         this
     }
 
@@ -391,11 +393,10 @@ impl Inspector {
                 tab.diff.place = Some(FileTabPlace::Row(row));
             }
             self.active_file = Some(path.clone());
-            let mut panel = disk_sync::panel_of!(self);
             self.disk_sync
-                .apply_file_place(&mut panel, &path, window, cx);
+                .apply_file_place(&mut self.tabs, &self.changes, &path, window, cx);
             self.disk_sync
-                .read_file_again(&mut panel, &path, window, cx);
+                .read_file_again(&mut self.tabs, &path, window, cx);
         } else {
             self.tabs.push(FileTab::new(path.clone()));
             if let Some(tab) = self.tabs.last_mut() {
@@ -404,9 +405,16 @@ impl Inspector {
                     None => FileTabPlace::FirstChange,
                 });
             }
-            let mut panel = disk_sync::panel_of!(self);
-            self.disk_sync.start_load(&mut panel, &path, window, cx);
-            self.disk_sync.sync_watch(&mut panel, cx);
+            self.disk_sync.start_load(&mut self.tabs, &path, window, cx);
+            let folders = crate::inspector::file_tree::folders_to_watch(
+                &mut self.file_tree,
+                crate::inspector::file_tree::WatchArgs {
+                    changes: &self.changes,
+                    edit: self.file_actions.edit(),
+                    tab_parents: crate::inspector::file_tree::tab_parents(&self.tabs),
+                },
+            );
+            self.disk_sync.sync_watch(folders, &self.tabs, cx);
             if self.shown_before.is_none() {
                 self.shown_before = Some(self.active_file.clone());
             }
@@ -423,10 +431,15 @@ impl Inspector {
             return;
         };
         let closed = self.tabs.remove(index);
-        {
-            let mut panel = disk_sync::panel_of!(self);
-            self.disk_sync.sync_watch(&mut panel, cx);
-        }
+        let folders = crate::inspector::file_tree::folders_to_watch(
+            &mut self.file_tree,
+            crate::inspector::file_tree::WatchArgs {
+                changes: &self.changes,
+                edit: self.file_actions.edit(),
+                tab_parents: crate::inspector::file_tree::tab_parents(&self.tabs),
+            },
+        );
+        self.disk_sync.sync_watch(folders, &self.tabs, cx);
         self.shown_before = None;
         file_tab::keep_focus_of_content(&closed.content, &self.focus_handle, window, cx);
         if self.active_file.as_deref() == Some(path) {

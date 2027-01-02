@@ -11,8 +11,7 @@ use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, Task, Window};
 use util::ResultExt as _;
 
-use super::disk_sync::panel_of;
-use super::disk_sync::{DiskSync, Panel};
+use super::disk_sync::DiskSync;
 use super::file_tab::keep_focus_of_content;
 use super::file_tree::{is_skipped_directory, read_metadata};
 use super::{Inspector, MAX_WALK_ENTRIES};
@@ -47,6 +46,16 @@ pub(super) struct MovedFiles {
     pub(super) search: Option<Task<()>>,
 }
 
+pub(super) struct FollowMovedArgs<'a> {
+    pub(super) tabs: &'a mut Vec<super::file_tab::FileTab>,
+    pub(super) tree: &'a mut super::FileTree,
+    pub(super) active_file: &'a mut Option<PathBuf>,
+    pub(super) shown_before: &'a mut Option<Option<PathBuf>>,
+    pub(super) panel_focus: gpui::FocusHandle,
+    pub(super) changes: &'a [super::ChangedFile],
+    pub(super) edit: Option<&'a super::file_actions::NameEdit>,
+}
+
 impl DiskSync {
     /// The tab keeps its text until the search has ended. The file is read then.
     pub(super) fn look_for_moved_file(
@@ -79,21 +88,28 @@ impl DiskSync {
                 for (path, identity) in missing {
                     match found.get(&path) {
                         Some(moved_to) => {
-                            let mut panel = panel_of!(this);
+                            let moved_to = moved_to.clone();
                             this.disk_sync.follow_moved_file(
-                                &mut panel,
+                                FollowMovedArgs {
+                                    tabs: &mut this.tabs,
+                                    tree: &mut this.file_tree,
+                                    active_file: &mut this.active_file,
+                                    shown_before: &mut this.shown_before,
+                                    panel_focus: this.focus_handle.clone(),
+                                    changes: &this.changes.clone(),
+                                    edit: this.file_actions.edit(),
+                                },
                                 MoveRequest {
-                                    path: &path,
+                                    path: &path.clone(),
                                     identity,
-                                    moved_to,
+                                    moved_to: &moved_to,
                                 },
                                 window,
                                 cx,
                             )
                         }
                         None => {
-                            let mut panel = panel_of!(this);
-                            this.disk_sync.start_load(&mut panel, &path, window, cx);
+                            this.disk_sync.start_load(&mut this.tabs, &path, window, cx);
                         }
                     }
                 }
@@ -105,20 +121,29 @@ impl DiskSync {
 
     pub(super) fn follow_moved_file(
         &mut self,
-        panel: &mut Panel<'_>,
+        args: FollowMovedArgs<'_>,
         moved: MoveRequest<'_>,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
+        let FollowMovedArgs {
+            tabs,
+            tree,
+            active_file,
+            shown_before,
+            panel_focus,
+            changes,
+            edit,
+        } = args;
         let MoveRequest {
             path,
             identity,
             moved_to,
         } = moved;
-        let Some(index) = panel.tabs.iter().position(|tab| tab.path() == path) else {
+        let Some(index) = tabs.iter().position(|tab| tab.path() == path) else {
             return;
         };
-        for shown in [Some(&mut *panel.active_file), panel.shown_before.as_mut()]
+        for shown in [Some(active_file), shown_before.as_mut()]
             .into_iter()
             .flatten()
         {
@@ -126,13 +151,12 @@ impl DiskSync {
                 *shown = Some(moved_to.to_path_buf());
             }
         }
-        panel.tree.selection.rename_focused(path, moved_to);
-        if panel.tabs.iter().any(|tab| tab.path() == moved_to) {
-            let closed = panel.tabs.remove(index);
-            let panel_focus = panel_focus(panel, cx);
+        tree.selection.rename_focused(path, moved_to);
+        if tabs.iter().any(|tab| tab.path() == moved_to) {
+            let closed = tabs.remove(index);
             keep_focus_of_content(&closed.content, &panel_focus, window, cx);
-            self.read_file_again(panel, moved_to, window, cx);
-        } else if let Some(tab) = panel.tabs.get_mut(index) {
+            self.read_file_again(tabs, moved_to, window, cx);
+        } else if let Some(tab) = tabs.get_mut(index) {
             let extension_changed = path.extension() != moved_to.extension();
             tab.rename_path(moved_to.to_path_buf());
             tab.disk.identity = Some(identity);
@@ -140,17 +164,27 @@ impl DiskSync {
                 && extension_changed
             {
                 let buffer = text_diff.buffer.clone();
-                self.color(buffer, moved_to.to_path_buf(), cx).detach();
+                super::media::color_buffer(
+                    buffer,
+                    moved_to.to_path_buf(),
+                    self.language_registry.clone(),
+                    cx,
+                )
+                .detach();
             }
-            self.start_load(panel, moved_to, window, cx);
+            self.start_load(tabs, moved_to, window, cx);
         }
-        self.sync_watch(panel, cx);
+        let folders = crate::inspector::file_tree::folders_to_watch(
+            tree,
+            crate::inspector::file_tree::WatchArgs {
+                changes,
+                edit,
+                tab_parents: crate::inspector::file_tree::tab_parents(tabs),
+            },
+        );
+        self.sync_watch(folders, tabs, cx);
         cx.notify();
     }
-}
-
-fn panel_focus(_panel: &Panel<'_>, cx: &mut Context<Inspector>) -> gpui::FocusHandle {
-    cx.focus_handle()
 }
 
 struct FolderSearch<'a> {

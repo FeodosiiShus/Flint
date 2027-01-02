@@ -94,14 +94,14 @@ impl EditorFiles {
         for workspace_entity in editor_workspaces(cx) {
             let project = workspace_entity.read(cx).project().clone();
             let id = workspace_entity.entity_id();
-            let workspace_paths = tab_paths.clone();
-            let workspace_changes = changes.clone();
             let closing = previous.workspaces.remove(&id).unwrap_or_else(|| {
                 cx.observe_release(&workspace_entity, move |this, _, _| {
-                    for path in &workspace_paths {
-                        DiskSync::file_changed_path(&this.disk_sync.changes, path.clone());
+                    for tab in &this.tabs {
+                        DiskSync::file_changed_path(
+                            &this.disk_sync.changes,
+                            tab.path().to_path_buf(),
+                        );
                     }
-                    let _ = &workspace_changes;
                 })
             });
             current.workspaces.insert(id, closing);
@@ -148,7 +148,7 @@ impl EditorFiles {
         let edited_changes = changes.clone();
         let released_changes = changes.clone();
         [
-            cx.subscribe(buffer, move |this, _, event, _| match event {
+            cx.subscribe(buffer, move |_, _, event, _| match event {
                 BufferEvent::Edited { .. }
                 | BufferEvent::DirtyChanged
                 | BufferEvent::Saved

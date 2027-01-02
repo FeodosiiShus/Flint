@@ -115,10 +115,7 @@ impl ThreadView {
         if let Some(inspector) = &self.inspector {
             let on_screen = self.review_open && self.thread.read(cx).is_on_screen();
             inspector.update(cx, |inspector, cx| {
-                if !on_screen {
-                    crate::inspector::file_tab::inspector_pause_all(inspector, cx);
-                }
-                crate::inspector::disk_sync::set_on_screen_of(inspector, on_screen, cx);
+                crate::inspector::working_folder_sync::sync_panel_of(inspector, on_screen, cx);
             });
         }
     }

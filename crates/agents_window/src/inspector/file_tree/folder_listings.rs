@@ -165,8 +165,17 @@ impl FolderListings {
                     this.file_tree.display.finish_pending_reveal(&pending_rows);
                     if holds_one_folder {
                         {
-                            let mut panel = super::super::disk_sync::panel_of!(this);
-                            this.disk_sync.sync_watch(&mut panel, cx);
+                            let folders = crate::inspector::file_tree::folders_to_watch(
+                                &mut this.file_tree,
+                                crate::inspector::file_tree::WatchArgs {
+                                    changes: &this.changes,
+                                    edit: this.file_actions.edit(),
+                                    tab_parents: crate::inspector::file_tree::tab_parents(
+                                        &this.tabs,
+                                    ),
+                                },
+                            );
+                            this.disk_sync.sync_watch(folders, &this.tabs, cx);
                         }
                     }
                     cx.notify();

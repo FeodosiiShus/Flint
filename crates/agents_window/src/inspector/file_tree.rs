@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fs::Fs;
 
-use gpui::{FocusHandle, WeakEntity};
+use gpui::{Context, FocusHandle, WeakEntity, Window};
 use ui::Color;
 
 use crate::thread::mentions;
@@ -672,4 +672,59 @@ pub(crate) fn show_folder_for(
 ) {
     let fs = inspector.disk_sync.fs.clone();
     inspector.file_tree.show_folder(folder, fs, cx);
+}
+
+pub(crate) struct WatchArgs<'a> {
+    pub(crate) changes: &'a [ChangedFile],
+    pub(crate) edit: Option<&'a NameEdit>,
+    pub(crate) tab_parents: HashSet<PathBuf>,
+}
+
+pub(crate) fn folders_to_watch(tree: &mut FileTree, args: WatchArgs<'_>) -> HashSet<PathBuf> {
+    let root = tree.listings.root.clone();
+    let mut folders = folder_listings::expanded_folders(&tree.listings)
+        .into_iter()
+        .filter(|folder| is_in_open_folders(&tree.listings, &root, folder))
+        .collect::<HashSet<_>>();
+    folders.extend(tree.visible_chain_folders(args.changes, args.edit));
+    folders.extend(args.tab_parents);
+    folders.insert(root);
+    folders
+}
+
+fn is_in_open_folders(listings: &FolderListings, root: &Path, folder: &Path) -> bool {
+    folder
+        .ancestors()
+        .skip(1)
+        .take_while(|ancestor| *ancestor != root)
+        .all(|ancestor| listings.is_expanded(ancestor))
+}
+
+pub(crate) fn reset_directory(
+    tree: &mut FileTree,
+    fs: Arc<dyn Fs>,
+    directory: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<Inspector>,
+) {
+    tree.listings.reset(directory.clone());
+    tree.ignored.clear();
+    tree.display.invalidate_rows();
+    tree.selection.clear();
+    tree.deleted.reset();
+    tree.filter.invalidate_index();
+    tree.display.clear_pending_reveal();
+    tree.filter.editor.update(cx, |editor, cx| {
+        editor.set_text("", window, cx);
+    });
+    let context = tree.search_context_for(fs.clone(), directory.clone());
+    tree.set_filter(String::new(), context, cx);
+    tree.listings.load(fs.clone(), directory, cx);
+    tree.ignored.refresh(fs, tree.listings.root.clone(), cx);
+}
+
+pub(crate) fn tab_parents(tabs: &[super::file_tab::FileTab]) -> HashSet<PathBuf> {
+    tabs.iter()
+        .filter_map(|tab| tab.path().parent().map(Path::to_path_buf))
+        .collect()
 }

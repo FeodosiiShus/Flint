@@ -791,7 +791,7 @@ impl ThreadView {
     pub(crate) fn pause_media(&mut self, cx: &mut Context<Self>) {
         if let Some(inspector) = &self.inspector {
             inspector.update(cx, |inspector, cx| {
-                crate::inspector::file_tab::inspector_pause_all(inspector, cx);
+                crate::inspector::working_folder_sync::pause_videos_of(inspector, cx);
             });
         }
     }

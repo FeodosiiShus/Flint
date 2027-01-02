@@ -141,8 +141,15 @@ fn apply_renamed_name_edit(
     }
     super::super::file_tree::reveal_and_select(this, &to, cx);
     {
-        let mut panel = super::super::disk_sync::panel_of!(this);
-        this.disk_sync.sync_watch(&mut panel, cx);
+        let folders = crate::inspector::file_tree::folders_to_watch(
+            &mut this.file_tree,
+            crate::inspector::file_tree::WatchArgs {
+                changes: &this.changes,
+                edit: this.file_actions.edit(),
+                tab_parents: crate::inspector::file_tree::tab_parents(&this.tabs),
+            },
+        );
+        this.disk_sync.sync_watch(folders, &this.tabs, cx);
     }
     cx.notify();
 }
@@ -217,7 +224,13 @@ fn apply_tab_move(this: &mut Inspector, tab_move: TabMove, cx: &mut Context<Insp
     if old_path.extension() != new_path.extension()
         && let Some(buffer) = buffer
     {
-        this.disk_sync.color(buffer, new_path.clone(), cx).detach();
+        super::super::media::color_buffer(
+            buffer,
+            new_path.clone(),
+            this.disk_sync.language_registry.clone(),
+            cx,
+        )
+        .detach();
     }
     if this.active_file.as_deref() == Some(old_path.as_path()) {
         this.active_file = Some(new_path.clone());
@@ -442,8 +455,15 @@ pub(super) fn collapse_all_folders(this: &mut Inspector, cx: &mut Context<Inspec
     this.file_tree.listings.collapse_all();
     this.file_tree.display.invalidate_rows();
     {
-        let mut panel = super::super::disk_sync::panel_of!(this);
-        this.disk_sync.sync_watch(&mut panel, cx);
+        let folders = crate::inspector::file_tree::folders_to_watch(
+            &mut this.file_tree,
+            crate::inspector::file_tree::WatchArgs {
+                changes: &this.changes,
+                edit: this.file_actions.edit(),
+                tab_parents: crate::inspector::file_tree::tab_parents(&this.tabs),
+            },
+        );
+        this.disk_sync.sync_watch(folders, &this.tabs, cx);
     }
     cx.notify();
 }

@@ -17,7 +17,7 @@ const WATCH_LATENCY: Duration = Duration::from_millis(100);
 
 /// What the panel has to read again.
 #[derive(Default)]
-pub(super) struct Changes {
+pub(in crate::inspector) struct Changes {
     pub files: HashSet<PathBuf>,
     /// Folders with other entries than before.
     pub listings: HashSet<PathBuf>,

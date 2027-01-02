@@ -259,8 +259,13 @@ async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut
     fs.insert_file(path("0.rs"), Vec::new()).await;
     fs.insert_file(path("made.rs"), Vec::new()).await;
     inspector.update_in(cx, |inspector, window, cx| {
-        let mut panel = super::disk_sync::panel_of!(inspector);
-        inspector.disk_sync.read_disk_again(&mut panel, window, cx);
+        inspector.disk_sync.read_disk_again(
+            &mut inspector.tabs,
+            &mut inspector.file_tree,
+            &inspector.changes,
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     draw(cx);

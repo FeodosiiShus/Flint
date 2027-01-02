@@ -1,3 +1,4 @@
+use super::disk_sync::SyncDiffsArgs;
 use super::file_tree::ChangeStats;
 use super::*;
 
@@ -72,9 +73,8 @@ impl Inspector {
                 .load(self.disk_sync.fs.clone(), parent, cx);
         }
         for path in edited_files {
-            let mut panel = super::disk_sync::panel_of!(self);
             self.disk_sync
-                .read_file_again(&mut panel, &path, window, cx);
+                .read_file_again(&mut self.tabs, &path, window, cx);
         }
         if has_other_files {
             self.file_tree.invalidate_filter_index(cx);
@@ -87,8 +87,17 @@ impl Inspector {
                 cx,
             );
         }
-        let mut panel = super::disk_sync::panel_of!(self);
-        self.disk_sync.sync_file_diffs(&mut panel, window, cx);
+        let active = self.active_file.clone();
+        self.disk_sync.sync_file_diffs(
+            SyncDiffsArgs {
+                tabs: &mut self.tabs,
+                changes: &self.changes,
+                active_file: &active,
+                shown_before: &mut self.shown_before,
+            },
+            window,
+            cx,
+        );
         cx.notify();
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use editor::{
     Bias, Direction, HiddenDiffHunkRenderer, SelectionEffects, ToPoint as _, scroll::Autoscroll,
 };
-use gpui::{App, Context, Entity, WeakEntity, Window};
+use gpui::{App, Entity, WeakEntity, Window};
 use language::language_settings::SoftWrap;
 use language::{Buffer, Point};
 

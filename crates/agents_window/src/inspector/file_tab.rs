@@ -16,6 +16,7 @@ use ui::{
     prelude::*,
 };
 
+use super::disk_sync::SyncDiffsArgs;
 use super::file_view::{
     FileTabBase, FileTabPlace, base_text, configure_file_editor, deleted_note, desired_file_base,
     setup_file_editor,
@@ -152,6 +153,7 @@ impl FileTab {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn is_playing(&self, cx: &App) -> bool {
         matches!(&self.content, FileContent::Video(view) if view.read(cx).is_playing())
     }
@@ -431,7 +433,6 @@ impl FileTab {
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) -> Task<()> {
-        use super::disk_sync::{Panel, panel_of, set_tab_content};
         let path = self.path().to_path_buf();
         let change = request
             .changes
@@ -520,7 +521,6 @@ fn show_prepared_text(
     prepared: PreparedText<'_>,
     cx: &mut gpui::AsyncWindowContext,
 ) {
-    use super::disk_sync::panel_of;
     let PreparedText {
         path,
         text_diff,
@@ -528,14 +528,24 @@ fn show_prepared_text(
         has_entry,
     } = prepared;
     this.update_in(cx, |this, window, cx| {
-        let mut panel = panel_of!(this);
-        if panel.active_file.as_deref() == Some(path) {
-            *panel.shown_before = None;
+        if this.active_file.as_deref() == Some(path) {
+            this.shown_before = None;
         }
-        if let Some(tab) = panel.tabs.iter_mut().find(|tab| tab.path() == path) {
+        if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path() == path) {
             tab.show_text(text_diff, base, has_entry, window, cx);
         }
-        this.disk_sync.sync_file_diffs(&mut panel, window, cx);
+        let active = this.active_file.clone();
+        this.disk_sync.sync_file_diffs(
+            SyncDiffsArgs {
+                tabs: &mut this.tabs,
+                changes: &this.changes,
+                active_file: &active,
+                shown_before: &mut this.shown_before,
+            },
+            window,
+            cx,
+        );
+        cx.notify();
     })
     .ok();
 }
@@ -558,7 +568,6 @@ async fn refresh_loaded_text(
     loaded: LoadedText,
     cx: &mut gpui::AsyncWindowContext,
 ) {
-    use super::disk_sync::panel_of;
     let LoadedText { path, text } = loaded;
     let set_text = this
         .update(cx, |this, cx| {
@@ -581,8 +590,17 @@ async fn refresh_loaded_text(
         .ok();
     }
     this.update_in(cx, |this, window, cx| {
-        let mut panel = panel_of!(this);
-        this.disk_sync.sync_file_diffs(&mut panel, window, cx);
+        let active = this.active_file.clone();
+        this.disk_sync.sync_file_diffs(
+            SyncDiffsArgs {
+                tabs: &mut this.tabs,
+                changes: &this.changes,
+                active_file: &active,
+                shown_before: &mut this.shown_before,
+            },
+            window,
+            cx,
+        );
     })
     .ok();
 }
@@ -628,11 +646,16 @@ fn fail_tab(
     text: gpui::SharedString,
     cx: &mut gpui::AsyncWindowContext,
 ) {
-    use super::disk_sync::{panel_of, set_tab_content};
     this.update_in(cx, |this, window, cx| {
-        keep_focus_of_tab(&this.tabs, path, &this.focus_handle, window, cx);
-        let mut panel = panel_of!(this);
-        set_tab_content(&mut panel, path, FileContent::Failed(text), cx);
+        let focus_handle = this.focus_handle.clone();
+        keep_focus_of_tab(&this.tabs, path, &focus_handle, window, cx);
+        if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path() == path) {
+            tab.set_content(FileContent::Failed(text));
+        }
+        if this.active_file.as_deref() == Some(path) {
+            this.shown_before = None;
+        }
+        cx.notify();
     })
     .ok();
 }
@@ -683,20 +706,13 @@ pub(super) fn keep_focus_of(
     }
 }
 
-pub(crate) fn inspector_any_playing(inspector: &Inspector, cx: &App) -> bool {
-    any_playing(&inspector.tabs, cx)
-}
-
-pub(crate) fn inspector_pause_all(inspector: &Inspector, cx: &mut App) {
-    pause_all_videos(&inspector.tabs, cx);
-}
-
 pub(crate) fn pause_all_videos(tabs: &[FileTab], cx: &mut App) {
     for tab in tabs {
         tab.pause_video(cx);
     }
 }
 
+#[cfg(test)]
 pub(crate) fn any_playing(tabs: &[FileTab], cx: &App) -> bool {
     tabs.iter().any(|tab| tab.is_playing(cx))
 }

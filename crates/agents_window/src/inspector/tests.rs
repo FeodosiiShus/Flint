@@ -39,6 +39,7 @@ mod change_stats;
 mod changes_search_bar;
 mod changes_view;
 mod disk;
+mod expansion_tests;
 mod file_actions;
 mod file_tree;
 mod file_view;
@@ -227,8 +228,15 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
             }
         }
         {
-            let mut panel = super::disk_sync::panel_of!(inspector);
-            inspector.disk_sync.sync_watch(&mut panel, cx);
+            let folders = crate::inspector::file_tree::folders_to_watch(
+                &mut inspector.file_tree,
+                crate::inspector::file_tree::WatchArgs {
+                    changes: &inspector.changes,
+                    edit: inspector.file_actions.edit(),
+                    tab_parents: crate::inspector::file_tree::tab_parents(&inspector.tabs),
+                },
+            );
+            inspector.disk_sync.sync_watch(folders, &inspector.tabs, cx);
         }
         cx.notify();
     });
@@ -252,8 +260,15 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
             }
         }
         {
-            let mut panel = super::disk_sync::panel_of!(inspector);
-            inspector.disk_sync.sync_watch(&mut panel, cx);
+            let folders = crate::inspector::file_tree::folders_to_watch(
+                &mut inspector.file_tree,
+                crate::inspector::file_tree::WatchArgs {
+                    changes: &inspector.changes,
+                    edit: inspector.file_actions.edit(),
+                    tab_parents: crate::inspector::file_tree::tab_parents(&inspector.tabs),
+                },
+            );
+            inspector.disk_sync.sync_watch(folders, &inspector.tabs, cx);
         }
         cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
@@ -1199,82 +1214,6 @@ async fn show_changes_switches_back_from_a_file_tab(cx: &mut TestAppContext) {
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file(), None);
         assert_eq!(inspector.tabs.len(), 1);
-    });
-}
-
-#[gpui::test]
-async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.run_until_parked();
-    inspector.update(cx, |inspector, cx| {
-        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
-            &mut crate::inspector::file_tree::selection::SelectionParts {
-                selection: &mut inspector.file_tree.selection,
-                listings: &mut inspector.file_tree.listings,
-                display: &mut inspector.file_tree.display,
-            },
-            &path("src"),
-        ) {
-            for directory in to_load {
-                inspector
-                    .file_tree
-                    .listings
-                    .load(inspector.disk_sync.fs.clone(), directory, cx);
-            }
-        }
-        {
-            let mut panel = super::disk_sync::panel_of!(inspector);
-            inspector.disk_sync.sync_watch(&mut panel, cx);
-        }
-        cx.notify();
-    });
-    cx.run_until_parked();
-    inspector.update(cx, |inspector, cx| {
-        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
-            &mut crate::inspector::file_tree::selection::SelectionParts {
-                selection: &mut inspector.file_tree.selection,
-                listings: &mut inspector.file_tree.listings,
-                display: &mut inspector.file_tree.display,
-            },
-            &path("src"),
-        ) {
-            for directory in to_load {
-                inspector
-                    .file_tree
-                    .listings
-                    .load(inspector.disk_sync.fs.clone(), directory, cx);
-            }
-        }
-        {
-            let mut panel = super::disk_sync::panel_of!(inspector);
-            inspector.disk_sync.sync_watch(&mut panel, cx);
-        }
-        cx.notify();
-        assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
-        if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
-            &mut crate::inspector::file_tree::selection::SelectionParts {
-                selection: &mut inspector.file_tree.selection,
-                listings: &mut inspector.file_tree.listings,
-                display: &mut inspector.file_tree.display,
-            },
-            &path("src"),
-        ) {
-            for directory in to_load {
-                inspector
-                    .file_tree
-                    .listings
-                    .load(inspector.disk_sync.fs.clone(), directory, cx);
-            }
-        }
-        {
-            let mut panel = super::disk_sync::panel_of!(inspector);
-            inspector.disk_sync.sync_watch(&mut panel, cx);
-        }
-        cx.notify();
-        assert!(inspector.file_tree.listings.is_expanded(&path("src")));
-        assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
     });
 }
 

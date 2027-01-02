@@ -32,7 +32,7 @@ impl ThreadView {
         let synced = cx
             .with_window(cx.entity_id(), |window, cx| {
                 inspector.update(cx, |inspector, cx| {
-                    crate::inspector::working_folder_sync::sync_working_folder_impl(
+                    crate::inspector::working_folder_sync::sync_working_folder_of(
                         inspector, window, cx,
                     );
                 });
@@ -49,7 +49,7 @@ impl ThreadView {
                 };
                 cx.with_window(cx.entity_id(), |window, cx| {
                     inspector.update(cx, |inspector, cx| {
-                        crate::inspector::working_folder_sync::sync_working_folder_impl(
+                        crate::inspector::working_folder_sync::sync_working_folder_of(
                             inspector, window, cx,
                         );
                     });

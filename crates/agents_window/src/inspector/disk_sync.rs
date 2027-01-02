@@ -21,13 +21,12 @@ use super::file_view::{
     FileTabBase, apply_place, base_text, configure_file_editor_sides, deleted_note,
     desired_file_base,
 };
-use super::media::{color_buffer, load_media_content};
+use super::media::load_media_content;
 use super::moved_files::{FileIdentity, MovedFiles};
 use super::{ChangedFile, FileContent, Inspector};
 use crate::thread::{DiffState, FileKind, ThreadEntry, ThreadEvent};
 
 const PAUSE_BETWEEN_READINGS: Duration = Duration::from_millis(200);
-const DISK_REFRESH_DELAY: Duration = Duration::from_millis(300);
 
 pub(super) struct FolderWatch {
     folders: HashSet<PathBuf>,
@@ -36,27 +35,17 @@ pub(super) struct FolderWatch {
     _new_editors: Subscription,
 }
 
-pub(crate) struct Panel<'a> {
-    pub(crate) tabs: &'a mut Vec<FileTab>,
-    pub(crate) tree: &'a mut super::FileTree,
-    pub(crate) changes: &'a [ChangedFile],
-    pub(crate) edit: Option<NameEdit>,
-    pub(crate) active_file: &'a mut Option<PathBuf>,
-    pub(crate) shown_before: &'a mut Option<Option<PathBuf>>,
-}
-
-pub(crate) fn set_tab_content(
-    panel: &mut Panel<'_>,
+fn set_tab_content(
+    this: &mut Inspector,
     path: &Path,
     content: FileContent,
     cx: &mut Context<Inspector>,
 ) {
-    let is_loaded = matches!(&content, FileContent::Loaded { .. });
-    if let Some(tab) = panel.tabs.iter_mut().find(|tab| tab.path() == path) {
+    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path() == path) {
         tab.set_content(content);
     }
-    if panel.active_file.as_deref() == Some(path) && is_loaded {
-        *panel.shown_before = None;
+    if this.active_file.as_deref() == Some(path) {
+        this.shown_before = None;
     }
     cx.notify();
 }
@@ -65,7 +54,35 @@ pub(crate) struct DiskSetup {
     pub(crate) fs: Arc<dyn fs::Fs>,
     pub(crate) directory: PathBuf,
     pub(crate) language_registry: Option<Arc<LanguageRegistry>>,
-    pub(crate) changes_view: Entity<ChangesView>,
+    pub(super) changes_view: Entity<ChangesView>,
+}
+
+pub(super) struct DiskChangeArgs<'a> {
+    pub(super) tabs: &'a mut Vec<FileTab>,
+    pub(super) tree: &'a mut super::FileTree,
+    pub(super) changes: &'a [ChangedFile],
+    pub(super) edit: Option<NameEdit>,
+    pub(super) disk_changes: Changes,
+}
+
+pub(crate) struct SyncDiffsArgs<'a> {
+    pub(crate) tabs: &'a mut Vec<FileTab>,
+    pub(crate) changes: &'a [ChangedFile],
+    pub(crate) active_file: &'a Option<PathBuf>,
+    pub(crate) shown_before: &'a mut Option<Option<PathBuf>>,
+}
+
+pub(crate) struct DeletedTabArgs<'a> {
+    pub(crate) tabs: &'a mut Vec<FileTab>,
+    pub(crate) changes: &'a [ChangedFile],
+    pub(crate) active_file: &'a Option<PathBuf>,
+    pub(crate) shown_before: &'a mut Option<Option<PathBuf>>,
+    pub(crate) index: usize,
+}
+
+pub(crate) struct TabSyncArgs<'a> {
+    pub(crate) tabs: &'a mut Vec<FileTab>,
+    pub(crate) changes: &'a [ChangedFile],
 }
 
 pub(crate) struct DiskSync {
@@ -75,10 +92,33 @@ pub(crate) struct DiskSync {
     pub(crate) fs: Arc<dyn fs::Fs>,
     pub(super) directory: PathBuf,
     pub(super) language_registry: Option<Arc<LanguageRegistry>>,
-    pub(crate) changes_view: Entity<ChangesView>,
+    pub(super) changes_view: Entity<ChangesView>,
     watch: Option<FolderWatch>,
     refresh: Option<Task<()>>,
     _show_changes: Task<()>,
+}
+
+fn abandon_if_renamed(
+    this: &mut Inspector,
+    index: usize,
+    intent: &LoadIntent<'_>,
+    window: &mut Window,
+    cx: &mut Context<Inspector>,
+) -> bool {
+    let current = match this.tabs.get(index) {
+        Some(tab) if tab.path() == intent.path => return false,
+        Some(tab) => tab.path().to_path_buf(),
+        None => return true,
+    };
+    let outdated = match this.tabs.get_mut(index) {
+        Some(tab) => tab.abandon_load().1,
+        None => return true,
+    };
+    if outdated {
+        this.disk_sync
+            .start_load(&mut this.tabs, &current, window, cx);
+    }
+    true
 }
 
 fn begin_loaded_file(
@@ -89,31 +129,40 @@ fn begin_loaded_file(
     cx: &mut Context<Inspector>,
 ) -> Option<Task<()>> {
     let index = FileTab::index_being_loaded(&this.tabs, &intent)?;
-    let tab = this.tabs.get_mut(index)?;
-    if tab.path() != intent.path {
-        let (current, outdated) = tab.abandon_load();
-        if outdated {
-            let mut panel = panel_of!(this);
-            this.disk_sync.start_load(&mut panel, &current, window, cx);
-        }
+    if abandon_if_renamed(this, index, &intent, window, cx) {
         return None;
     }
-    if is_missing && let Some(identity) = tab.disk.identity.take() {
+    let moved_identity = take_moved_identity(this, index, is_missing, cx)?;
+    if let Some(identity) = moved_identity {
         let path = intent.path.to_path_buf();
         this.disk_sync
             .look_for_moved_file(path, identity, window, cx);
         return None;
     }
-    if tab.disk.is_deleted != is_missing {
-        tab.disk.is_deleted = is_missing;
-        cx.notify();
-    }
     let request = this.disk_sync.load_request(&this.changes);
     let path = intent.path.to_path_buf();
+    let tab = this.tabs.get(index)?;
     Some(
         this.disk_sync
             .load_file_from_request(path, tab, request, window, cx),
     )
+}
+
+fn take_moved_identity(
+    this: &mut Inspector,
+    index: usize,
+    is_missing: bool,
+    cx: &mut Context<Inspector>,
+) -> Option<Option<FileIdentity>> {
+    let tab = this.tabs.get_mut(index)?;
+    if is_missing && tab.disk.identity.is_some() {
+        return Some(tab.disk.identity.take());
+    }
+    if tab.disk.is_deleted != is_missing {
+        tab.disk.is_deleted = is_missing;
+        cx.notify();
+    }
+    Some(None)
 }
 
 fn finish_loaded_file(
@@ -129,12 +178,11 @@ fn finish_loaded_file(
     let Some(tab) = this.tabs.get_mut(index) else {
         return;
     };
+    let current = tab.path().to_path_buf();
     let outdated = tab.finish_load(identity);
     if outdated {
-        let current = tab.path().to_path_buf();
-        drop(tab);
-        let mut panel = panel_of!(this);
-        this.disk_sync.start_load(&mut panel, &current, window, cx);
+        this.disk_sync
+            .start_load(&mut this.tabs, &current, window, cx);
     }
 }
 
@@ -153,9 +201,17 @@ impl DiskSync {
                 while woken.recv().await.is_ok() {
                     let taken = changes.take();
                     let shown = this.update_in(cx, |this, window, cx| {
-                        let mut panel = panel_of!(this);
-                        this.disk_sync
-                            .apply_disk_changes(&mut panel, taken, window, cx);
+                        this.disk_sync.apply_disk_changes(
+                            DiskChangeArgs {
+                                tabs: &mut this.tabs,
+                                tree: &mut this.file_tree,
+                                changes: &this.changes,
+                                edit: this.file_actions.edit().cloned(),
+                                disk_changes: taken,
+                            },
+                            window,
+                            cx,
+                        );
                     });
                     if shown.is_err() {
                         return;
@@ -197,10 +253,16 @@ impl DiskSync {
 
     pub(crate) fn set_on_screen(
         &mut self,
-        panel: &mut Panel<'_>,
+        folders: HashSet<PathBuf>,
+        tabs: &[FileTab],
         on_screen: bool,
         cx: &mut Context<Inspector>,
     ) {
+        if !on_screen {
+            for tab in tabs {
+                tab.pause_video(cx);
+            }
+        }
         if self.is_watching() == on_screen {
             return;
         }
@@ -209,12 +271,12 @@ impl DiskSync {
             self.editor_files = EditorFiles::default();
             return;
         }
-        let (wanted, folders) = smol::channel::unbounded();
+        let (wanted, wanted_folders) = smol::channel::unbounded();
         let new_editors = EditorFiles::follow_new_editors(self.changes.clone(), cx);
         let task = cx.background_spawn(watch_folders(
             self.fs.clone(),
             self.directory.clone(),
-            folders,
+            wanted_folders,
             self.changes.clone(),
         ));
         self.watch = Some(FolderWatch {
@@ -223,128 +285,114 @@ impl DiskSync {
             _task: task,
             _new_editors: new_editors,
         });
-        self.sync_watch(panel, cx);
+        self.sync_watch(folders, tabs, cx);
     }
 
-    pub(super) fn sync_watch(&mut self, panel: &mut Panel<'_>, cx: &mut Context<Inspector>) {
-        let root = self.directory.clone();
-        let mut folders = super::file_tree::expanded_folders(&panel.tree.listings)
-            .into_iter()
-            .filter(|folder| is_in_open_folders(&panel.tree.listings, &root, folder))
-            .collect::<HashSet<_>>();
-        folders.extend(
-            panel
-                .tree
-                .visible_chain_folders(panel.changes, panel.edit.as_ref()),
-        );
-        folders.extend(
-            panel
-                .tabs
-                .iter()
-                .filter_map(|tab| tab.path().parent().map(Path::to_path_buf)),
-        );
-        folders.insert(root);
+    pub(super) fn sync_watch(
+        &mut self,
+        folders: HashSet<PathBuf>,
+        tabs: &[FileTab],
+        cx: &mut Context<Inspector>,
+    ) {
         let Some(watch) = &mut self.watch else { return };
         if watch.folders != folders {
             watch.folders = folders.clone();
             watch.wanted.try_send(folders).ok();
         }
-        self.editor_files.sync(&self.changes, panel.tabs, cx);
+        self.editor_files.sync(&self.changes, tabs, cx);
     }
 
     pub(super) fn apply_disk_changes(
         &mut self,
-        panel: &mut Panel<'_>,
-        changes: Changes,
+        args: DiskChangeArgs<'_>,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
         if !self.is_watching() {
             return;
         }
-        if changes.editor_files {
+        let DiskChangeArgs {
+            tabs,
+            tree,
+            changes,
+            edit,
+            disk_changes,
+        } = args;
+        if disk_changes.editor_files {
             let collector = self.changes.clone();
-            let tabs: &[FileTab] = panel.tabs;
             self.editor_files.sync(&collector, tabs, cx);
         }
-        for path in changed_open_files(panel.tabs, &changes) {
-            self.read_file_again(panel, &path, window, cx);
+        for path in changed_open_files(tabs, &disk_changes) {
+            self.read_file_again(tabs, &path, window, cx);
         }
-        let chain_folders = panel
-            .tree
-            .visible_chain_folders(panel.changes, panel.edit.as_ref());
+        let chain_folders = tree.visible_chain_folders(changes, edit.as_ref());
         let to_load = folders_to_load(FoldersToLoad {
-            listings: &panel.tree.listings,
-            changes: &changes,
+            listings: &tree.listings,
+            changes: &disk_changes,
             root: &self.directory,
             chain_folders: &chain_folders,
         });
         for folder in to_load {
-            panel.tree.listings.load(self.fs.clone(), folder, cx);
+            tree.listings.load(self.fs.clone(), folder, cx);
         }
-        if !changes.listings.is_empty() || !changes.folders.is_empty() {
-            refresh_tree(self, panel, window, cx);
+        if !disk_changes.listings.is_empty() || !disk_changes.folders.is_empty() {
+            refresh_tree(self, tree, changes, window, cx);
         }
     }
 }
 
 fn refresh_tree(
     sync: &DiskSync,
-    panel: &mut Panel<'_>,
+    tree: &mut super::FileTree,
+    changes: &[ChangedFile],
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    panel.tree.invalidate_filter_index(cx);
-    panel
-        .tree
-        .ignored
+    tree.invalidate_filter_index(cx);
+    tree.ignored
         .refresh(sync.fs.clone(), sync.directory.clone(), cx);
-    let context = panel
-        .tree
-        .search_context_for(sync.fs.clone(), sync.directory.clone());
-    panel.tree.rerun_filter(context, cx);
-    let changes_vec = panel.changes.to_vec();
-    let fs = sync.fs.clone();
-    let changes_view = sync.changes_view.clone();
-    panel
-        .tree
-        .check_deleted_files(&changes_vec, fs, changes_view, window, cx);
+    let context = tree.search_context_for(sync.fs.clone(), sync.directory.clone());
+    tree.rerun_filter(context, cx);
+    tree.check_deleted_files(
+        changes,
+        sync.fs.clone(),
+        sync.changes_view.clone(),
+        window,
+        cx,
+    );
 }
 
 impl DiskSync {
     pub(crate) fn read_disk_again(
         &mut self,
-        panel: &mut Panel<'_>,
+        tabs: &mut Vec<FileTab>,
+        tree: &mut super::FileTree,
+        changes: &[ChangedFile],
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
         self.refresh = None;
-        let open_files: Vec<PathBuf> = panel
-            .tabs
-            .iter()
-            .map(|tab| tab.path().to_path_buf())
-            .collect();
-        self.editor_files.sync(&self.changes, panel.tabs, cx);
+        let open_files: Vec<PathBuf> = tabs.iter().map(|tab| tab.path().to_path_buf()).collect();
+        self.editor_files.sync(&self.changes, tabs, cx);
         for path in open_files {
-            self.read_file_again(panel, &path, window, cx);
+            self.read_file_again(tabs, &path, window, cx);
         }
-        let mut directories = super::file_tree::expanded_folders(&panel.tree.listings);
+        let mut directories = super::file_tree::expanded_folders(&tree.listings);
         directories.push(self.directory.clone());
         for directory in directories {
-            panel.tree.listings.load(self.fs.clone(), directory, cx);
+            tree.listings.load(self.fs.clone(), directory, cx);
         }
-        refresh_tree(self, panel, window, cx);
+        refresh_tree(self, tree, changes, window, cx);
     }
 
     pub(super) fn read_file_again(
         &mut self,
-        panel: &mut Panel<'_>,
+        tabs: &mut Vec<FileTab>,
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
-        let Some(is_loading) = panel
-            .tabs
+        let Some(is_loading) = tabs
             .iter()
             .find(|tab| tab.path() == path)
             .map(|tab| tab.loading.is_loading)
@@ -352,25 +400,25 @@ impl DiskSync {
             return;
         };
         if is_loading {
-            if let Some(tab) = panel.tabs.iter_mut().find(|tab| tab.path() == path) {
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.path() == path) {
                 tab.loading.is_outdated = true;
             }
         } else {
-            self.start_load(panel, path, window, cx);
+            self.start_load(tabs, path, window, cx);
         }
     }
 
     pub(super) fn start_load(
         &mut self,
-        panel: &mut Panel<'_>,
+        tabs: &mut [FileTab],
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
-        let Some(started_at) = panel.tabs.iter().position(|tab| tab.path() == path) else {
+        let Some(started_at) = tabs.iter().position(|tab| tab.path() == path) else {
             return;
         };
-        let Some(tab) = panel.tabs.get_mut(started_at) else {
+        let Some(tab) = tabs.get_mut(started_at) else {
             return;
         };
         let previous_identity = tab.begin_load();
@@ -410,7 +458,7 @@ impl DiskSync {
             })
             .log_err();
         });
-        if let Some(tab) = panel.tabs.get_mut(started_at) {
+        if let Some(tab) = tabs.get_mut(started_at) {
             tab.loading.task = spawned;
         }
     }
@@ -472,49 +520,61 @@ impl DiskSync {
                     )),
                     Err(error) => FileContent::Failed(format!("{error:#}").into()),
                 };
-                let mut panel = panel_of!(this);
-                set_tab_content(&mut panel, &path, content, cx);
+                set_tab_content(this, &path, content, cx);
             })
             .ok();
         })
     }
 
-    pub(super) fn color(
-        &self,
-        buffer: Entity<language::Buffer>,
-        path: PathBuf,
-        cx: &mut Context<Inspector>,
-    ) -> Task<()> {
-        color_buffer(buffer, path, self.language_registry.clone(), cx)
-    }
-
     pub(super) fn sync_file_diffs(
         &mut self,
-        panel: &mut Panel<'_>,
+        args: SyncDiffsArgs<'_>,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
-        for index in 0..panel.tabs.len() {
-            if sync_deleted_tab(self, panel, index, window, cx) {
+        let SyncDiffsArgs {
+            tabs,
+            changes,
+            active_file,
+            shown_before,
+        } = args;
+        for index in 0..tabs.len() {
+            let deleted_args = DeletedTabArgs {
+                tabs: &mut *tabs,
+                changes,
+                active_file,
+                shown_before: &mut *shown_before,
+                index,
+            };
+            if sync_deleted_tab(self, deleted_args, window, cx) {
                 continue;
             }
-            sync_loaded_tab(self, panel, index, window, cx);
+            sync_loaded_tab(
+                self,
+                TabSyncArgs {
+                    tabs: &mut *tabs,
+                    changes,
+                },
+                index,
+                window,
+                cx,
+            );
         }
     }
 
     pub(super) fn apply_file_place(
         &mut self,
-        panel: &mut Panel<'_>,
+        tabs: &mut [FileTab],
+        changes: &[ChangedFile],
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Inspector>,
     ) {
-        let pending = panel
-            .changes
+        let pending = changes
             .iter()
             .find(|change| change.diff.path.as_path() == path)
             .is_some_and(|change| change.state == DiffState::Pending);
-        let Some(tab) = panel.tabs.iter_mut().find(|tab| tab.path() == path) else {
+        let Some(tab) = tabs.iter_mut().find(|tab| tab.path() == path) else {
             return;
         };
         apply_place(tab, pending, window, cx);
@@ -531,9 +591,19 @@ impl DiskSync {
             return;
         }
         self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(DISK_REFRESH_DELAY).await;
-            this.update_in(cx, |this, window, cx| read_disk_again_of(this, window, cx))
-                .log_err();
+            cx.background_executor()
+                .timer(super::DISK_REFRESH_DELAY)
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.disk_sync.read_disk_again(
+                    &mut this.tabs,
+                    &mut this.file_tree,
+                    &this.changes,
+                    window,
+                    cx,
+                );
+            })
+            .log_err();
         }));
     }
 }
@@ -565,30 +635,44 @@ fn may_have_changed_files(
 
 fn sync_deleted_tab(
     sync: &mut DiskSync,
-    panel: &mut Panel<'_>,
-    index: usize,
+    args: DeletedTabArgs<'_>,
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) -> bool {
-    let Some(tab) = panel.tabs.get(index) else {
+    let DeletedTabArgs {
+        tabs,
+        changes,
+        active_file,
+        shown_before,
+        index,
+    } = args;
+    let Some(tab) = tabs.get(index) else {
         return true;
     };
     if !tab.is_deleted() {
         return false;
     }
     let path = tab.path().to_path_buf();
-    let change = panel
-        .changes
+    let change = changes
         .iter()
         .find(|c| c.diff.path.as_path() == path.as_path());
     match deleted_failure(tab, change) {
-        DeletedFailure::NotDeleted => false,
         DeletedFailure::Failed(message) => {
-            set_failed_if_new(panel, index, message, cx);
+            set_failed_if_new(
+                &mut DeletedTabArgs {
+                    tabs,
+                    changes,
+                    active_file,
+                    shown_before,
+                    index,
+                },
+                message,
+                cx,
+            );
             true
         }
         DeletedFailure::LoadAgain => {
-            sync.read_file_again(panel, &path, window, cx);
+            sync.read_file_again(tabs, &path, window, cx);
             true
         }
         DeletedFailure::ShowLoaded => false,
@@ -596,7 +680,6 @@ fn sync_deleted_tab(
 }
 
 enum DeletedFailure {
-    NotDeleted,
     Failed(gpui::SharedString),
     LoadAgain,
     ShowLoaded,
@@ -622,48 +705,57 @@ fn deleted_failure(tab: &FileTab, change: Option<&ChangedFile>) -> DeletedFailur
 }
 
 fn set_failed_if_new(
-    panel: &mut Panel<'_>,
-    index: usize,
+    args: &mut DeletedTabArgs<'_>,
     message: gpui::SharedString,
     cx: &mut Context<Inspector>,
 ) {
-    let already = panel
-        .tabs
+    let tabs = &mut *args.tabs;
+    let active_file = args.active_file;
+    let shown_before = &mut *args.shown_before;
+    let index = args.index;
+    let already = tabs
         .get(index)
         .is_some_and(|tab| matches!(&tab.content, FileContent::Failed(e) if e == &message));
-    if !already {
-        if let Some(t) = panel.tabs.get_mut(index) {
-            t.set_content(FileContent::Failed(message))
-        }
-        cx.notify();
+    if already {
+        return;
     }
+    let Some(path) = tabs.get(index).map(|tab| tab.path().to_path_buf()) else {
+        return;
+    };
+    if let Some(tab) = tabs.iter_mut().find(|tab| tab.path() == path.as_path()) {
+        tab.set_content(FileContent::Failed(message));
+    }
+    if active_file.as_deref() == Some(path.as_path()) {
+        *shown_before = None;
+    }
+    cx.notify();
 }
 
 fn sync_loaded_tab(
     sync: &mut DiskSync,
-    panel: &mut Panel<'_>,
+    args: TabSyncArgs<'_>,
     index: usize,
     window: &mut Window,
     cx: &mut Context<Inspector>,
 ) {
-    let Some(tab) = panel.tabs.get(index) else {
+    let TabSyncArgs { tabs, changes } = args;
+    let Some(tab) = tabs.get(index) else {
         return;
     };
     let FileContent::Loaded { text_diff, editor } = &tab.content else {
         return;
     };
     let path = tab.path().to_path_buf();
-    let base = desired_file_base(panel.changes, &path)
+    let base = desired_file_base(changes, &path)
         .or_else(|| tab.diff.synced_base.clone())
         .unwrap_or(FileTabBase::Text);
     if tab.diff.is_synced(&base) {
         if tab.diff.place.is_some() {
-            sync.apply_file_place(panel, &path, window, cx)
+            sync.apply_file_place(tabs, changes, &path, window, cx)
         }
         return;
     }
-    let has_entry = panel
-        .changes
+    let has_entry = changes
         .iter()
         .any(|c| c.diff.path.as_path() == path.as_path());
     let buffer = text_diff.buffer.clone();
@@ -691,6 +783,7 @@ fn sync_loaded_tab(
                     DiffFinish {
                         path: &path,
                         editor_id,
+                        editor_handle: &editor_handle,
                         base: &base,
                     },
                     window,
@@ -700,8 +793,7 @@ fn sync_loaded_tab(
             .log_err();
         }
     });
-    let _ = &editor_handle;
-    if let Some(tab) = panel.tabs.get_mut(index) {
+    if let Some(tab) = tabs.get_mut(index) {
         tab.diff.task = task
     }
 }
@@ -709,6 +801,7 @@ fn sync_loaded_tab(
 struct DiffFinish<'a> {
     path: &'a Path,
     editor_id: gpui::EntityId,
+    editor_handle: &'a gpui::WeakEntity<editor::SplittableEditor>,
     base: &'a FileTabBase,
 }
 
@@ -721,6 +814,7 @@ fn finish_diff_sync(
     let DiffFinish {
         path,
         editor_id,
+        editor_handle,
         base,
     } = finish;
     let Some(index) = this.tabs.iter().position(|tab| tab.path() == path) else {
@@ -736,36 +830,16 @@ fn finish_diff_sync(
     if !same {
         return;
     }
-    let editor_clone = tab.editor().cloned();
     if let Some(tab) = this.tabs.get_mut(index) {
         tab.diff.mark_loaded(base.clone())
     }
-    if let Some(editor) = editor_clone {
+    if let Some(editor) = editor_handle.upgrade() {
         editor.update(cx, |e, cx| e.update_split(window, cx));
         let inspector = cx.weak_entity();
         configure_file_editor_sides(&editor, path, inspector, cx);
     }
-    let mut panel = panel_of!(this);
     this.disk_sync
-        .apply_file_place(&mut panel, path, window, cx);
-}
-
-pub(crate) fn read_disk_again_of(
-    inspector: &mut Inspector,
-    window: &mut Window,
-    cx: &mut Context<Inspector>,
-) {
-    let mut panel = panel_of!(inspector);
-    inspector.disk_sync.read_disk_again(&mut panel, window, cx);
-}
-
-pub(crate) fn set_on_screen_of(
-    inspector: &mut Inspector,
-    on_screen: bool,
-    cx: &mut Context<Inspector>,
-) {
-    let mut panel = panel_of!(inspector);
-    inspector.disk_sync.set_on_screen(&mut panel, on_screen, cx);
+        .apply_file_place(&mut this.tabs, &this.changes, path, window, cx);
 }
 
 fn changed_open_files(tabs: &[FileTab], changes: &Changes) -> Vec<PathBuf> {
@@ -799,29 +873,3 @@ fn folders_to_load(request: FoldersToLoad<'_>) -> Vec<PathBuf> {
         .cloned()
         .collect()
 }
-
-fn is_in_open_folders(
-    listings: &super::file_tree::FolderListings,
-    root: &Path,
-    folder: &Path,
-) -> bool {
-    folder
-        .ancestors()
-        .skip(1)
-        .take_while(|a| *a != root)
-        .all(|a| listings.is_expanded(a))
-}
-
-macro_rules! panel_of {
-    ($this:expr) => {
-        crate::inspector::disk_sync::Panel {
-            tabs: &mut $this.tabs,
-            tree: &mut $this.file_tree,
-            changes: &$this.changes,
-            edit: $this.file_actions.edit().cloned(),
-            active_file: &mut $this.active_file,
-            shown_before: &mut $this.shown_before,
-        }
-    };
-}
-pub(crate) use panel_of;

@@ -687,7 +687,7 @@ impl ThreadView {
     pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.review_panel() {
             inspector.update(cx, |inspector, cx| {
-                crate::inspector::disk_sync::read_disk_again_of(inspector, window, cx);
+                crate::inspector::working_folder_sync::read_disk_again_of(inspector, window, cx);
             });
         }
     }

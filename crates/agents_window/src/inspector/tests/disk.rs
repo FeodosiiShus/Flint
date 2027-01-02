@@ -485,10 +485,9 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
     let fs = window.app_state.fs.as_fake();
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
         {
-            let mut panel = super::disk_sync::panel_of!(inspector);
             inspector
                 .disk_sync
-                .start_load(&mut panel, &path("a.rs"), window, cx);
+                .start_load(&mut inspector.tabs, &path("a.rs"), window, cx);
         }
         inspector.tabs[0].rename_path(path("renamed.rs"));
     });
@@ -496,10 +495,9 @@ async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppCo
     fs.insert_file(path("renamed.rs"), b"renamed\n".to_vec())
         .await;
     inspector.update_in(&mut window.cx, |inspector, window, cx| {
-        let mut panel = super::disk_sync::panel_of!(inspector);
         inspector
             .disk_sync
-            .read_file_again(&mut panel, &path("renamed.rs"), window, cx);
+            .read_file_again(&mut inspector.tabs, &path("renamed.rs"), window, cx);
     });
     window.cx.run_until_parked();
     window.draw();

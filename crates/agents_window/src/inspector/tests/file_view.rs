@@ -44,8 +44,17 @@ fn set_changes(
         inspector.changes = changes;
         inspector.sync_changes();
         {
-            let mut panel = super::disk_sync::panel_of!(inspector);
-            inspector.disk_sync.sync_file_diffs(&mut panel, window, cx);
+            let active = inspector.active_file.clone();
+            inspector.disk_sync.sync_file_diffs(
+                crate::inspector::disk_sync::SyncDiffsArgs {
+                    tabs: &mut inspector.tabs,
+                    changes: &inspector.changes,
+                    active_file: &active,
+                    shown_before: &mut inspector.shown_before,
+                },
+                window,
+                cx,
+            );
         }
         cx.notify();
     });
@@ -309,10 +318,9 @@ async fn a_new_edit_on_disk_adds_marks(cx: &mut TestAppContext) {
         cx,
     );
     inspector.update_in(cx, |inspector, window, cx| {
-        let mut panel = super::disk_sync::panel_of!(inspector);
         inspector
             .disk_sync
-            .read_file_again(&mut panel, &path("src/main.rs"), window, cx);
+            .read_file_again(&mut inspector.tabs, &path("src/main.rs"), window, cx);
     });
     cx.run_until_parked();
     draw(cx);
