@@ -4990,7 +4990,6 @@ dependencies = [
  "notify-rust",
  "oo7",
  "open",
- "parking_lot",
  "raw-window-handle",
  "smallvec",
  "smol",
@@ -5003,6 +5002,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
+ "x11_clipboard",
  "x11rb",
  "xkbcommon",
  "zed-xim",
@@ -15799,6 +15799,18 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "x11_clipboard"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_util",
+ "log",
+ "parking_lot",
+ "strum",
+ "x11rb",
+]
 
 [[package]]
 name = "x11rb"

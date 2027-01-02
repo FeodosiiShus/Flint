@@ -1,7 +1,6 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1292 lines")
-)]
+#![forbid(clippy::excessive_nesting, clippy::let_underscore_must_use)]
+#![forbid(clippy::mod_module_files, clippy::too_many_lines, clippy::unwrap_used)]
+#![cfg(any(target_os = "linux", target_os = "freebsd"))]
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0
@@ -952,14 +951,13 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
     }
 }
 
-pub(crate) struct Clipboard {
+pub struct Clipboard {
     inner: Arc<Inner>,
 }
 
 impl Clipboard {
     /// Returns the process's clipboard, connecting it to `display` if it doesn't exist yet.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub(crate) fn new(display: &str) -> Result<Self> {
+    pub fn new(display: &str) -> Result<Self> {
         let mut global_cb = CLIPBOARD.lock();
         if let Some(global_cb) = &*global_cb {
             return Ok(Self {
@@ -978,7 +976,7 @@ impl Clipboard {
                     }
                 }
             })
-            .unwrap();
+            .map_err(into_unknown)?;
         *global_cb = Some(GlobalClipboard {
             inner: Arc::clone(&ctx),
             server_handle: join_handle,
@@ -986,7 +984,7 @@ impl Clipboard {
         Ok(Self { inner: ctx })
     }
 
-    pub(crate) fn set_text(
+    pub fn set_text(
         &self,
         message: Cow<'_, str>,
         selection: ClipboardKind,
@@ -1028,7 +1026,7 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
-    pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
+    pub fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
         let image_entries = ImageFormat::iter()
             .map(|format| (self.image_format_atom(format), format))
             .collect::<Vec<_>>();
@@ -1124,7 +1122,7 @@ static HANDOVERS: Mutex<Vec<JoinHandle<()>>> = parking_lot::const_mutex(Vec::new
 /// Waits for dropped clipboards to finish handing their data to the clipboard manager.
 ///
 /// Called before the process exits, which would otherwise lose data still being handed over.
-pub(crate) fn wait_for_clipboard_handovers() {
+pub fn wait_for_clipboard_handovers() {
     let handovers = std::mem::take(&mut *HANDOVERS.lock());
     for handover in handovers {
         if handover.join().is_err() {
@@ -1199,7 +1197,7 @@ pub enum ClipboardKind {
 
 /// Configuration on how long to wait for a new X11 copy event is emitted.
 #[derive(Default)]
-pub(crate) enum WaitConfig {
+pub enum WaitConfig {
     /// Waits until the given [`Instant`] has reached.
     #[allow(
         unused,

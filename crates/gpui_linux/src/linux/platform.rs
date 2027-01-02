@@ -536,7 +536,7 @@ impl Drop for LinuxPlatform {
     fn drop(&mut self) {
         self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
         #[cfg(feature = "x11")]
-        crate::linux::wait_for_clipboard_handovers();
+        x11_clipboard::wait_for_clipboard_handovers();
     }
 }
 
@@ -616,7 +616,7 @@ impl Platform for LinuxPlatform {
             fun();
         }
         #[cfg(feature = "x11")]
-        crate::linux::wait_for_clipboard_handovers();
+        x11_clipboard::wait_for_clipboard_handovers();
     }
 
     fn quit(&self) {
