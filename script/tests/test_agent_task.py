@@ -1501,6 +1501,20 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
                 self.assertIn("It says FAIL without a finding", self.prompts[f"review{part}"])
                 self.assertIn(f"It was:\n\n{said}\n", self.prompts[f"review{part}"])
 
+    def test_the_log_tells_a_session_that_failed_from_a_review_that_is_asked_for_again(self):
+        # A session that ends with an error, once and then for good.
+        for failures, said in (("1", "is asked again"), ("2", "is not asked again")):
+            with self.subTest(failures=failures):
+                result, _, _ = self.run_task(FAKE_FAILING_STAGE="write", FAKE_FAILURES=failures)
+                self.assertIn(f"=== The write session ended with code 1 and {said}", result.stdout, result.stderr[-2000:])
+                self.assertNotIn("is reviewed again", result.stdout)
+        # A reviewer that gave no answer in a session that ended well.
+        result, _, _ = self.run_task(FAKE_SILENT="use", FAKE_SILENCES="2")
+        self.assertIn('=== The part "use" is reviewed again: Its first line is not exactly PASS or FAIL.', result.stdout,
+                      result.stderr[-2000:])
+        self.assertNotIn("session ended with code", result.stdout)
+        self.assertNotIn('The part "task" is reviewed again', result.stdout)
+
     def test_only_an_exact_verdict_counts_and_who_gives_another_hears_why(self):
         finding = "\n\n- editor.rs:1 loses the text 🙂"
         unclear = "Its first line is not exactly PASS or FAIL"
