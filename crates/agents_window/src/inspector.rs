@@ -45,7 +45,6 @@ mod diff_note_blocks;
 mod diff_note_origin;
 mod diff_notes;
 mod disk_sync;
-mod disk_watch;
 mod editor_files;
 mod file_actions;
 mod file_diff_sync;

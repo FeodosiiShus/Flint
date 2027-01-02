@@ -1,25 +1,21 @@
 //! Keeps the panel as the files are on disk and in the editor.
 
+use disk_watch::{ChangeCollector, Changes};
 use gpui::AppContext;
 use smol::channel::Sender;
 
 use super::{
-    disk_watch::{ChangeCollector, Changes, watch_folders},
-    editor_files::EditorFiles,
-    file_actions::NameEdit,
-    file_loading::LoadNext,
-    file_tree::expanded_folders,
-    moved_files::MovedFiles,
-    *,
+    editor_files::EditorFiles, file_actions::NameEdit, file_loading::LoadNext,
+    file_tree::expanded_folders, moved_files::MovedFiles, *,
 };
 
 /// The least time between two readings while files go on changing.
 const PAUSE_BETWEEN_READINGS: Duration = Duration::from_millis(200);
 
 pub(crate) struct DiskSync {
-    pub changes: ChangeCollector,
-    pub editor_files: EditorFiles,
-    pub moved_files: MovedFiles,
+    pub(super) changes: ChangeCollector,
+    pub(super) editor_files: EditorFiles,
+    pub(super) moved_files: MovedFiles,
     /// Only while the panel is on screen.
     watch: Option<FolderWatch>,
     _show_changes: Task<()>,
@@ -91,7 +87,7 @@ enum LoadStep {
 }
 
 impl DiskSync {
-    pub fn new(window: &mut Window, cx: &mut Context<Inspector>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Inspector>) -> Self {
         let (changes, woken) = ChangeCollector::new();
         let show_changes = cx.spawn_in(window, {
             let changes = changes.clone();
@@ -117,13 +113,13 @@ impl DiskSync {
         }
     }
 
-    pub fn is_watching(&self) -> bool {
+    pub(super) fn is_watching(&self) -> bool {
         self.watch.is_some()
     }
 
     /// Follows the files that are shown while the panel is on screen. What changed before has to
     /// be read by the caller.
-    pub(crate) fn apply_on_screen(
+    pub(super) fn apply_on_screen(
         &mut self,
         parts: &mut DiskParts<'_>,
         on_screen: bool,
@@ -147,11 +143,10 @@ impl DiskSync {
         self.watch = Some(FolderWatch {
             folders: HashSet::default(),
             wanted,
-            _task: cx.background_spawn(watch_folders(
+            _task: cx.background_spawn(self.changes.clone().watch_folders(
                 parts.fs.clone(),
                 parts.directory.to_path_buf(),
                 folders,
-                self.changes.clone(),
             )),
             _new_editors: self.follow_new_editors(cx),
         });
@@ -249,7 +244,7 @@ impl DiskSync {
 
     /// Reads again what the panel shows of the disk, which the user, a command or another agent
     /// may have changed.
-    pub(crate) fn read_disk(
+    pub(super) fn read_disk(
         &mut self,
         parts: &mut DiskParts<'_>,
         refresh: &mut Option<Task<()>>,
@@ -366,7 +361,7 @@ impl DiskSync {
             load.await;
             this.update_in(cx, |this, window, cx| {
                 let current = {
-                    let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                    let (_, _disk_refresh, mut parts) = disk_parts!(this);
                     loading_tab(
                         &mut parts,
                         &LoadTarget {

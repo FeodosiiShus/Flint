@@ -1,0 +1,26 @@
+[package]
+name = "disk_watch"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 2
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/disk_watch.rs"
+doctest = false
+
+[dependencies]
+collections.workspace = true
+fs.workspace = true
+futures.workspace = true
+git.workspace = true
+parking_lot.workspace = true
+project.workspace = true
+smol.workspace = true
+util.workspace = true

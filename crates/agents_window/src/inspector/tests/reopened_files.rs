@@ -264,6 +264,22 @@ async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut
     cx.run_until_parked();
     draw(cx);
 
+    assert_filtered_tree_shows_the_new_files_and_keeps_the_selection(cx, &inspector);
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .active_file()
+            .map(Path::to_path_buf)),
+        Some(path("src/deep/widget.rs")),
+        "Enter still opens the row that was selected"
+    );
+}
+
+fn assert_filtered_tree_shows_the_new_files_and_keeps_the_selection(
+    cx: &mut VisualTestContext,
+    inspector: &Entity<Inspector>,
+) {
     assert!(!has_bounds(cx, "inspector-tree-main.rs"));
     assert_bounds(cx, "inspector-tree-0.rs");
     assert_bounds(cx, "inspector-tree-made.rs");
@@ -276,15 +292,6 @@ async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut
             .clone()),
         Some(path("src/deep/widget.rs")),
         "the selected file stays selected when it is still found"
-    );
-    cx.dispatch_action(menu::Confirm);
-    cx.run_until_parked();
-    assert_eq!(
-        inspector.read_with(cx, |inspector, _| inspector
-            .active_file()
-            .map(Path::to_path_buf)),
-        Some(path("src/deep/widget.rs")),
-        "Enter still opens the row that was selected"
     );
 }
 
