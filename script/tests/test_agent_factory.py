@@ -1,10 +1,42 @@
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import agent_factory
+
+FACTORY = Path(__file__).resolve().parent.parent / "agent_factory.py"
+
+FAKE_WORKER = r'''#!/usr/bin/env bash
+exec 3>&1 1>&"${AGENT_FACTORY_LOG_FD}"
+checks=0 proofs=0
+while read -r operation argument; do
+    echo "worker: ${operation}${argument:+ $argument}"
+    case "$operation" in
+        begin) echo write >&3 ;;
+        write | fix) echo check >&3 ;;
+        budget) echo open >&3 ;;
+        check)
+            checks=$((checks + 1))
+            case "$checks" in
+                1) echo findings >&3 ;;
+                2) echo lint >&3 ;;
+                3) echo correction >&3 ;;
+                *) echo pass >&3 ;;
+            esac
+            ;;
+        proof)
+            proofs=$((proofs + 1))
+            if [ "$proofs" = 1 ]; then echo fix >&3; else echo PASS >&3; fi
+            ;;
+        finish) echo "$argument" >&3 ;;
+    esac
+done
+'''
 
 
 class ScriptedWorker:
@@ -129,6 +161,49 @@ class AgentFactoryTest(unittest.TestCase):
         self.assertEqual(0, worker.times("check"))
         self.assertEqual(0, worker.times("proof"))
         self.assertEqual(1, worker.times("fail"))
+
+    def test_the_log_of_a_round_says_after_each_step_how_far_the_round_is(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        worker = Path(folder.name) / "worker"
+        worker.write_text(FAKE_WORKER)
+        environment = {name: value for name, value in os.environ.items() if name != "GO_ON"} | {"MOST_FIXES": "3"}
+        ran = subprocess.run(
+            [sys.executable, "-I", "-B", str(FACTORY), str(worker), "task", "work"],
+            env=environment, capture_output=True, text=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(ran.stdout.splitlines(), [
+            "worker: begin",
+            "=== step begin: fixes 0 of 3, not counted 0, corrections 0",
+            "worker: write",
+            "=== step write: fixes 0 of 3, not counted 0, corrections 0",
+            "worker: check",
+            "=== step check: fixes 0 of 3, not counted 0, corrections 0",
+            "worker: budget",
+            "=== step budget: fixes 0 of 3, not counted 0, corrections 0",
+            "worker: fix normal",
+            "=== step fix: fixes 1 of 3, not counted 0, corrections 0",
+            "worker: check",
+            "=== step check: fixes 1 of 3, not counted 1, corrections 0",
+            "worker: budget",
+            "=== step budget: fixes 1 of 3, not counted 1, corrections 0",
+            "worker: fix normal",
+            "=== step fix: fixes 2 of 3, not counted 1, corrections 0",
+            "worker: check",
+            "=== step check: fixes 2 of 3, not counted 1, corrections 1",
+            "worker: check correction",
+            "=== step check: fixes 2 of 3, not counted 1, corrections 1",
+            "worker: proof offer",
+            "=== step proof: fixes 2 of 3, not counted 1, corrections 1, proof asked",
+            "worker: fix proof",
+            "=== step fix: fixes 2 of 3, not counted 1, corrections 1, proof asked",
+            "worker: check",
+            "=== step check: fixes 2 of 3, not counted 1, corrections 1, proof asked",
+            "worker: proof final",
+            "=== step proof: fixes 2 of 3, not counted 1, corrections 1, proof asked, verdict PASS",
+            "worker: finish PASS",
+            "=== step finish: fixes 2 of 3, not counted 1, corrections 1, proof asked, verdict PASS",
+        ])
 
 
 if __name__ == "__main__":
