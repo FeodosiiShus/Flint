@@ -124,7 +124,7 @@ fn mark_equal_range(builder: &mut ChangeBuilder, input: EqualRangeInput<'_>) -> 
     ) else {
         return false;
     };
-    builder.mark_equal_ranges(start1, start2, end1, end2);
+    builder.mark_equal_ranges(DiffRange::new(start1, end1, start2, end2));
     true
 }
 
@@ -167,12 +167,12 @@ fn match_gap(input: MatchGapInput<'_, '_>) -> Result<(), ComparisonError> {
     let slice2 = text_slice(input.text2, input.range.start2..input.range.end2).unwrap_or("");
     let inner_changes = compare_all_code_points(slice1, slice2, input.cancel)?;
     for unchanged in inner_changes.unchanged() {
-        input.builder.mark_equal_ranges(
+        input.builder.mark_equal_ranges(DiffRange::new(
             input.range.start1 + unchanged.start1,
-            input.range.start2 + unchanged.start2,
             input.range.start1 + unchanged.end1,
+            input.range.start2 + unchanged.start2,
             input.range.start2 + unchanged.end2,
-        );
+        ));
     }
     Ok(())
 }
@@ -289,7 +289,7 @@ fn default_char_change_corrector(input: CorrectorInput<'_>) -> Result<FairDiff, 
                     span: (start1, end1, start2, end2),
                 },
             })?;
-            builder.mark_equal_ranges(start1, start2, end1, end2);
+            builder.mark_equal_ranges(DiffRange::new(start1, end1, start2, end2));
             last = next;
         }
     }

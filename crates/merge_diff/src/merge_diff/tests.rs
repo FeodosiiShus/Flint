@@ -958,6 +958,21 @@ fn word_merge_reports_the_conflicting_word_in_all_three_texts() -> Result<(), Co
 }
 
 #[test]
+fn word_merge_type_handles_out_of_range_byte_ranges() {
+    let range = MergeRange::new(0..20, 0..20, 0..20);
+    let left = "Привет 😀".as_bytes();
+    let base = "Привет 😀".as_bytes();
+    let right = "Привет 😀".as_bytes();
+    let merge_type = super::merge_type::get_word_merge_type(
+        &range,
+        [left, base, right],
+        ComparisonPolicy::Default,
+    );
+    let merge_type = merge_type.expect("out-of-range range should still produce a merge type");
+    assert_eq!(merge_type.kind, ConflictKind::Conflict);
+}
+
+#[test]
 fn compare_lines_inner_reports_relative_word_fragments() -> Result<(), ComparisonError> {
     let fragments = compare_lines_inner(
         ["a b\nc d\n", "a x\nc d\ne\n"],
