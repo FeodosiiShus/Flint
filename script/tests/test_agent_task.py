@@ -836,18 +836,24 @@ class AgentTaskTest(unittest.TestCase):
     def test_a_fix_that_leaves_an_old_function_far_over_the_limits_ends_the_task(self):
         seven = " ".join(f"p{number}:u8" for number in range(7))
         path = "crates/editor/paint.rs"
-        for name, complexity, parameters, stops in (
-            ("far over both limits", 30, seven, True),
-            ("a little over them", 10, "a:u8 b:u8 c:u8 d:u8", False),
-            ("far over one of them only", 30, "a:u8", False),
+        plain = "# Fix the code.\nNew paint on the menu 🙂."
+        for name, complexity, parameters, stops, task in (
+            # A common word of the task isn't the name of the function.
+            ("far over both limits", 30, seven, True, plain),
+            ("a little over them", 10, "a:u8 b:u8 c:u8 d:u8", False, plain),
+            ("far over one of them only", 30, "a:u8", False, plain),
+            ("the task is about it", 30, seven, False, "# Split `paint`.\nIt is too long."),
+            ("the task calls it", 30, seven, False, "# Fix the code.\npaint() draws too much."),
         ):
             with self.subTest(name):
                 function = f"fn paint() {{}} /* {complexity} {parameters} */"
                 writes = f"echo '{function} // меню 🙂' > {path}; echo done > code"
                 result, stages, _ = self.run_task(
-                    start={path: function + "\n"}, FAKE_WRITES=writes, review="FAIL", MOST_FIXES="1")
+                    start={path: function + "\n"}, FAKE_WRITES=writes, review="FAIL", MOST_FIXES="1", task=task)
                 self.assertEqual(" ".join(stages), f"write {WHOLE} fix" + ("" if stops else " review"), result.stderr)
                 self.assertEqual(self.left["verdict"], "STOPPED\n" if stops else "PASS\n", result.stderr)
+                if not stops and parameters == seven:
+                    self.assertNotIn("without changing that function", self.prompts["fix"])
                 if stops:
                     said = self.left["history.md"].partition("### The task has to change first")[2]
                     for word in ("`paint`", path, "7 counted parameters", "complexity of 30"):
