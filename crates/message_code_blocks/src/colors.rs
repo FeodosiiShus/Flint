@@ -115,7 +115,6 @@ fn apply(
 }
 
 /// The words of `editor` that have a colour of their language.
-#[cfg(test)]
 pub(super) fn colored(editor: &Editor, painted: &Colors, cx: &gpui::App) -> Vec<String> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let text = editor.buffer().read(cx).snapshot(cx).text();

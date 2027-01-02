@@ -76,6 +76,7 @@ members = [
     "crates/menu",
     "crates/mermaid_render",
     "crates/merge_diff",
+    "crates/message_code_blocks",
     "crates/migrator",
     "crates/multi_buffer",
     "crates/net",
@@ -236,6 +237,7 @@ media_viewer = { path = "crates/media_viewer" }
 menu = { path = "crates/menu" }
 merge_diff = { path = "crates/merge_diff" }
 mermaid_render = { path = "crates/mermaid_render" }
+message_code_blocks = { path = "crates/message_code_blocks" }
 migrator = { path = "crates/migrator" }
 multi_buffer = { path = "crates/multi_buffer" }
 net = { path = "crates/net" }

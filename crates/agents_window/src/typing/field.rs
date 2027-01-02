@@ -12,13 +12,14 @@ use gpui::{
     EntityInputHandler as _, Focusable as _, Font, KeyContext, Pixels, Subscription, Task,
     TextAlign, TextRun, WeakEntity, Window, canvas, point,
 };
+use message_code_blocks as code_blocks;
 use predictive_text::{Suggestion, SuggestionKind};
 use ui::prelude::*;
 use util::ResultExt as _;
 
 use super::{
     AcceptNextWord, AcceptPrediction, DismissPrediction, ForgetWord, NextPrediction,
-    PreviousPrediction, code_blocks,
+    PreviousPrediction,
     engine::{engine_of, is_enabled, learn_stored_history},
     links,
 };

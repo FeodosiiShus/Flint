@@ -170,6 +170,7 @@ dependencies = [
  "media_viewer",
  "memchr",
  "menu",
+ "message_code_blocks",
  "multi_buffer",
  "node_runtime",
  "parking_lot",
@@ -7628,6 +7629,20 @@ name = "merman-unicode-linebreak"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a72072e202c19a5c1a4e4d1cf7aa3a81339cbca1bc005404cd82189db06ea52b"
+
+[[package]]
+name = "message_code_blocks"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "gpui",
+ "language",
+ "theme",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
 
 [[package]]
 name = "metal"

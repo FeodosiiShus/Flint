@@ -51,6 +51,7 @@ markdown.workspace = true
 media_viewer.workspace = true
 memchr.workspace = true
 menu.workspace = true
+message_code_blocks.workspace = true
 multi_buffer.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true

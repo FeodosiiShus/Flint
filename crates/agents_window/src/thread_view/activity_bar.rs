@@ -18,7 +18,7 @@ use ui::{
 use workspace::AppState;
 
 use self::plan_item::render_plan_item;
-use self::queue::{render_queued_edit, render_queued_row};
+use self::queue::{QueuedEdit, render_queued_edit, render_queued_row};
 use super::{
     attachments::{hide_image_markers, images_still_marked, shown_text},
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
@@ -817,11 +817,13 @@ impl ComposerArea {
                                     let images = &self.queued_edit_images;
                                     let note = self.refused_queued_pictures_note(cx);
                                     render_queued_edit(
-                                        index,
-                                        editor,
-                                        images,
-                                        note,
-                                        self.working_directory(cx),
+                                        QueuedEdit {
+                                            index,
+                                            editor,
+                                            images,
+                                            note,
+                                            root: self.working_directory(cx),
+                                        },
                                         cx,
                                     )
                                     .into_any_element()
