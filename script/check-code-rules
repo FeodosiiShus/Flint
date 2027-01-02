@@ -10,11 +10,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# CI has to say what it compares with. Without that, nothing would count as new.
-if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-  : "${COMPARE_WITH:?}"
-fi
-
 lint_arguments=()
 if [[ -z "${OLD_WARNINGS_PASS:-}" ]]; then
   lint_arguments=(--deny warnings)
@@ -27,6 +22,11 @@ done <<<"${rules}"
 if [[ "${1:-}" == "--arguments" ]]; then
   printf '%s\n' "${lint_arguments[@]}"
   exit
+fi
+
+# CI has to say what it compares with. Without that, nothing would count as new.
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  : "${COMPARE_WITH:?}"
 fi
 
 set +e
