@@ -319,7 +319,7 @@ async fn a_closed_panel_stops_its_video(cx: &mut TestAppContext) {
     let is_playing = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let inspector = view.inspector.as_ref().expect("the panel is open");
-            inspector.read(cx).is_playing(cx)
+            crate::inspector::media::is_playing(inspector.read(cx), cx)
         })
     };
     assert!(is_playing(cx));
@@ -344,7 +344,7 @@ async fn a_hidden_window_stops_its_video(cx: &mut TestAppContext) {
     let is_playing = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let inspector = view.inspector.as_ref().expect("the panel is open");
-            inspector.read(cx).is_playing(cx)
+            crate::inspector::media::is_playing(inspector.read(cx), cx)
         })
     };
     assert!(is_playing(cx));

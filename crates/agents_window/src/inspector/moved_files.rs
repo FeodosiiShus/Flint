@@ -82,6 +82,7 @@ impl Inspector {
         let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
+        let language_registry = self.language_registry.clone();
         for shown in [Some(&mut self.active_file), self.shown_before.as_mut()]
             .into_iter()
             .flatten()
@@ -98,11 +99,8 @@ impl Inspector {
         } else if let Some(tab) = self.tabs.get_mut(index) {
             tab.path = moved_to.to_path_buf();
             tab.disk.set_identity(Some(identity));
-            if let FileContent::Loaded { text_diff, .. } = &tab.content
-                && path.extension() != moved_to.extension()
-            {
-                let buffer = text_diff.buffer.clone();
-                self.color(buffer, moved_to.to_path_buf(), cx).detach();
+            if path.extension() != moved_to.extension() {
+                tab.recolor(language_registry, cx).detach();
             }
             self.start_load(moved_to, window, cx);
         }

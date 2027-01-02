@@ -53,7 +53,7 @@ mod file_disk;
 mod file_loading;
 pub(crate) mod file_tree;
 mod file_view;
-mod media;
+pub(crate) mod media;
 mod messages;
 mod moved_files;
 mod note_count;
@@ -255,7 +255,12 @@ impl Inspector {
                 },
             ),
             cx.observe(&changes_view, |_, _, cx| cx.notify()),
-            cx.observe_self(Self::pause_hidden_videos),
+            cx.observe_self(|this, cx| {
+                let active = this.active_file.clone();
+                this.tabs
+                    .iter()
+                    .for_each(|tab| tab.pause_if_hidden(active.as_deref(), cx));
+            }),
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)
             }),

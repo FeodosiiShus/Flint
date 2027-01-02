@@ -78,7 +78,7 @@ impl Inspector {
     /// be read by the caller.
     pub(crate) fn set_on_screen(&mut self, on_screen: bool, cx: &mut Context<Self>) {
         if !on_screen {
-            self.pause_videos(cx);
+            self.tabs.iter().for_each(|tab| tab.content.pause_video(cx));
         }
         if self.disk_sync.is_watching() == on_screen {
             return;
@@ -255,21 +255,24 @@ impl Inspector {
             let metadata = fs.metadata(&path).await;
             let is_missing = metadata.as_ref().is_ok_and(Option::is_none);
             let identity = metadata.log_err().flatten().as_ref().map(FileIdentity::of);
-            let load = this.update_in(cx, |this, window, cx| {
-                let Some(tab) = this.loading_tab(&path, started_at, previous_identity) else {
-                    return None;
-                };
-                let next = tab.after_metadata(&path, is_missing, cx);
-                match next {
-                    LoadNext::Restart(Some(current)) => this.start_load(&current, window, cx),
-                    LoadNext::Restart(None) => {}
-                    LoadNext::FindMoved(identity) => {
-                        this.look_for_moved_file(path.clone(), identity, window, cx);
+            let load =
+                this.update_in(cx, |this, window, cx| {
+                    let tab = this.loading_tab(&path, started_at, previous_identity)?;
+                    let next = tab.after_metadata(&path, is_missing, cx);
+                    match next {
+                        LoadNext::Restart(Some(current)) => this.start_load(&current, window, cx),
+                        LoadNext::Restart(None) => {}
+                        LoadNext::FindMoved(identity) => {
+                            this.look_for_moved_file(path.clone(), identity, window, cx);
+                        }
+                        LoadNext::Read => {
+                            return this.tabs.iter().find(|tab| tab.path == path).map(|tab| {
+                                tab.load_file(&this.changes, this.fs.clone(), window, cx)
+                            });
+                        }
                     }
-                    LoadNext::Read => return Some(this.load_file(path.clone(), window, cx)),
-                }
-                None
-            });
+                    None
+                });
             // Whoever looks for the file reads it afterwards.
             let Ok(Some(load)) = load else {
                 return;
