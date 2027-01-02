@@ -1519,7 +1519,9 @@ if mkdir "$FAKE_STAGES.asked-$part" 2> /dev/null; then printf '%s\\nProof: no bu
             with self.subTest(task=task, use=use[:20]):
                 result, stages, _ = self.run_task(
                     FAKE_REVIEWS=says, FAKE_SAYS_task=task, FAKE_SAYS_use=use, MOST_FIXES="0", AT_MOST="timeout 60")
-                self.assertEqual(" ".join(stages[:12]), f"write {WHOLE} {WHOLE}" if why else f"write {WHOLE}", result.stderr[-2000:])
+                # The output says why a session ran once more, which the errors don't.
+                self.assertEqual(" ".join(stages[:12]), f"write {WHOLE} {WHOLE}" if why else f"write {WHOLE}",
+                                 result.stdout[-6000:] + result.stderr[-2000:])
                 self.assertEqual(self.left.get("verdict"), verdict, result.stderr[-2000:])
                 if verdict == "FAIL\n":
                     self.assertEqual(self.left["review.md"].split(finding), ["FAIL", "", "\n"])
