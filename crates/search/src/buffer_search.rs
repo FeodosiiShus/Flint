@@ -33,10 +33,8 @@ use gpui::{
     TaskExt, WeakEntity, Window, div,
 };
 use language::{Language, LanguageRegistry};
-use project::{
-    search::SearchQuery,
-    search_history::{SearchHistory, SearchHistoryCursor},
-};
+use project::search_history::{SearchHistory, SearchHistoryCursor};
+use search_query::SearchQuery;
 
 use settings::{SeedQuerySetting, Settings};
 use std::{any::TypeId, sync::Arc};

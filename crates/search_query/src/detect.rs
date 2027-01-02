@@ -9,15 +9,15 @@ use super::MatchPositionHint;
 const DETECT_BLOCK_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
-pub(crate) struct DetectBuffers {
+pub struct DetectBuffers {
     block: Vec<u8>,
     window: Vec<u8>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// How many blocks of [`DETECT_BLOCK_BYTES`] were allocated and cleared.
-    pub(crate) static CLEARED_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static CLEARED_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) async fn detect_single_line(
@@ -25,62 +25,143 @@ pub(crate) async fn detect_single_line(
     reader: &mut (dyn Read + Send),
     buffers: &mut DetectBuffers,
 ) -> Result<Option<MatchPositionHint>> {
-    const BLOCK_BYTES: usize = DETECT_BLOCK_BYTES;
-    let batch_size = search.max_pattern_len().max(BLOCK_BYTES);
-    let carry_len = search.max_pattern_len().saturating_sub(1).max(3);
-    let DetectBuffers {
-        block,
-        window: window_bytes,
-    } = buffers;
-    #[cfg(test)]
-    if block.is_empty() {
-        CLEARED_BLOCKS.with(|count| count.set(count.get() + 1));
+    SingleLineRun::new(search, reader, buffers).run().await
+}
+
+struct SingleLineRun<'a> {
+    search: &'a AhoCorasick,
+    reader: &'a mut (dyn Read + Send),
+    block: &'a mut Vec<u8>,
+    window: TextSearchWindow<'a>,
+    batch_size: usize,
+    carry_len: usize,
+}
+
+enum SingleLineStep {
+    Continue,
+    Finished(Option<MatchPositionHint>),
+}
+
+impl<'a> SingleLineRun<'a> {
+    fn new(
+        search: &'a AhoCorasick,
+        reader: &'a mut (dyn Read + Send),
+        buffers: &'a mut DetectBuffers,
+    ) -> Self {
+        const BLOCK_BYTES: usize = DETECT_BLOCK_BYTES;
+        let batch_size = search.max_pattern_len().max(BLOCK_BYTES);
+        let carry_len = search.max_pattern_len().saturating_sub(1).max(3);
+        let DetectBuffers {
+            block,
+            window: window_bytes,
+        } = buffers;
+        #[cfg(any(test, feature = "test-support"))]
+        if block.is_empty() {
+            CLEARED_BLOCKS.with(|count| count.set(count.get() + 1));
+        }
+        block.resize(BLOCK_BYTES, 0);
+        window_bytes.clear();
+        Self {
+            search,
+            reader,
+            block,
+            window: TextSearchWindow::new(window_bytes),
+            batch_size,
+            carry_len,
+        }
     }
-    block.resize(BLOCK_BYTES, 0);
-    window_bytes.clear();
-    let mut window = TextSearchWindow::new(window_bytes);
-    loop {
-        let batch_end = window.batch_start
-            + if window.first_match.is_some() {
-                BLOCK_BYTES
-            } else {
-                batch_size
-            };
-        let limit = (batch_end - window.bytes.len()).min(BLOCK_BYTES);
-        let Some(mut read_buf) = block.get_mut(..limit) else {
+
+    async fn run(mut self) -> Result<Option<MatchPositionHint>> {
+        loop {
+            match self.step().await? {
+                SingleLineStep::Continue => yield_now().await,
+                SingleLineStep::Finished(result) => return Ok(result),
+            }
+        }
+    }
+
+    async fn step(&mut self) -> Result<SingleLineStep> {
+        let Some(read_result) = self.read_into_window().await? else {
+            return Ok(SingleLineStep::Continue);
+        };
+        self.process_read(read_result)
+    }
+
+    async fn read_into_window(&mut self) -> Result<Option<io::Result<usize>>> {
+        let batch_end = self.batch_end();
+        let limit = (batch_end - self.window.bytes.len()).min(DETECT_BLOCK_BYTES);
+        let read_result = read_block(self.block, limit, self.reader)?;
+        let read = match read_result {
+            Ok(read) => read,
+            Err(error) => return Ok(Some(Err(error))),
+        };
+        let Some(chunk) = self.block.get(..read) else {
             return Err(invalid_data());
         };
-        let read_result = match reader.read(&mut read_buf) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result,
-        };
-        if let std::result::Result::Ok(read) = read_result {
-            let Some(chunk) = read_buf.get(..read) else {
-                return Err(invalid_data());
-            };
-            window.extend(chunk, batch_size + carry_len)?;
-            if read > 0 && window.bytes.len() < batch_end {
-                yield_now().await;
-                continue;
-            }
+        self.window
+            .extend(chunk, self.batch_size + self.carry_len)?;
+        if self.read_short_of_batch(read, batch_end) {
+            return Ok(None);
         }
-        let line_end = window.find_matching_line_end(search);
-        window.validate_prefix(line_end, read_result.is_err())?;
+        Ok(Some(Ok(read)))
+    }
+
+    fn process_read(&mut self, read_result: io::Result<usize>) -> Result<SingleLineStep> {
+        let line_end = self.window.find_matching_line_end(self.search);
+        self.window
+            .validate_prefix(line_end, read_result.is_err())?;
         if line_end.is_some() {
-            return Ok(window.first_match);
+            return Ok(SingleLineStep::Finished(self.window.first_match));
         }
         if read_result? == 0 {
-            if window.validated_len < window.bytes.len() {
-                return Err(invalid_data());
-            }
-            return Ok(window.first_match);
+            return self.finish_at_end_of_input();
         }
-        window.retain_suffix(if window.first_match.is_some() {
+        self.window.retain_suffix(self.retained_suffix());
+        Ok(SingleLineStep::Continue)
+    }
+
+    fn batch_end(&self) -> usize {
+        self.window.batch_start
+            + if self.window.first_match.is_some() {
+                DETECT_BLOCK_BYTES
+            } else {
+                self.batch_size
+            }
+    }
+
+    fn read_short_of_batch(&self, read: usize, batch_end: usize) -> bool {
+        read > 0 && self.window.bytes.len() < batch_end
+    }
+
+    fn retained_suffix(&self) -> usize {
+        if self.window.first_match.is_some() {
             3
         } else {
-            carry_len
-        });
-        yield_now().await;
+            self.carry_len
+        }
+    }
+
+    fn finish_at_end_of_input(&self) -> Result<SingleLineStep> {
+        if self.window.validated_len < self.window.bytes.len() {
+            return Err(invalid_data());
+        }
+        Ok(SingleLineStep::Finished(self.window.first_match))
+    }
+}
+
+fn read_block(
+    block: &mut [u8],
+    limit: usize,
+    reader: &mut (dyn Read + Send),
+) -> Result<io::Result<usize>> {
+    let Some(read_buf) = block.get_mut(..limit) else {
+        return Err(invalid_data());
+    };
+    loop {
+        match reader.read(&mut *read_buf) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return Ok(result),
+        }
     }
 }
 

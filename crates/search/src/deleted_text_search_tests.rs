@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use editor::test::editor_test_context::EditorTestContext;
 use gpui::TestAppContext;
-use project::search::SearchQuery;
+use search_query::SearchQuery;
 use settings::SettingsStore;
 use workspace::searchable::SearchableItem as _;
 

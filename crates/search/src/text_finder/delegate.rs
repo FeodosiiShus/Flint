@@ -38,8 +38,8 @@ use gpui::{
 use gpui::{Entity, FocusHandle, WeakEntity, Window};
 use language::{Buffer, Language};
 use picker::{Picker, PickerDelegate};
-use project::{Project, ProjectPath};
-use project::{SearchResults, search::SearchQuery, search::SearchResult};
+use project::{Project, ProjectPath, SearchResults};
+use search_query::{SearchQuery, SearchResult};
 use smol::future::yield_now;
 use text::Anchor;
 use ui::{Divider, Tooltip, prelude::*};

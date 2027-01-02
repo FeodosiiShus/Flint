@@ -5,7 +5,7 @@ use gpui::{
     AnyView, AnyWeakEntity, App, Context, Entity, EventEmitter, Subscription, Task, WeakEntity,
     Window,
 };
-use project::search::SearchQuery;
+use search_query::SearchQuery;
 use settings::SeedQuerySetting;
 
 use crate::{

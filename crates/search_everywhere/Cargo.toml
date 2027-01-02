@@ -32,6 +32,7 @@ picker_preview.workspace = true
 project.workspace = true
 project_symbols.workspace = true
 search.workspace = true
+search_query.workspace = true
 settings.workspace = true
 theme_settings.workspace = true
 ui.workspace = true

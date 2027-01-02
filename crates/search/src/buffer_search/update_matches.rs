@@ -2,7 +2,7 @@ use super::BufferSearchBar;
 use crate::SearchOptions;
 use futures::channel::oneshot;
 use gpui::{Context, Window};
-use project::search::SearchQuery;
+use search_query::SearchQuery;
 use std::sync::Arc;
 use util::{ResultExt as _, paths::PathMatcher};
 use workspace::searchable::{SearchableItemHandle, WeakSearchableItemHandle};
