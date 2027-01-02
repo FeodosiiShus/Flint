@@ -147,6 +147,7 @@ members = [
     "crates/which_key",
     "crates/workspace",
     "crates/worktree",
+    "crates/x11_clipboard",
     "crates/zed",
     "crates/zed_actions",
     "crates/zed_env_vars",
@@ -312,6 +313,7 @@ watch = { path = "crates/watch" }
 which_key = { path = "crates/which_key" }
 workspace = { path = "crates/workspace" }
 worktree = { path = "crates/worktree" }
+x11_clipboard = { path = "crates/x11_clipboard" }
 zed_actions = { path = "crates/zed_actions" }
 zed_env_vars = { path = "crates/zed_env_vars" }
 zlog = { path = "crates/zlog" }

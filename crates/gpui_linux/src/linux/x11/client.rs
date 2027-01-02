@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use x11_clipboard::{self, Clipboard};
 use x11rb::{
     connection::{Connection, RequestConnection},
     cursor,
@@ -46,9 +47,8 @@ use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
 
 use super::{
     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
-    XimHandler, button_or_scroll_from_event_detail, check_reply,
-    clipboard::{self, Clipboard},
-    get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
+    XimHandler, button_or_scroll_from_event_detail, check_reply, get_reply,
+    get_valuator_axis_index, handle_connection_error, modifiers_from_state,
     pressed_button_from_mask, xcb_flush,
 };
 
@@ -1835,8 +1835,8 @@ impl X11Client {
             .clipboard
             .set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
-                clipboard::ClipboardKind::Primary,
-                clipboard::WaitConfig::None,
+                x11_clipboard::ClipboardKind::Primary,
+                x11_clipboard::WaitConfig::None,
             )
             .context("X11 Failed to write to clipboard (primary)")
             .log_with_level(log::Level::Debug);
@@ -1848,8 +1848,8 @@ impl X11Client {
             .clipboard
             .set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
-                clipboard::ClipboardKind::Clipboard,
-                clipboard::WaitConfig::None,
+                x11_clipboard::ClipboardKind::Clipboard,
+                x11_clipboard::WaitConfig::None,
             )
             .context("X11: Failed to write to clipboard (clipboard)")
             .log_with_level(log::Level::Debug);
@@ -1860,7 +1860,7 @@ impl X11Client {
         let state = self.0.borrow_mut();
         state
             .clipboard
-            .get_any(clipboard::ClipboardKind::Primary)
+            .get_any(x11_clipboard::ClipboardKind::Primary)
             .context("X11: Failed to read from clipboard (primary)")
             .log_with_level(log::Level::Debug)
     }
@@ -1871,13 +1871,13 @@ impl X11Client {
         // which has metadata attached.
         if state
             .clipboard
-            .is_owner(clipboard::ClipboardKind::Clipboard)
+            .is_owner(x11_clipboard::ClipboardKind::Clipboard)
         {
             return state.clipboard_item.clone();
         }
         state
             .clipboard
-            .get_any(clipboard::ClipboardKind::Clipboard)
+            .get_any(x11_clipboard::ClipboardKind::Clipboard)
             .context("X11: Failed to read from clipboard (clipboard)")
             .log_with_level(log::Level::Debug)
     }
