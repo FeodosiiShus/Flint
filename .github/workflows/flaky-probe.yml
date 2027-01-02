@@ -1,0 +1,42 @@
+name: Flaky probe
+
+# Temporary, on a branch of its own: repeats the tests of script/agent-task until one fails.
+on:
+  push:
+    branches: [claude/flaky-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash script/agent-install @ast-grep/cli@0.51.4
+      - run: |
+          python3 -m venv "${RUNNER_TEMP}/runner"
+          "${RUNNER_TEMP}/runner/bin/pip" install --quiet --require-hashes --requirement script/tests/requirements.txt
+      - name: Repeat until one fails
+        run: |
+          end=$((SECONDS + 2100))
+          round=0
+          while [ "$SECONDS" -lt "$end" ]; do
+            round=$((round + 1))
+            if ! "${RUNNER_TEMP}/runner/bin/python" -B -m pytest -p no:cacheprovider -q --dist worksteal -n 8 script/tests/test_agent_task.py > log 2>&1; then
+              cat log
+              echo "failed in round ${round}"
+              exit 1
+            fi
+            echo "round ${round} passed"
+          done

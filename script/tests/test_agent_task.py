@@ -23,6 +23,7 @@ fi
 # Stands in for Claude Code: does what the stage named in the prompt would do.
 FAKE_CLAUDE = """#!/usr/bin/env bash
 set -eu
+trap 'code=$?; [ "$code" = 0 ] || echo "=== fake exit $code at $BASH_COMMAND line $LINENO" >&2' EXIT
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -p) IFS= read -r line; prompt="$(jq --raw-output .message.content <<< "$line")" ;;
