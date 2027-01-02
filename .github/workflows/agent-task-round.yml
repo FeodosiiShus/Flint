@@ -1,6 +1,6 @@
 name: Round of an agent task
 
-# One round of the workflow "Agent task": Claude Code on a cheap model of OpenCode Go writes the change,
+# One round of the workflow "Agent task": a session on a cheap model writes the change,
 # or fixes what the round before left wrong, and reviews it, see script/agent-task. Its job can't write
 # to the repository, because the model runs commands in it. A second job, which runs nothing that the
 # model wrote, pushes the change and starts the checks while the first one still reviews it, see
@@ -55,7 +55,8 @@ on:
         default: omp
         type: string
     secrets:
-      OPENCODE_API_KEY:
+      MODEL_KEY:
+        description: The key of the provider of the model
         required: true
     outputs:
       branch:
@@ -250,7 +251,7 @@ jobs:
           BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
           BLOCKED: blocked-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}
           # Only to search for it in what is uploaded, see script/agent-scan.mjs.
-          MODEL_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODEL_KEY: ${{ secrets.MODEL_KEY }}
         with:
           script: |
             const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE, CANDIDATE, BRANCH, BLOCKED, MODEL_KEY } = process.env;
@@ -276,7 +277,7 @@ jobs:
           # Claude Code sends its requests to OpenCode Go, not to Anthropic:
           # https://opencode.ai/docs/console/harnesses/claude-code/
           ANTHROPIC_BASE_URL: https://opencode.ai/inference/go/anthropic
-          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENCODE_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.MODEL_KEY }}
           # Subagents and background work ask for these names, so they use the chosen model too.
           ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
           ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
@@ -328,7 +329,7 @@ jobs:
         # Without the scripts nothing of the model has run, so there is nothing to search.
         if: ${{ !cancelled() && steps.pipeline.outcome == 'success' }}
         env:
-          MODEL_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODEL_KEY: ${{ secrets.MODEL_KEY }}
         run: |
           node "${RUNNER_TEMP}/pipeline/script/agent-scan.mjs" "${RUNNER_TEMP}/agent-task" "${RUNNER_TEMP}/upload" |
             tee "${RUNNER_TEMP}/blocked-reason"

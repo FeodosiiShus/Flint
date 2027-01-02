@@ -146,6 +146,12 @@ jobs:
       - name: Install Claude Code
         run: bash script/agent-install @ast-grep/cli@0.51.4
 
+      # script/tests/test_agent_omp.py runs the real one: what its settings do, only it can say.
+      - name: Install omp
+        env:
+          HARNESS: omp
+        run: bash script/agent-install
+
       - name: Test the scripts
         env:
           AGENT_SCRUB_TEST: "1"

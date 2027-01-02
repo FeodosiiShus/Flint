@@ -27,11 +27,11 @@ on:
         default: true
         type: boolean
       model:
-        description: OpenCode Go model
+        description: Model of OpenCode Go, or commandcode/<name> for one of Command Code, such as commandcode/deepseek/deepseek-v4.1-flash
         default: muse-ember-1.1
         type: string
       review_model:
-        description: OpenCode Go model for the reviews. Empty means the one that writes
+        description: Model for the reviews, of the same provider. Empty means the one that writes
         type: string
       effort:
         description: How long the model thinks while it writes
@@ -240,4 +240,8 @@ jobs:
       review_effort: ${{ inputs.review_effort || 'high' }}
       harness: ${{ inputs.harness || 'omp' }}
     secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      # Only the key of the provider of this model. Without it the run gets none, never the key of the other one:
+      # script/agent-task then says which secret is missing.
+      MODEL_KEY: >-
+        ${{ startsWith(inputs.model, 'commandcode/') && secrets.COMMAND_CODE_KEY
+        || !startsWith(inputs.model, 'commandcode/') && secrets.OPENCODE_API_KEY || '' }}

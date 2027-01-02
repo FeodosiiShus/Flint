@@ -11,9 +11,10 @@
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # HARNESS is the program that runs the sessions: omp (oh-my-pi), or claude (Claude Code). ANTHROPIC_AUTH_TOKEN is
-# the key of OpenCode Go for both, and ANTHROPIC_BASE_URL says where Claude Code sends its requests.
+# the key of the provider for both, and ANTHROPIC_BASE_URL says where Claude Code sends its requests.
 # On Linux both need bubblewrap, Claude Code socat as well and omp nginx, see script/agent-install.
-# MODEL picks the model, and REVIEW_MODEL another one for the reviews. EFFORT is how long it thinks while it writes,
+# MODEL picks the model of OpenCode Go, or with commandcode/ in front one of Command Code, which only omp can use.
+# REVIEW_MODEL is another one of the same provider for the reviews. EFFORT is how long it thinks while it writes,
 # REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
 # findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
@@ -56,6 +57,8 @@ stopped="${AGENT_TASK_WORK}/stopped.md"
 history="${AGENT_TASK_WORK}/history.md"
 inbox="${AGENT_TASK_WORK}/inbox"
 service_failed="${AGENT_TASK_WORK}/service-failed"
+# One line that says why the model's service refused a stage, for whoever looks why the task ended.
+service_refused="${AGENT_TASK_WORK}/service-refused"
 mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
 base="$(git rev-parse HEAD)"
 # script/local-ci-tests builds the crates that changed since then incrementally.
@@ -80,6 +83,27 @@ if [ "$harness" != omp ] && [ "$harness" != claude ]; then
     echo "HARNESS is \"${harness}\", and only omp and claude run sessions here." >&2
     exit 1
 fi
+
+provider_of() {
+    case "$1" in commandcode/*) echo "Command Code" ;; *) echo "OpenCode Go" ;; esac
+}
+# A run has one provider and only its key, so what can't work with it ends before the first stage.
+provider="$(provider_of "$model")"
+key_name=OPENCODE_API_KEY
+if [ "$provider" = "Command Code" ]; then key_name=COMMAND_CODE_KEY; fi
+refused=""
+if [ "$(provider_of "${REVIEW_MODEL:-$model}")" != "$provider" ]; then
+    refused="The model that writes and the one that reviews have to be of the same provider."
+elif [ "$provider" = "Command Code" ] && [ "$harness" != omp ]; then
+    refused="With models of Command Code only omp runs the sessions."
+elif [ -z "$model_key" ]; then
+    refused="The secret ${key_name} of the repository is missing, and ${model} needs it."
+fi
+if [ -n "$refused" ]; then
+    echo "$refused" | tee "$service_refused" >&2
+    exit 1
+fi
+
 # For omp: the folder where nginx has the key, how a session reaches it, and where omp keeps its settings and
 # its sessions. See hold_the_key.
 adapter="" adapter_url="" adapter_token="" omp_home=""
@@ -268,12 +292,13 @@ new_session() {
 # it never gets the key: nginx holds it and adds it to the requests of whoever has the token of this run
 # (script/agent-adapter), and script/agent-omp runs omp where neither nginx nor its folder can be seen.
 hold_the_key() {
-    local port secret
+    local port secret upstream=(opencode.ai:443 /inference/go)
+    if [ "$provider" = "Command Code" ]; then upstream=(api.commandcode.ai:443 /provider); fi
     adapter="$(mktemp -d)"
     omp_home="$(mktemp -d)"
     port="$(python3 -c 'import socket; print(socket.create_server(("127.0.0.1", 0)).getsockname()[1])')"
     secret="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-    ADAPTER_KEY="$model_key" ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" start "$adapter" "$port" opencode.ai:443 /inference/go >&2
+    ADAPTER_KEY="$model_key" ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" start "$adapter" "$port" "${upstream[@]}" >&2
     # As long as a job of GitHub may take at most.
     adapter_token="$(ADAPTER_SECRET="$secret" "${pipeline}/agent-adapter" token 21600)"
     adapter_url="http://127.0.0.1:${port}/v1"
@@ -293,9 +318,6 @@ run_session() {
         ANTHROPIC_DEFAULT_OPUS_MODEL="$uses" ANTHROPIC_DEFAULT_SONNET_MODEL="$uses" ANTHROPIC_DEFAULT_HAIKU_MODEL="$uses" \
         "$@"
 }
-
-# One line that says why the model's service refused a stage, for whoever looks why the task ended.
-service_refused="${AGENT_TASK_WORK}/service-refused"
 
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {

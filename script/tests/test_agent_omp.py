@@ -3,7 +3,10 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from script_loader import SCRIPT_DIRECTORY
@@ -69,6 +72,78 @@ def message(text):
     return json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
 
 
+class CommandCode(BaseHTTPRequestHandler):
+    """Stands in for Command Code behind the adapter: one model, and one answer in the form "responses"."""
+
+    def log_message(self, *arguments):
+        pass
+
+    def answer(self, kind, text):
+        self.send_response(200)
+        self.send_header("content-type", kind)
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+    def do_GET(self):
+        self.answer("application/json", json.dumps({"object": "list", "data": [
+            {"id": "deepseek/deepseek-v4.1-flash", "object": "model", "context_length": 1000000,
+             "supported_endpoints": ["/chat/completions", "/responses", "/messages"]}]}))
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.server.received.append((self.path, asked["model"], self.headers.get("authorization"),
+                                     self.headers.get("CommandCode-Session-Id")))
+        part = {"type": "output_text", "text": "ok меню 🙂", "annotations": []}
+        item = {"id": "m", "type": "message", "role": "assistant", "status": "completed", "content": [part]}
+        whole = {"id": "r", "object": "response", "model": asked["model"], "status": "completed", "output": [item],
+                 "usage": {"input_tokens": 10, "output_tokens": 3, "total_tokens": 13}}
+        place = {"item_id": "m", "output_index": 0, "content_index": 0}
+        events = (
+            {"type": "response.created", "response": whole | {"status": "in_progress", "output": []}},
+            {"type": "response.output_item.added", "output_index": 0, "item": item | {"status": "in_progress", "content": []}},
+            {"type": "response.content_part.added", **place, "part": part | {"text": ""}},
+            {"type": "response.output_text.delta", **place, "delta": part["text"]},
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
+            {"type": "response.completed", "response": whole},
+        )
+        self.answer("text/event-stream", "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events))
+
+
+# Only where script/agent-install ran, as in test_agent_scrub.py. There a missing omp fails it.
+@unittest.skipUnless(os.environ.get("AGENT_SCRUB_TEST"), "needs script/agent-install on Ubuntu")
+class RealOmpTest(unittest.TestCase):
+    def test_a_request_to_command_code_names_its_conversation_and_goes_to_the_adapter(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "adapter").mkdir()
+        (root / "rules.md").write_text("Rules\n")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), CommandCode)
+        server.received = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        environment = {name: value for name, value in os.environ.items() if not name.lower().endswith("_proxy")} | {
+            "HOME": str(root), "AGENT_OMP_HOME": str(root / "home"), "AGENT_OMP_HIDE": str(root / "adapter"),
+            "AGENT_OMP_URL": f"http://127.0.0.1:{server.server_port}/v1", "AGENT_OMP_TOKEN": "a-token.123",
+        }
+        conversation = str(uuid.uuid4())
+        process = subprocess.Popen(
+            ["timeout", "90", str(SCRIPT), "write", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--effort", "medium",
+             "--rules", str(root / "rules.md"), "--session-id", conversation],
+            cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.kill)
+        process.stdin.write(message("Say ok"))
+        process.stdin.flush()
+        answer = next((json.loads(line) for line in process.stdout if '"type":"result"' in line), None)
+        process.stdin.close()
+        process.wait(timeout=90)
+        self.assertEqual(server.received, [
+            ("/v1/responses", "deepseek/deepseek-v4.1-flash", "Bearer a-token.123", conversation)])
+        self.assertEqual((answer["is_error"], answer["result"]), (False, "ok меню 🙂"))
+
+
 class AgentOmpTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -86,7 +161,7 @@ class AgentOmpTest(unittest.TestCase):
         (self.tools / name).write_text(text)
         (self.tools / name).chmod(0o755)
 
-    def start(self, events, stage="write", session=("--session-id", "a-session"), **settings):
+    def start(self, events, stage="write", session=("--session-id", "a-session"), model="test/model", **settings):
         environment = os.environ | {
             "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
             "AGENT_OMP_HOME": str(self.home),
@@ -99,7 +174,7 @@ class AgentOmpTest(unittest.TestCase):
             "FAKE_OUTSIDE": str(os.getpid()),
             **settings,
         }
-        call = [str(SCRIPT), stage, "--model", "test/model", "--effort", "high", "--rules", str(self.root / "rules.md"), *session]
+        call = [str(SCRIPT), stage, "--model", model, "--effort", "high", "--rules", str(self.root / "rules.md"), *session]
         process = subprocess.Popen(call, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
         self.addCleanup(process.kill)
         for stream in (process.stdin, process.stdout, process.stderr):
@@ -189,6 +264,22 @@ class AgentOmpTest(unittest.TestCase):
                 for command in ("cargo build", "cargo test", "cargo nextest", "git push", "git log", "git blame"):
                     self.assertRegex(started["settings"], rf'match: "{command}\*"\s+approval: deny')
                 self.assertIn("modelFallback: false", started["settings"])
+
+    def test_a_model_of_command_code_is_asked_through_the_adapter(self):
+        model = "commandcode/deepseek/deepseek-v4.1-flash"
+        process = self.start([[said("ok"), END]], model=model)
+        process.stdin.write(message("Stage"))
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=20), 0, process.stderr.read())
+        started = self.record()[0]
+        flags = started["flags"]
+        self.assertEqual({flags[flags.index(flag) + 1] for flag in ("--model", "--smol", "--slow", "--plan")}, {model})
+        self.assertIn("  commandcode:\n    baseUrl: http://127.0.0.1:4321/v1\n    apiKey: AGENT_OMP_TOKEN\n", started["models"])
+        # Command Code refuses a request that doesn't name its conversation.
+        self.assertIn("sessionHeader: CommandCode-Session-Id", started["models"])
+        # With a form of its own omp 19.9.2 asks the real address instead of the adapter.
+        self.assertNotRegex(started["models"], r"(?m)^\s+api:")
+        self.assertNotIn("opencode-go", started["models"])
 
     def test_a_request_that_the_service_refuses_ends_the_session_as_an_error(self):
         cases = (

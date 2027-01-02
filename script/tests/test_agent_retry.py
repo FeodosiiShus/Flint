@@ -83,7 +83,7 @@ def evaluate(expression, context):
     words = {"&&": "and", "||": "or", "!": "not", "true": "True", "false": "False", "!=": "!=", "==": "=="}
     code = []
     for piece in pieces:
-        if piece.startswith("'") or piece in ("(", ")", ",", "contains", "format"):
+        if piece.startswith("'") or piece in ("(", ")", ",", "contains", "format", "startsWith"):
             code.append(piece)
         elif piece in words:
             code.append(words[piece])
@@ -102,7 +102,8 @@ def evaluate(expression, context):
         return found
 
     return eval(" ".join(code), {"value": value, "format": lambda pattern, *values: pattern.format(*values),
-                                 "contains": lambda list_, item: item in list_})
+                                 "contains": lambda list_, item: item in list_,
+                                 "startsWith": lambda text, start: text.startswith(start)})
 
 
 def text_of(value):
