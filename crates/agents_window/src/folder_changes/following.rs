@@ -11,7 +11,10 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Ta
 use super::{FolderChanges, Refresh};
 use crate::{
     AgentSession, AgentsWindow,
-    thread::{BranchChangeSet, ChangesState, FolderChangeSet, working_folder::WorkingFolder},
+    thread::{
+        BranchChangeSet, ChangesState, FolderChangeSet, changed_files::CommitTarget,
+        working_folder::WorkingFolder,
+    },
     thread_store::ThreadId,
     worktree::{self, FolderRepository},
 };
@@ -22,6 +25,7 @@ const MAX_FOLLOWED_FOLDERS: usize = 64;
 pub(crate) struct FollowedFolders {
     folders: Vec<FollowedFolder>,
     running_searches: usize,
+    commit_folder: Option<PathBuf>,
 }
 
 struct FollowedFolder {
@@ -97,6 +101,10 @@ impl FollowedFolders {
                 return ChangesState::Failed(error);
             }
         }
+        self.folder_state(folder, cx)
+    }
+
+    fn folder_state(&self, folder: &Path, cx: &App) -> ChangesState {
         let state = self
             .folders
             .iter()
@@ -117,7 +125,18 @@ impl FollowedFolders {
         }
     }
 
-    fn change_set(&self, home: &Path, cx: &App) -> FolderChangeSet {
+    fn commit_target(&self, folder: &Path, cx: &App) -> CommitTarget {
+        let state = self.folder_state(folder, cx);
+        let has_uncommitted_changes = self
+            .repository_of(folder)
+            .is_some_and(|changes| !changes.read(cx).files().is_empty());
+        CommitTarget {
+            state,
+            has_uncommitted_changes,
+        }
+    }
+
+    fn change_set(&self, home: &Path, commit_folder: &Path, cx: &App) -> FolderChangeSet {
         let mut listed_checkouts = HashSet::new();
         let mut diffs = Vec::new();
         let mut versions = Vec::new();
@@ -135,6 +154,7 @@ impl FollowedFolders {
             diffs,
             versions,
             state: self.state_of(home, cx),
+            commit_target: self.commit_target(commit_folder, cx),
         }
     }
 
@@ -182,6 +202,36 @@ impl FollowedFolders {
     }
 }
 
+fn arrange_followed_folders(
+    window: &mut AgentsWindow,
+    id: ThreadId,
+    wanted: Vec<PathBuf>,
+    cx: &mut Context<AgentsWindow>,
+) -> bool {
+    let Some(session) = window.session_mut(id) else {
+        return false;
+    };
+    let mut known = std::mem::take(&mut session.followed.folders);
+    let mut folders = Vec::with_capacity(wanted.len());
+    for folder in wanted {
+        let position = known.iter().position(|followed| followed.folder == folder);
+        let followed = match position {
+            Some(position) => known.swap_remove(position),
+            None => FollowedFolder {
+                _opening: window.open_folder(id, folder.clone(), cx),
+                folder,
+                state: FolderState::Opening,
+            },
+        };
+        folders.push(followed);
+    }
+    let has_dropped_folders = !known.is_empty();
+    if let Some(session) = window.session_mut(id) {
+        session.followed.folders = folders;
+    }
+    has_dropped_folders
+}
+
 impl AgentsWindow {
     pub(crate) fn follow_folders(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.session(id) else {
@@ -194,6 +244,12 @@ impl AgentsWindow {
                 .as_ref()
                 .map(|working| working.folder.clone()),
         );
+        let commit_folder = session
+            .working
+            .as_ref()
+            .map(|working| working.folder.clone())
+            .unwrap_or_else(|| session.directory.clone());
+        let commit_folder_changed = session.followed.commit_folder.as_ref() != Some(&commit_folder);
         let thread = session.thread.read(cx);
         wanted.extend(thread.subagent_folders().cloned());
         if session.followed.is_outside_git(&session.directory) {
@@ -206,29 +262,14 @@ impl AgentsWindow {
         wanted.retain(|folder| seen.insert(folder.clone()));
         wanted.truncate(MAX_FOLLOWED_FOLDERS);
 
-        let Some(session) = self.session_mut(id) else {
-            return;
-        };
-        let mut known = std::mem::take(&mut session.followed.folders);
-        let mut folders = Vec::with_capacity(wanted.len());
-        for folder in wanted {
-            let position = known.iter().position(|followed| followed.folder == folder);
-            let followed = match position {
-                Some(position) => known.swap_remove(position),
-                None => FollowedFolder {
-                    _opening: self.open_folder(id, folder.clone(), cx),
-                    folder,
-                    state: FolderState::Opening,
-                },
-            };
-            folders.push(followed);
-        }
-        let has_dropped_folders = !known.is_empty();
+        let has_dropped_folders = arrange_followed_folders(self, id, wanted, cx);
         if let Some(session) = self.session_mut(id) {
-            session.followed.folders = folders;
+            session.followed.commit_folder = Some(commit_folder);
         }
         if has_dropped_folders {
             self.follow_folders(id, cx);
+            self.show_folder_changes(id, cx);
+        } else if commit_folder_changed {
             self.show_folder_changes(id, cx);
         }
     }
@@ -402,7 +443,14 @@ impl AgentsWindow {
         let Some(session) = self.session(id) else {
             return;
         };
-        let changes = session.followed.change_set(&session.directory, cx);
+        let commit_folder = session
+            .working
+            .as_ref()
+            .map(|working| working.folder.as_path())
+            .unwrap_or(&session.directory);
+        let changes = session
+            .followed
+            .change_set(&session.directory, commit_folder, cx);
         let branch = session.followed.branch_changes(cx);
         let is_read = changes.state == ChangesState::Read;
         let checkout = is_read

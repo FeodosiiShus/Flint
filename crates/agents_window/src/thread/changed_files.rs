@@ -18,11 +18,18 @@ pub(crate) enum ChangesState {
     Failed(SharedString),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommitTarget {
+    pub(crate) state: ChangesState,
+    pub(crate) has_uncommitted_changes: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct FolderChangeSet {
     pub(crate) diffs: Vec<ComputedDiff>,
     pub(crate) versions: Vec<usize>,
     pub(crate) state: ChangesState,
+    pub(crate) commit_target: CommitTarget,
 }
 
 #[derive(Default)]
@@ -44,6 +51,7 @@ pub(crate) struct FileChanges {
 impl FolderChangeSet {
     fn is_same_as(&self, other: &Self) -> bool {
         self.state == other.state
+            && self.commit_target == other.commit_target
             && self.versions == other.versions
             && self.diffs.len() == other.diffs.len()
             && self
@@ -66,6 +74,10 @@ impl BranchChangeSet {
                 .zip(&other.diffs)
                 .all(|(diff, other)| !diff.changes_with(other))
     }
+}
+
+pub(crate) fn commit_target(thread: &AgentThread) -> &CommitTarget {
+    &thread.changes.folder.commit_target
 }
 
 impl AgentThread {
@@ -112,10 +124,15 @@ impl AgentThread {
                 })
             })
             .collect::<Vec<_>>();
+        let has_uncommitted_changes = !diffs.is_empty();
         let changes = FolderChangeSet {
             versions: vec![1; diffs.len()],
             diffs,
             state: ChangesState::Read,
+            commit_target: CommitTarget {
+                state: ChangesState::Read,
+                has_uncommitted_changes,
+            },
         };
         self.set_folder_changes(changes, cx);
     }

@@ -127,6 +127,7 @@ impl Inspector {
         } else {
             format!("Send {notes_count} Notes")
         };
+        let commit_button = self.toolbar.commit_button.render(&self.thread, cx);
         let state = self.thread.read(cx).changes_state().clone();
         let shows_files_changed =
             !self.changes.is_empty() || !matches!(state, ChangesState::Reading);
@@ -186,6 +187,7 @@ impl Inspector {
                             .child(self.diff_style_controls(&editor, cx)),
                     )
             })
+            .child(div().flex_none().child(commit_button))
             .child(
                 div().flex_none().child(named(
                     "inspector-worktree-changes",
