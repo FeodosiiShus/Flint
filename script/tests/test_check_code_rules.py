@@ -33,6 +33,14 @@ pub fn fresh(b: Option<u8>) -> u8 {
 """
 
 
+def complexity_sample(if_count, name):
+    branches = "\n".join(
+        f"    if value == {index} {{\n        total += {index};\n    }}"
+        for index in range(1, if_count + 1)
+    )
+    return f"pub fn {name}(value: u8) -> u8 {{\n    let mut total = 0;\n{branches}\n    total\n}}\n"
+
+
 class OneRunTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="code-rules-")
@@ -40,6 +48,7 @@ class OneRunTest(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         (self.root / "script").mkdir()
         shutil.copy2(ROOT / "script" / "check-code-rules", self.root / "script")
+        shutil.copy2(ROOT / "clippy.toml", self.root / "clippy.toml")
         for folder in ("bin", "src"):
             path = Path("tooling/fast-lints") / folder
             shutil.copytree(ROOT / path, self.root / path)
@@ -121,6 +130,60 @@ class OneRunTest(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("unwrap_used", result.stderr)
+
+    def test_cognitive_complexity_above_the_limit_fails_and_at_the_limit_passes(self):
+        self.write("src/lib.rs", complexity_sample(7, "at_limit"))
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.write("src/lib.rs", complexity_sample(8, "over_limit"))
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(
+            "src/lib.rs:1: cognitive_complexity: the function has a cognitive complexity of (9/8)",
+            result.stderr,
+        )
+
+    def test_cognitive_complexity_fails_under_expect(self):
+        source = "#[expect(clippy::cognitive_complexity)]\n" + complexity_sample(8, "over_limit")
+        self.write("src/lib.rs", source)
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("src/lib.rs:2: cognitive_complexity:", result.stderr)
+
+    def test_cognitive_complexity_fails_when_only_the_body_changed(self):
+        self.write("src/lib.rs", complexity_sample(1, "grow"))
+        self.commit()
+        self.write("src/lib.rs", complexity_sample(8, "grow"))
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("src/lib.rs:1: cognitive_complexity:", result.stderr)
+
+    def test_a_cognitive_complexity_limit_attribute_fails(self):
+        source = '#[clippy::cognitive_complexity = "100"]\n' + complexity_sample(8, "over_limit")
+        self.write("src/lib.rs", source)
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("src/lib.rs:1: new_exemption:", result.stderr)
+        self.assertIn("cognitive_complexity", result.stderr)
+        self.commit()
+        success = self.check()
+        self.assertEqual(success.returncode, 0, success.stderr)
+
+    def test_raising_an_existing_cognitive_complexity_limit_attribute_fails(self):
+        self.write(
+            "src/lib.rs",
+            '#[clippy::cognitive_complexity = "8"]\n' + complexity_sample(8, "over_limit"),
+        )
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.write(
+            "src/lib.rs",
+            '#[clippy::cognitive_complexity = "100"]\n' + complexity_sample(8, "over_limit"),
+        )
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("src/lib.rs:1: new_exemption:", result.stderr)
 
     def test_without_compare_with_ci_fails(self):
         result = self.check(overrides={"GITHUB_ACTIONS": "true", "COMPARE_WITH": None})

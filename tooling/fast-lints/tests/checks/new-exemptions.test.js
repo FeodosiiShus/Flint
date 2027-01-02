@@ -144,6 +144,30 @@ fn dylint_only() {}
   expect(messages.some((message) => message.includes("cfg(clippy)"))).toBe(true);
 });
 
+test("reports a cognitive complexity limit attribute, also inside macro_rules!, but not in strings or comments", async () => {
+  const source = `#[clippy::cognitive_complexity = "100"]
+fn limited() {}
+#[clippy::cognitive_complexity = "9"]
+fn nearly() {}
+fn text() {
+    let words = "#[clippy::cognitive_complexity = \\"100\\"]";
+    // #[clippy::cognitive_complexity = "100"]
+    let _ = words;
+}
+macro_rules! make {
+    () => {
+        #[clippy::cognitive_complexity = "100"]
+        fn made() {}
+    };
+}
+`;
+  expect(await exemptions(source)).toEqual([
+    [1, ["clippy::cognitive_complexity limit"]],
+    [3, ["clippy::cognitive_complexity limit"]],
+    [12, ["clippy::cognitive_complexity limit"]],
+  ]);
+});
+
 test("reports rustfmt::skip, include! of a .rs file and #[path] outside the crate", async () => {
   const source = `#[rustfmt::skip]
 fn skipped() {}
@@ -240,6 +264,24 @@ test("a moved cfg(dylint_lib) exemption passes, an exchanged one fails", async (
   };
   expect(withoutMovedExemptions([moved], ['-#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]'])).toEqual([]);
   expect(withoutMovedExemptions([moved], ["-#[allow(clippy::unwrap_used)]"])).toEqual([moved]);
+});
+
+test("a cognitive complexity limit attribute gets no moved credit", async () => {
+  const limited = {
+    line: 1,
+    endLine: 1,
+    column: 1,
+    rule: "new_exemption",
+    exempted: ["clippy::cognitive_complexity limit"],
+    message: "x",
+  };
+  expect(withoutMovedExemptions([limited], ['-#[clippy::cognitive_complexity = "8"]'])).toEqual([limited]);
+  expect(
+    withoutMovedExemptions(
+      [limited],
+      ["-/*", '-clippy::cognitive_complexity = "8"', "-*/"],
+    ),
+  ).toEqual([limited]);
 });
 
 test("a prose mention or a string does not mint moved-exemption credit", async () => {

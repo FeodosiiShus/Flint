@@ -630,11 +630,12 @@ proof_of() {
 # review_change <what to look at> <part>...: all parts at once, each by a session of its own, because one
 # that does everything finds less and takes longer. Writes review.md, and FAIL is its first line if anything is wrong.
 review_change() {
-    local part changes="$1" verdict="PASS" running facts attempt why
+    local part changes="$1" verdict="PASS" running facts ids attempt why
     shift
     # Before they start: a run proves something only for the code it ran with, and what one reviewer tries out in
     # the code isn't that of the change.
     facts="$("$AGENT_TASK_PROOF" facts)"
+    ids="$("$AGENT_TASK_PROOF" shown)"
     for part in "$@"; do rm -f "${AGENT_TASK_WORK}/review-${part}.md"; done
     # A session can end without an answer. No answer is no PASS.
     for attempt in 1 2; do
@@ -643,6 +644,7 @@ review_change() {
         for part in "$@"; do
             why="$(verdict_of "$part" why)"
             if [ -z "$why" ] && [ "$part" != "use" ] && [ -z "$(proof_of "$part")" ]; then why="It has no line that begins with \"Proof: \"."; fi
+            if [ -z "$why" ] && [ "$part" != "use" ] && picked_nothing "$part" "$ids"; then why="Its line \"Proof: shown\" has no id of a test that qualifies."; fi
             if [ -z "$why" ]; then continue; fi
             if [ "$attempt" = 1 ]; then why=""; fi
             look_at "$part" "$changes" "$why" &
@@ -678,15 +680,29 @@ review_change() {
     done
 }
 
+# proven <what a reviewer says about the proof> <output of "agent-proof shown">: it selects a test that qualifies, by the id that was given
+# with it. A name that is typed again can miss the test, or mean another one of the same name.
+proven() {
+    local id
+    while read -r id _; do
+        if [[ -n "$id" && "$1 " == "shown ${id} "* ]]; then return 0; fi
+    done <<< "$2"
+    return 1
+}
+
+# picked_nothing <part> <ids>: the answer selects a test that there is none of, although another one qualifies,
+# so the reviewer can still pick.
+picked_nothing() {
+    local said
+    said="$(proof_of "$1")"
+    said="${said//\`/}"
+    [[ "$said" == "shown "* && -n "$2" ]] && ! proven "$said" "$2"
+}
+
 # Why a bug fix has no proof. Nothing for one that has it, and for other work.
 no_proof() {
-    local shown
     if [ ! -e "${AGENT_TASK_WORK}/bug" ]; then return; fi
-    while read -r _ shown; do
-        # Also without the crate, which stands before the first space. The run of #888 ended without a merge
-        # because of that. It still has to be a test that the records name.
-        if [ -n "$shown" ] && [[ "$judged " == "shown ${shown} "* || "$judged " == "shown ${shown#* } "* ]]; then return; fi
-    done < <("$AGENT_TASK_PROOF" shown)
+    if proven "$judged" "$("$AGENT_TASK_PROOF" shown)"; then return; fi
     if [ "$judged" = "no bug" ]; then
         echo "The writer or an earlier reviewer takes this for a bug fix, and the last reviewer doesn't."
     else
