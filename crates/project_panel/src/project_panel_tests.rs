@@ -4212,11 +4212,11 @@ async fn test_drawing_an_expanded_tree_does_not_search_all_of_it(cx: &mut TestAp
     });
     cx.run_until_parked();
 
-    FULL_PASSES_OVER_VISIBLE_ENTRIES.set(0);
+    crate::tests::FULL_PASSES_OVER_VISIBLE_ENTRIES.set(0);
     panel.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
 
-    assert_eq!(FULL_PASSES_OVER_VISIBLE_ENTRIES.get(), 0);
+    assert_eq!(crate::tests::FULL_PASSES_OVER_VISIBLE_ENTRIES.get(), 0);
     panel.read_with(cx, |panel, _| {
         assert!(panel.sticky_items_count > 0, "the sticky rows were drawn");
         for entry in marked {
