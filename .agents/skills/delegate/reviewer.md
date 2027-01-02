@@ -65,7 +65,7 @@ The task decides whether it is a bug, not the change: a test that is still red, 
 Your answer has one line of these, exactly so:
 
 - `Proof: no bug`, unless the task says that the change needs a proof
-- `Proof: shown <test as named there>`
+- `Proof: shown <id>`, the id that stands behind a test that qualifies, as in `(proof 1a2b3c4d)`. Never a name.
 - `Proof: missing - <why, in one sentence>`
 
 # How to answer
