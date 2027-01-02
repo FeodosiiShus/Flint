@@ -179,6 +179,13 @@ jobs:
           loq --version
           lizard --version
 
+      # For script/agent-checks, as in run-checks.yml. Without it only CI checks the size of crates.
+      - name: Install tokei
+        continue-on-error: true
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: tokei@13.0.0
+
       - name: Write down the task
         env:
           ROUND: ${{ inputs.round }}

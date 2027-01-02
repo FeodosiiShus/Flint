@@ -294,6 +294,56 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue((SCRIPT_DIRECTORY / "check-crate-sizes").is_file())
 
 
+# Counts the lines of every Rust file below the folder, as tokei reports them.
+FAKE_TOKEI = """#!/usr/bin/env python3
+import json, os, sys
+if "--version" in sys.argv:
+    sys.exit(print("tokei 13.0.0"))
+reports = []
+for current, _, files in os.walk("."):
+    for name in files:
+        if name.endswith(".rs"):
+            path = os.path.join(current, name)
+            with open(path, errors="replace") as file:
+                reports.append({"name": path, "stats": {"code": len(file.readlines())}})
+print(json.dumps({"Rust": {"reports": reports}}))
+"""
+
+
+class FactoryChecksTest(unittest.TestCase):
+    """The writer of "Agent task" hears it with its other fast checks, before anything waits for CI."""
+
+    def test_a_crate_that_grows_past_the_limit_is_a_finding_of_the_fast_checks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory, tools = root / "repository", root / "tools"
+            make_repository(directory)
+            write(directory / "rustfmt.toml", "")
+            write(directory / "crates/engine/src/engine.rs", "pub fn engine() {}\n" * 10_001)
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+            subprocess.run([*git, "commit", "-qam", "big"], cwd=directory, check=True)
+            write(tools / "tokei", FAKE_TOKEI)
+            (tools / "tokei").chmod(0o755)
+
+            def checks(tokei):
+                return subprocess.run(
+                    [str(SCRIPT_DIRECTORY / "agent-checks"), "HEAD"], cwd=directory, capture_output=True,
+                    text=True, env={**os.environ, "TOKEI": str(tokei)},
+                )
+
+            self.assertNotIn("crate engine", checks(tools / "tokei").stdout)
+            with open(directory / "crates/engine/src/engine.rs", "a") as file:
+                file.write("// один рядок 🙂\n")
+            self.assertIn("crate engine has 10,005 lines, 1 more than on main", checks(tools / "tokei").stdout)
+            missing = checks(root / "no-tokei")
+            self.assertNotIn("crate engine", missing.stdout)
+            self.assertIn("CI checks the size of crates", missing.stderr)
+
+    def test_the_workflow_of_the_factory_installs_the_pinned_tokei(self):
+        round_workflow = (SCRIPT_DIRECTORY.parent / ".github/workflows/agent-task-round.yml").read_text()
+        self.assertIn(f"tool: tokei@{check_crate_sizes.TOKEI_VERSION}", round_workflow)
+
+
 class WorkflowTest(unittest.TestCase):
     def test_the_checks_run_it_with_the_pinned_tokei(self):
         checks = (SCRIPT_DIRECTORY.parent / ".github" / "workflows" / "run-checks.yml").read_text()
