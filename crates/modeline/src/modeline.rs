@@ -1,7 +1,6 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1228 lines")
-)]
+#![forbid(clippy::excessive_nesting, clippy::let_underscore_must_use)]
+#![forbid(clippy::mod_module_files, clippy::too_many_lines)]
+#![forbid(clippy::unwrap_used)]
 use regex::Regex;
 use std::{num::NonZeroU32, sync::LazyLock};
 

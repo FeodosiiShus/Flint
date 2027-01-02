@@ -19,7 +19,6 @@ mod language_registry;
 
 pub mod language_settings;
 mod manifest;
-pub mod modeline;
 mod outline;
 pub mod proto;
 mod server_activation;

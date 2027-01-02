@@ -78,6 +78,7 @@ members = [
     "crates/merge_diff",
     "crates/message_code_blocks",
     "crates/migrator",
+    "crates/modeline",
     "crates/multi_buffer",
     "crates/net",
     "crates/node_runtime",
@@ -240,6 +241,7 @@ merge_diff = { path = "crates/merge_diff" }
 mermaid_render = { path = "crates/mermaid_render" }
 message_code_blocks = { path = "crates/message_code_blocks" }
 migrator = { path = "crates/migrator" }
+modeline = { path = "crates/modeline" }
 multi_buffer = { path = "crates/multi_buffer" }
 net = { path = "crates/net" }
 node_runtime = { path = "crates/node_runtime" }

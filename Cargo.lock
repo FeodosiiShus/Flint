@@ -6398,6 +6398,7 @@ dependencies = [
  "language_core",
  "log",
  "lsp",
+ "modeline",
  "parking_lot",
  "postage",
  "pretty_assertions",
@@ -7772,6 +7773,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "modeline"
+version = "0.1.0"
+dependencies = [
+ "indoc",
+ "pretty_assertions",
+ "regex",
 ]
 
 [[package]]
@@ -10050,6 +10060,7 @@ dependencies = [
  "log",
  "lsp",
  "markdown",
+ "modeline",
  "node_runtime",
  "parking_lot",
  "path",
