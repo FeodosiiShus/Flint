@@ -41,6 +41,12 @@ struct Entry {
     diff: Entity<BufferDiff>,
 }
 
+struct EntryRegistrar<'a> {
+    multibuffer: &'a Entity<MultiBuffer>,
+    common_root: &'a Option<PathBuf>,
+    context_lines: u32,
+}
+
 async fn load_entries(
     diff_pairs: Vec<[String; 2]>,
     project: &Entity<Project>,
@@ -75,62 +81,67 @@ async fn load_entries(
     Ok((entries, common_root))
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn register_entry(
-    multibuffer: &Entity<MultiBuffer>,
-    entry: Entry,
-    common_root: &Option<PathBuf>,
-    context_lines: u32,
-    cx: &mut Context<Workspace>,
-) {
-    let snapshot = entry.new_buffer.read(cx).snapshot();
-    let diff_snapshot = entry.diff.read(cx).snapshot(cx);
+impl EntryRegistrar<'_> {
+    fn register_entry(&self, entry: Entry, cx: &mut Context<Workspace>) -> Result<()> {
+        let snapshot = entry.new_buffer.read(cx).snapshot();
+        let diff_snapshot = entry.diff.read(cx).snapshot(cx);
 
-    let ranges: Vec<std::ops::Range<language::Point>> = diff_snapshot
-        .hunks(&snapshot)
-        .map(|hunk| hunk.buffer_range.to_point(&snapshot))
-        .collect();
+        let ranges: Vec<std::ops::Range<language::Point>> = diff_snapshot
+            .hunks(&snapshot)
+            .map(|hunk| hunk.buffer_range.to_point(&snapshot))
+            .collect();
 
-    let display_rel = common_root
-        .as_ref()
-        .and_then(|root| entry.new_path.strip_prefix(root).ok())
-        .map(|rel| {
-            RelPath::new(rel, PathStyle::local())
-                .map(|r| r.into_owned().into())
-                .unwrap_or_else(|_| {
-                    RelPath::new(Path::new(MultiBuffer::DEFAULT_TITLE), PathStyle::Unix)
-                        .unwrap()
-                        .into_owned()
-                        .into()
-                })
-        })
-        .unwrap_or_else(|| {
-            entry
-                .new_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|s| RelPath::new(Path::new(s), PathStyle::Unix).ok())
-                .map(|r| r.into_owned().into())
-                .unwrap_or_else(|| {
-                    RelPath::new(Path::new(MultiBuffer::DEFAULT_TITLE), PathStyle::Unix)
-                        .unwrap()
-                        .into_owned()
-                        .into()
-                })
+        let display_rel = display_rel_path(&entry.new_path, self.common_root)?;
+        let path_key = PathKey::with_sort_prefix(entry.index as u64, display_rel);
+        let context_lines = self.context_lines;
+
+        self.multibuffer.update(cx, |multibuffer, cx| {
+            multibuffer.set_excerpts_for_path(
+                path_key,
+                entry.new_buffer.clone(),
+                ranges,
+                context_lines,
+                cx,
+            );
+            multibuffer.add_diff(entry.diff.clone(), cx);
         });
+        Ok(())
+    }
+}
 
-    let path_key = PathKey::with_sort_prefix(entry.index as u64, display_rel);
+fn display_rel_path(path: &Path, common_root: &Option<PathBuf>) -> Result<Arc<RelPath>> {
+    if let Some(rel) = common_root
+        .as_ref()
+        .and_then(|root| path.strip_prefix(root).ok())
+    {
+        return match RelPath::new(rel, PathStyle::local()) {
+            Ok(rel) => Ok(rel.into_owned().into()),
+            Err(error) => {
+                log::warn!("invalid diff path {}: {error:#}", rel.display());
+                default_rel_path()
+            }
+        };
+    }
 
-    multibuffer.update(cx, |multibuffer, cx| {
-        multibuffer.set_excerpts_for_path(
-            path_key,
-            entry.new_buffer.clone(),
-            ranges,
-            context_lines,
-            cx,
-        );
-        multibuffer.add_diff(entry.diff.clone(), cx);
-    });
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        return match RelPath::new(Path::new(name), PathStyle::Unix) {
+            Ok(rel) => Ok(rel.into_owned().into()),
+            Err(error) => {
+                log::warn!("invalid diff file name {name:?}: {error:#}");
+                default_rel_path()
+            }
+        };
+    }
+
+    default_rel_path()
+}
+
+fn default_rel_path() -> Result<Arc<RelPath>> {
+    Ok(
+        RelPath::new(Path::new(MultiBuffer::DEFAULT_TITLE), PathStyle::Unix)?
+            .into_owned()
+            .into(),
+    )
 }
 
 fn common_prefix(paths: &[PathBuf]) -> Option<PathBuf> {
@@ -170,8 +181,13 @@ impl MultiDiffView {
                 });
 
                 let file_count = entries.len();
+                let registrar = EntryRegistrar {
+                    multibuffer: &multibuffer,
+                    common_root: &common_root,
+                    context_lines,
+                };
                 for entry in entries {
-                    register_entry(&multibuffer, entry, &common_root, context_lines, cx);
+                    registrar.register_entry(entry, cx)?;
                 }
 
                 let workspace_handle = cx.entity();
@@ -196,8 +212,8 @@ impl MultiDiffView {
                     dock.set_open(false, window, cx);
                 });
 
-                diff_view
-            })
+                Ok(diff_view)
+            })?
         })
     }
 

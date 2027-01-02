@@ -21,6 +21,7 @@ members = [
     "crates/dap",
     "crates/db",
     "crates/diagnostics",
+    "crates/diff_tabs",
     "crates/disk_watch",
     "crates/edit_history",
     "crates/editor",
@@ -193,6 +194,7 @@ dap = { path = "crates/dap" }
 db = { path = "crates/db" }
 derive_refineable = { path = "crates/refineable/derive_refineable" }
 diagnostics = { path = "crates/diagnostics" }
+diff_tabs = { path = "crates/diff_tabs" }
 disk_watch = { path = "crates/disk_watch" }
 edit_history = { path = "crates/edit_history" }
 editor = { path = "crates/editor" }
