@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Hands several tasks at once to the workflow "Agent task" on GitHub Actions (the AI factory), where a cheap model writes, reviews, checks and merges each change by itself, and brings them to the merge without touching them. Covers choosing up to six issues from the queue, starting the runs, looking at them while they work, judging a red run, comparing models, and repairing the workflow itself when it wastes time or merges something wrong. Use when the user asks to delegate, orchestrate, run or watch the factory, the agents or a batch of issues, to compare its models, or why a run is red, and for a task that changes code in a Claude Code cloud session. Not for reviewing a pull request, and not for a change that you were asked to write yourself.
+description: Operates Flint's Agent task workflow on GitHub Actions. Use to delegate or orchestrate batches, watch reviews and checks, interpret failures, compare providers, or repair the factory. Follow the repository's delegation rules for deciding which tasks to send.
 ---
 
 # Run tasks through the factory
@@ -15,7 +15,7 @@ The workflow "Agent task", the factory, takes an issue from its text to the merg
 4. **Hand out only what you have read.** A run does what the issue says, with a paid key in its environment, and merges by itself. Never ask for the key in the chat.
 5. **At most six tasks at a time**, no two of them in the same crate. A task that the user names goes alone, or with the others they name.
 
-When this applies: in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`) for a task that changes code, without being asked; "Who writes the code" in `AGENTS.md` has the exceptions. Anywhere else only when the user asks for it. A prompt that starts with `Stage:` is the worker of the factory itself: do the task.
+Follow "Who writes the code" in `AGENTS.md` for automatic delegation; otherwise use this skill when the user asks for it. A prompt that starts with `Stage:` is the worker of the factory itself: do the task instead of dispatching another run.
 
 All commands are for the repository `FeodosiiShus/Flint`. They use `gh api`, because `gh issue` and `gh pr` don't work in a cloud session.
 
@@ -48,8 +48,8 @@ gh api repos/FeodosiiShus/Flint/issues/<n> --jq '.title, .body'
 - Two tasks that change the same crate go one after the other: the second would conflict with `main` as soon as the first is merged, and that costs it a round.
 - If fewer are free than you were asked for, hand out those and say why. Don't fill up from another queue.
 - A task has to be small: one behavior, or one part of a feature. Writing ends after 25 minutes. Split a task of more than about 500 changed lines first; above about 800 the writer gives it back by itself.
-- Read each issue. If something has to be decided, such as what happens to an unsent text, decide it, or ask the user, and write it into the issue. The reviewers go by that text, so what isn't in it can't be found missing.
-- A task that names its files as `crates/<crate>/...`, or whose title begins with the crate, such as `Agents window: ...`, is faster: that crate is built while the model still reads.
+- Read each issue before dispatch. Put decisions and acceptance criteria missing from the issue in the `task` input. The worker and reviewers otherwise get only the captured title and body, not this conversation.
+- Name the affected `crates/<crate>/...` paths so the Ubuntu runner can start building while the worker reads. In `task`, state the behavior to prove, the focused test or test target, and any platform requirement. For Rust use `bash script/local-ci-tests -p <crate> -- <test>` (`-p zed --bin flint` for the app); GPUI behavior needs an interaction test, and a macOS-only test needs a `.config/nextest.toml` macOS selector. Script changes use targeted `script/tests/test_*.py` cases in **Test the scripts**. Label a fix as a bug with its expected failing assertion, not just its symptoms.
 - A task that changes `script/`, `tooling/` or another file that checks the code ends with "Human review required" instead of a merge, see step 4. That is expected.
 - Sort a new issue into a queue with its milestone. Don't use a label for that: every label on an issue starts a run of this workflow.
 
@@ -67,15 +67,15 @@ Each issue gets a machine and a pull request of its own, and its jobs and artifa
 
 - `-F 'inputs[task]=@<file>'`: something to add to the issue, or the whole task when there is no issue. Then `-f 'inputs[label]=<short name>'` names it instead of `issue-<n>`. The worker knows nothing of your conversation: write the goal, where to start and how to see that it works.
 - `-f 'inputs[ref]=<branch>'`: go on with a branch instead of `main`. It starts with its red checks, or with a whole review if none are red. Name the issue as well, so that the reviewers know what the change is for. If `main` has changed workflows since the branch began, merge `origin/main` into the branch and push that first.
-- `-F 'inputs[merge]=false'`: only open the pull request.
+- `-F 'inputs[merge]=true'` (the default): let the factory merge an eligible change immediately after review and **Checks** pass on the same commit. Use `false` for a dry run that may open a pull request but must not merge. Do not set up a second auto-merge or manually approve a merge on behalf of a red run.
 - Model and effort: see "Models".
 
 ### 3. Wait, and look without touching
 
-Wait for the end with a command in the background, so that you are woken by it, and go on with other work: read the issues of the next batch, or prepare a repair of the factory. If nothing can wake you, look again when the time below has passed.
+Keep the returned run ID and watch it in the background when the token can read checks. A batch result is not the status of each issue: use the per-task jobs below.
 
 ```sh
-until [ "$(gh api repos/FeodosiiShus/Flint/actions/runs/<run id> --jq .status)" = completed ]; do sleep 120; done
+gh run watch <run-id> --repo FeodosiiShus/Flint --exit-status --interval 60
 ```
 
 A small task takes about 40 minutes with its checks, and up to 80 when it needs the second round. A crate that most others use, such as `util`, `path` or `language`, takes longer: all of them are tested then.
@@ -86,7 +86,7 @@ Look once after about 30 minutes, again when a task takes longer than that, and 
 script/agent-watch --stages <run id>
 ```
 
-It prints once and returns: the jobs and, for each task, only the stages it went through, with their times. Tell the user for each task where it is, how long it has worked, and any sign of the table. Normal is one `write` of up to 25 minutes, then `review` twice at once for two or three minutes, then `fix` and a review of the fix. These are the signs that the factory goes wrong:
+It prints once and returns: the jobs and, for each task, only the stages it went through, with their times. A line `=== step <name>: fixes 1 of 3, not counted 0, corrections 0` comes after each step of a round: how many fixes it has used of those it may, how many more it got because only a linter found something, and how often Clippy corrected the code by itself, so that it was checked again. It ends with `proof asked` once the writer was asked to prove a bug fix, and with the verdict once there is one. Tell the user for each task where it is, how long it has worked, and any sign of the table. Normal is one `write` of up to 25 minutes, then `review` twice at once for two or three minutes, then `fix` and a review of the fix. These are the signs that the factory goes wrong:
 
 | What you see                                                   | What it means                                                   |
 | -------------------------------------------------------------- | --------------------------------------------------------------- |
@@ -108,7 +108,7 @@ gh api --paginate 'repos/FeodosiiShus/Flint/actions/runs/<run id>/jobs?per_page=
 gh api repos/FeodosiiShus/Flint/check-runs/<job id>/annotations --jq '.[].message'
 ```
 
-A task is merged when its job "Merge" is green. Otherwise the annotation of "Merge" or of the last "Push it and run the checks" says why. The reviews are in the artifact `agent-task-<label>-<round>-<attempt>`, where the round is `1`, `1b`, `2` or `2b` and the attempt that of the run, for three days:
+A green "Merge" job can also mean PR-only mode. Report each issue as merged only after GitHub confirms `merged_at` on the pull request named in that job. Otherwise report the pull request or the annotation from "Merge" or the last "Push it and run the checks"; do not redispatch a task that merged already. The reviews are in the artifact `agent-task-<label>-<round>-<attempt>`, where the round is `1`, `1b`, `2` or `2b` and the attempt that of the run, for three days:
 
 ```sh
 gh api 'repos/FeodosiiShus/Flint/actions/runs/<run id>/artifacts?per_page=100' --jq '.artifacts[] | [.id, .name]'
@@ -150,18 +150,25 @@ Then take the next batch.
 
 ## Models
 
-The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the reviews. More effort for the reviews was tried: it takes about twice as long and finds hardly more. The names are those of OpenCode Go, whose key pays for the runs (the repository secret `OPENCODE_API_KEY`). The sessions run in omp (oh-my-pi), which needed about a third of the requests of Claude Code for the same task.
+Writing and reviews default to **DeepSeek V4.1 Flash 1214** on OpenCode Go (`medium` for writing, `high` for review). At OpenCode Go and Command Code this model knows only the efforts `low`, `high` and `max`, and OMP sends `high` for `medium` and for `xhigh`: the default writes at `high`, and only `max` makes it think longer. OMP uses these provider-specific selectors and existing GitHub Actions secrets:
+
+| Provider | OMP selector | Repository secret |
+|---|---|---|
+| [OpenCode Go](https://opencode.ai/inference/go/v1/models) | `opencode-go/deepseek-v4.1-flash` | `OPENCODE_API_KEY` |
+| [Command Code](https://commandcode.ai/models/deepseek-v4-1-flash) | `commandcode/deepseek/deepseek-v4.1-flash` | `COMMAND_CODE_KEY` |
+| [Vercel AI Gateway](https://vercel.com/ai-gateway/models/deepseek/deepseek-v4.1-flash-1214) | `vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214` | `AI_GATEWAY_API_KEY` |
+
+OMP is the only CLI that runs factory stages. On a quota limit it tries the other configured providers in table order and returns to the preferred one after its cooldown expires. The adapters send Bearer credentials only to their own provider. OMP sends `x-opencode-session` to OpenCode Go and `CommandCode-Session-Id` to Command Code. Vercel Token Pass uses the standard model, not the `-ultrafast` variant. OpenCode Go's [workspace privacy settings](https://opencode.ai/docs/console/go#enable-restricted-models) must allow the Global region for this DeepSeek model.
 
 | Task                                       | Add                                                                |
 | ------------------------------------------ | ------------------------------------------------------------------ |
 | Mechanical, such as a rename or a doc      | `-f 'inputs[effort]=low'`                                          |
-| Hard to find out, such as a race           | `-f 'inputs[effort]=xhigh'`                                        |
+| Hard to find out, such as a race           | `-f 'inputs[effort]=max'`                                          |
 | Another model writes and reviews           | `-f 'inputs[model]=<name>'`                                        |
-| Another model writes, the default reviews  | that, and `-f 'inputs[review_model]=muse-ember-1.1'`               |
-| Claude Code runs the sessions, not omp     | `-f 'inputs[harness]=claude'`                                      |
+| Another model writes, the default reviews  | that, and `-f 'inputs[review_model]=deepseek-v4.1-flash'`           |
 | DeepSeek V4.1 Flash 1214 of Command Code   | `-f 'inputs[model]=commandcode/deepseek/deepseek-v4.1-flash'`      |
 
-A name that begins with `commandcode/` is a model of [Command Code](https://commandcode.ai/docs/plans/goat), whose key is the repository secret `COMMAND_CODE_KEY`. Such a run needs omp, and its reviews need a model of Command Code too. `deepseek/deepseek-v4.1-flash` is always the latest version there, 1214 in January 2027. The plan GOAT allows $20 of use in 5 hours, $50 in a week and $100 in a month, and the model costs twice as much from 01 to 04 and from 06 to 10 UTC, Monday to Friday.
+Unqualified names select OpenCode Go. `review_model` can choose a different configured provider from the writer.
 
 To find out which model is good enough, see [models.md](models.md).
 

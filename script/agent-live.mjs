@@ -27,12 +27,12 @@ const SLOW = /^Checks \/ (Tests|Record)|^Checks result/;
  * @param options.since messages and checks before this time were for somebody else
  * @param options.candidate what the names of the candidates begin with, before their number
  * @param options.branch the branch that they are pushed to
- * @param options.key the key of the model, which nothing that is uploaded may have
+ * @param options.keys the keys of the providers, which nothing that is uploaded may have
  * @param options.staging a folder outside the work folder for the copies that are uploaded
  * @param options.blocked the artifact that says that an upload was blocked
  */
 export async function live(github, artifact, options) {
-  const { owner, repo, name, work, done, prefix, since, candidate, branch, key, staging, blocked } = options;
+  const { owner, repo, name, work, done, prefix, since, candidate, branch, keys, staging, blocked } = options;
   const { seconds = 10, patience = 300, log = console.log } = options;
   const file = join(work, "live.log");
   const candidates = join(work, "candidate");
@@ -51,7 +51,7 @@ export async function live(github, artifact, options) {
   function screened(folder, names, copy) {
     if (reason) return;
     try {
-      return screen(folder, names, join(staging, copy), key);
+      return screen(folder, names, join(staging, copy), keys);
     } catch (error) {
       reason = error.message;
       log(`::error::${reason}`);

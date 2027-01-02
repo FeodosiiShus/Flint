@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Runs one session of omp (oh-my-pi) for script/agent-task, which talks to it as to Claude Code.
+"""Runs one session of omp (oh-my-pi) for script/agent-task.
 
-It reads the messages for the session as `claude -p --input-format stream-json` does, and prints what the
-session does as `--output-format stream-json` does: what the model says, the tools it calls, what they
-answer, and a line of the type "result" each time the session has answered. So the loop of
-script/agent-task is the same with both programs.
+It reads the messages for the session and prints what the session does in the event protocol
+script/agent-task reads: what the model says, the tools it calls, what they answer, and a line of
+the type "result" each time the session has answered.
 
 Usage: script/agent-omp <stage> --model <name> --effort <level> --rules <file> (--session-id <id> | --resume <id>)
 
-omp gives its commands every variable that it has itself, and has nothing like the scrub of Claude Code.
-So it never gets the key of the model: it asks script/agent-adapter at AGENT_OMP_URL with AGENT_OMP_TOKEN,
+omp gives its commands every variable that it has itself.
+So it never gets the key of the model: it asks script/agent-adapter at the endpoints of
+AGENT_OMP_ENDPOINTS with AGENT_OMP_TOKEN,
 which only the adapter of this run takes, and runs in a namespace of bubblewrap, where the processes
 outside and the folder AGENT_OMP_HIDE, in which the adapter has the key, can't be seen. AGENT_OMP_HOME
 gets the settings and the sessions, so that a fix goes on where the writer stopped.
@@ -18,6 +18,7 @@ gets the settings and the sessions, so that a fix goes on where the writer stopp
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -37,28 +38,18 @@ REVIEWS = "read,write,bash,grep,glob,wait"
 DENIED = ("cargo build", "cargo check", "cargo clippy", "cargo dylint", "cargo test", "cargo nextest",
           "git push", "git log", "git blame")
 
-# Another model must never answer for the one that is compared or paid for, and omp looks for a newer
-# version of itself at the start: https://github.com/can1357/oh-my-pi/blob/v19.9.2/docs/settings.md
-SETTINGS = """startup:
-  checkUpdate: false
-retry:
-  modelFallback: false
-wait:
-  idleTimeout: 5m
-bash:
-  patterns:
-{denied}
-    - match: "*fast-lints/bin/check.js*"
-      approval: deny
-"""
-
-# The token is the name of a variable, so that no file has it:
-# https://github.com/can1357/oh-my-pi/blob/v19.9.2/docs/models.md
-MODELS = """providers:
-  {provider}:
-    baseUrl: {url}
-    apiKey: AGENT_OMP_TOKEN
-"""
+ORDER = ("opencode-go", "commandcode", "vercel-ai-gateway")
+CANONICAL = {
+    "opencode-go": "opencode-go/deepseek-v4.1-flash",
+    "commandcode": "commandcode/deepseek/deepseek-v4.1-flash",
+    "vercel-ai-gateway": "vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214",
+}
+SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_AUTH_TOKEN", "_OAUTH_TOKEN", "_ACCESS_TOKEN", "_SECRET_KEY",
+                   "_BEARER_TOKEN", "_SESSION_TOKEN", "_PRIVATE_KEY")
+SECRET_NAMES = frozenset(("COMMAND_CODE_KEY", "HF_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID",
+                          "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_SESSION_TOKEN",
+                          "ADAPTER_KEY", "ADAPTER_SECRET"))
+DROPPED = frozenset(("AGENT_OMP_ENDPOINTS", "PI_CONFIG_FILES", "OMP_PROFILE", "PI_PROFILE"))
 
 # Command Code refuses a request that doesn't name its conversation: https://commandcode.ai/docs/provider
 # Don't add "api" here: with it omp 19.9.2 asks the real address of Command Code instead of the adapter.
@@ -85,25 +76,99 @@ def write(path, text):
 
 
 def full_name(model):
-    """The model with its provider in front, as omp names it. script/agent-task picks the provider the same way."""
-    return model if model.startswith("commandcode/") else f"opencode-go/{model}"
+    provider, separator, _ = model.partition("/")
+    return model if separator and provider in CANONICAL else f"opencode-go/{model}"
+
+
+def endpoints_of():
+    raw = os.environ.get("AGENT_OMP_ENDPOINTS")
+    if not raw:
+        sys.exit("agent-omp: AGENT_OMP_ENDPOINTS is missing, and without endpoints a session cannot reach a "
+                 "provider only through its adapter.")
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        sys.exit("agent-omp: AGENT_OMP_ENDPOINTS is not JSON.")
+    if not isinstance(parsed, dict):
+        sys.exit("agent-omp: AGENT_OMP_ENDPOINTS is not a JSON object keyed by provider.")
+    configured = {name: parsed[name] for name in ORDER if name in parsed}
+    for name, url in parsed.items():
+        if name not in configured:
+            configured[name] = url
+    for name, url in configured.items():
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or not isinstance(url, str)
+                or not re.fullmatch(r"\S+", url) or '"' in url or "'" in url or "#" in url):
+            sys.exit(f"agent-omp: AGENT_OMP_ENDPOINTS has a provider or address that cannot be written safely: {name!r}.")
+    return configured
+
+
+def models_text(configured):
+    lines = ["providers:"]
+    for name, url in configured.items():
+        lines += [f"  {name}:", f"    baseUrl: {url}", "    apiKey: AGENT_OMP_TOKEN"]
+        if name == "commandcode":
+            lines += COMMAND_CODE.rstrip("\n").splitlines()
+    return "\n".join(lines) + "\n"
+
+
+def settings_text(primary, alternates):
+    provider = primary.partition("/")[0]
+    lines = [
+        "startup:",
+        "  checkUpdate: false",
+        "retry:",
+        "  modelFallback: true",
+        "  fallbackOn: usage-limit",
+        "  fallbackRevertPolicy: cooldown-expiry",
+        "  rateLimitWalksChain: true",
+    ]
+    if alternates:
+        lines.append("  fallbackChains:")
+        for key in ("default", primary, f"{provider}/*"):
+            lines.append(f"    {key}:" if key == "default" else f"    {json.dumps(key)}:")
+            lines += [f"      - {alternate}" for alternate in alternates]
+    lines.append("enabledModels:")
+    lines.append(f"  - {primary}")
+    lines += [f"  - {alternate}" for alternate in alternates]
+    lines.append("disabledProviders: []")
+    lines += ["wait:", "  idleTimeout: 5m", "bash:", "  patterns:"]
+    for command in DENIED:
+        lines += [f'    - match: "{command}*"', "      approval: deny"]
+    lines += ['    - match: "*fast-lints/bin/check.js*"', "      approval: deny"]
+    return "\n".join(lines) + "\n"
+
+
+def scrubbed(environment, home):
+    kept = {}
+    for name, value in environment.items():
+        upper = name.upper()
+        if name in DROPPED or upper.endswith("_BASE_URL") or upper in SECRET_NAMES or upper.endswith(SECRET_SUFFIXES):
+            continue
+        kept[name] = value
+    kept["PI_CODING_AGENT_DIR"] = str(home)
+    return kept
 
 
 def prepare(home, rules, model):
+    primary = full_name(model)
+    provider = primary.partition("/")[0]
+    configured = endpoints_of()
+    if provider not in configured:
+        sys.exit(f"agent-omp: AGENT_OMP_ENDPOINTS has no endpoint for {provider}, the provider of {primary}, and a "
+                 "session must not reach another provider directly.")
+    alternates = [CANONICAL[name] for name in ORDER if name != provider and name in configured]
     home.mkdir(parents=True, exist_ok=True)
-    denied = "\n".join(f'    - match: "{command}*"\n      approval: deny' for command in DENIED)
-    write(home / "config.yml", SETTINGS.format(denied=denied))
-    provider = full_name(model).partition("/")[0]
-    models = MODELS.format(provider=provider, url=os.environ["AGENT_OMP_URL"])
-    write(home / "models.yml", models + (COMMAND_CODE if provider == "commandcode" else ""))
+    write(home / "models.yml", models_text(configured))
+    trusted = home / "trusted.yml"
+    write(trusted, settings_text(primary, alternates))
     told = home / f"rules-{os.getpid()}.md"
     told.write_text(Path(rules).read_text() + TOOLS)
-    return told
+    return told, trusted
 
 
-def command_of(arguments, home, told):
+def command_of(arguments, home, told, trusted):
     model = full_name(arguments.model)
-    omp = ["omp", "--mode", "rpc", "--yolo", "--model", model, "--smol", model, "--slow", model, "--plan", model,
+    omp = ["omp", "--mode", "rpc", "--config", str(trusted), "--yolo", "--model", model, "--smol", model, "--slow", model, "--plan", model,
            "--thinking", arguments.effort, "--append-system-prompt", str(told),
            "--no-tools", "--tools", REVIEWS if arguments.stage == "review" else WRITES,
            "--no-context-files", "--no-skills", "--no-rules", "--no-title"]
@@ -152,10 +217,15 @@ class Session:
             self.said_by_the_model(event["message"])
         elif kind == "auto_retry_start":
             print(f"agent-omp: omp asks again ({event.get('attempt')}): {event.get('errorMessage')}", file=sys.stderr)
+        elif kind == "retry_fallback_applied":
+            print(f"agent-omp: retry_fallback_applied {event.get('from')} -> {event.get('to')} "
+                  f"({event.get('role')}): {event.get('reason')}", file=sys.stderr)
+        elif kind == "retry_fallback_succeeded":
+            print(f"agent-omp: retry_fallback_succeeded {event.get('model')} ({event.get('role')})", file=sys.stderr)
         elif kind in ("extension_error", "rpc_frame_error") or (kind == "response" and event.get("success") is False):
             print(f"agent-omp: {json.dumps(event, ensure_ascii=False)[:500]}", file=sys.stderr)
         # Work in the background wakes the model again, and only then it answers.
-        elif kind == "agent_end" and not event.get("awaitingAsyncWork"):
+        elif kind == "agent_end" and event.get("isTerminal", True) and not event.get("awaitingAsyncWork"):
             self.answer()
             return True
         return False
@@ -215,9 +285,9 @@ def main():
     arguments = parser.parse_args()
 
     home = Path(os.environ["AGENT_OMP_HOME"])
-    told = prepare(home, arguments.rules, arguments.model)
-    environment = os.environ | {"PI_CODING_AGENT_DIR": str(home)}
-    omp = subprocess.Popen(command_of(arguments, home, told), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    told, trusted = prepare(home, arguments.rules, arguments.model)
+    environment = scrubbed(os.environ, home)
+    omp = subprocess.Popen(command_of(arguments, home, told, trusted), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            text=True, encoding="utf-8", env=environment)
 
     def stop(*_):
@@ -241,7 +311,7 @@ def main():
             session.started = time.monotonic()
         failed = session.failed
         if session.hear(event) and failed:
-            # Claude Code ends after a request that failed, and script/agent-task then begins a new session.
+            # A request that failed ends the session, and script/agent-task then begins a new session.
             omp.kill()
             sys.exit(1)
     # Without this a session that never got ready would leave the reader of the messages waiting.

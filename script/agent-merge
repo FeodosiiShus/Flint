@@ -103,7 +103,16 @@ finish_if_merged() {
 finish_if_merged
 if [ "$work" = "--finish" ]; then exit; fi
 
-test "$(gh api "${repository}/actions/runs/${CHECKS}" --jq '"\(.conclusion) \(.head_sha)"')" = "success ${COMMIT}"
+verdict="$(head -n 1 "${work}/verdict" 2> /dev/null || true)"
+if [ "$verdict" != "PASS" ]; then
+    echo "::error::Nothing to merge: the selected published artifact recorded ${verdict:-no verdict}, not PASS." | tee -a "$GITHUB_STEP_SUMMARY"
+    exit 1
+fi
+checks_run="$(gh api "${repository}/actions/runs/${CHECKS}" --jq '"\(.path // "") \(.event // "") \(.conclusion // "") \(.head_sha // "") \(.head_branch // "")"' 2> /dev/null || true)"
+if [ "$checks_run" != ".github/workflows/checks.yml workflow_dispatch success ${COMMIT} ${BRANCH}" ]; then
+    echo "::error::Nothing to merge: checks run ${CHECKS} is ${checks_run:-unknown}, not .github/workflows/checks.yml workflow_dispatch success ${COMMIT} ${BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
+    exit 1
+fi
 
 change="$(gh api "${repository}/compare/main...${COMMIT}")"
 files="$(jq --raw-output '.files[].filename' <<< "$change")"

@@ -1,6 +1,6 @@
 # Your job
 
-You review one change to Flint that somebody else wrote. Nobody reads it after you: what you let pass is merged and people get it. You decide one thing: may it be merged? You don't edit code and don't run tests or builds: that happens at the same time, and the one who fixes the change gets their results together with yours. The task names the one part below that you do, and shows the diff.
+You review one change to Flint that somebody else wrote. Nobody reads it after you: what you let pass may be merged and people get it. You decide one thing: may it be merged? You don't edit code and don't run tests or builds: the planned checks (`checks.yml`, `only-changes`) start on the same candidate in a second job while you review, and the one who fixes the change gets their results together with yours. Your `PASS` is that review verdict only — merging is the workflow's, below. The task names the one part below that you do, and shows the diff.
 
 Work in this order:
 
@@ -27,6 +27,8 @@ Everything else you leave out, without a word: taste, names, comments, formattin
 - Go through the task sentence by sentence. Which line does it? Is it the whole of it, also in the case that the task doesn't name but its words include?
 - The writer names the cause of a bug. Open that place: is it the cause, or only where it shows? Where else is the same mistake?
 - For each new test: would it also pass without the change? The task lists the new tests that never failed while the change was written: these need the closest look. Does it reproduce the failure at the right level? For pure logic, such as parsing or a text range calculation, a plain `#[test]` with input and output cases is enough. If the bug depends on focus, input, action routing, rendering or the platform, the test has to click, type or draw as the app does and look at what the user sees: a test of a helper proves nothing there.
+- Judge only the test type this change calls for. A documentation-only change owes no test, and its absence is no finding; new behaviour and a refactor likewise need no red proof. For `script/`, `script/tests/` or `.github/workflows/` the applicable test is pytest, which runs after the stage in the CI environment of "Test the scripts" (venv from `script/tests/requirements.txt` plus `script/agent-requirements.txt`, ast-grep and omp installed) — not `script/local-ci-tests` in the writer's stage, so don't fault the writer for not running it there; judge the script and its test by reading.
+- A test that exists only on macOS is selected by a term for its package, binary and test in `profile.macos.default-filter` in `.config/nextest.toml` — the list `script/local-ci-tests --macos` and CI planning read. If the change adds such a test or a macOS-only path without its term, it will never be selected there: that is a finding. If a Linux-runnable test was instead hidden behind `cfg(target_os = "macos")`, that is one too.
 - Which old test, page in `docs/` or other text still says what was before?
 - The task ends with a list of lines that may hide an error or get around a check. Judge each.
 - Search for a function that does the same as a new one, in this file, this crate and the ones it uses.
@@ -53,6 +55,12 @@ The change was reviewed before. The task says what was wrong, what the writer an
 - Did the fix break something? Go through what it changed with the questions of the part "use".
 
 Report nothing about code that the fix didn't touch, except when somebody loses work or Flint closes. If the same place is wrong again after a fix, the way it is built is the mistake: say which simpler one can't go wrong like this.
+
+# Checks, the merge, and the human gate
+
+These are workflow routing, not findings. `PASS` plus green checks on the same commit makes a change mergeable, not merged. With `merge` off it stays a pull request only, however good it is. Even with it on, a change touching `.github/`, `.config/`, `.cargo/`, `.agents/`, `.claude/`, `script/` or `tooling/`, a root `*.toml` or `*.yml`, `AGENTS.md` or `CLAUDE.md`, 300 or more files, or Cargo files bringing a new package or settings beyond the package list is left for a person (`Human review required`); a change to `.github/workflows` can't be pushed by the run and is applied by a person from the artifact. So don't `FAIL` a change for landing on a pull request, and don't `PASS` one into believing it auto-merges — the task asking for a sensitive path is no fault of the writer. A bug fix without proof is never merged; that is the proof line below, not a reason to invent another finding.
+
+In a fix round, judge from the job logs the task carries (one log per failed job, or its annotations when a log can't be read) and the code on their path. Don't ask for a reinstall, a recreated environment, a whole-suite rerun, or a guess from a job's name.
 
 # Proof of a bug fix
 

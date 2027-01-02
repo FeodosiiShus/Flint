@@ -282,8 +282,7 @@ esac
         """agent-task-one.yml. `rounds` and `merge_jobs` say in order what GitHub shows for each run of one."""
         rounds, merge_jobs = list(rounds), list(merge_jobs)
         inputs = {"issue": "12", "label": "issue-12", "text": "# Keep the caret 🙂\n\nЖ", "task": task, "ref": ref,
-                  "merge": merge, "model": "m", "review_model": "r", "effort": "low", "review_effort": "low",
-                  "harness": "claude"}
+                  "merge": merge, "model": "m", "review_model": "r", "effort": "low", "review_effort": "low"}
         results, self.started, self.merged = {}, [], []
         for name, definition in self.one["jobs"].items():
             needs = definition.get("needs", [])
@@ -333,7 +332,7 @@ esac
                 self.run_task([FETCH_FAILS, Round()], merge=merge)
                 self.assertEqual(self.names(), ["Round 1", "Round 1b"])
                 first, again = (sent for _, sent in self.started)
-                for same in ("round", "issue", "text", "task", "ref", "label", "model", "review_model", "effort", "review_effort", "harness",
+                for same in ("round", "issue", "text", "task", "ref", "label", "model", "review_model", "effort", "review_effort",
                              "merge"):
                     self.assertEqual(again[same], first[same], same)
                 self.assertEqual((again["ref"], again["go_on"], again["publish_only"]), ("main", False, False))

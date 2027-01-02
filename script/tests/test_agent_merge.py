@@ -32,7 +32,9 @@ if arguments[0] == "api":
         answer = {"files": [{"filename": name} for name in scenario["files"]], "merge_base_commit": {"sha": "old"},
                   "commits": [{"commit": {"message": "Agents window: a fix 🙂\\n\\nMore"}}]}
     elif path.endswith("/actions/runs/77"):
-        answer = {"conclusion": scenario["conclusion"], "head_sha": "abc"}
+        answer = {"conclusion": scenario["conclusion"], "head_sha": scenario["checks_sha"],
+                  "path": scenario["checks_path"], "event": scenario["checks_event"],
+                  "head_branch": scenario["checks_branch"]}
     elif "/contents/" in path:
         name, commit = path.split("/contents/")[1].split("?ref=")
         print(scenario["contents"].get(commit, {}).get(name, scenario["contents"]["old"][name]))
@@ -82,7 +84,9 @@ SHELLS = {None: ("bash", "-e"), "bash": ("bash", "--noprofile", "--norc", "-eo",
 class AgentMergeTest(unittest.TestCase):
     def merge(
         self, files=("crates/editor/src/editor.rs",), conclusion="success", pulls=(), refusals=0, issue="12", merge="true",
-        history="### Review: PASS\n", contents=None,
+        history="### Review: PASS\n", contents=None, verdict="PASS",
+        checks_path=".github/workflows/checks.yml", checks_event="workflow_dispatch",
+        checks_branch="agent/issue-12-66", checks_sha="abc",
     ):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -91,11 +95,14 @@ class AgentMergeTest(unittest.TestCase):
         work.mkdir()
         (work / "summary.md").write_text("The caret stays.\n")
         (work / "history.md").write_text(history)
+        if verdict is not None:
+            (work / "verdict").write_text(f"{verdict}\n" if verdict else "")
         (root / "gh").write_text(FAKE_GH)
         (root / "gh").chmod(0o755)
         (root / "scenario").write_text(json.dumps(
             {"files": list(files), "conclusion": conclusion, "pulls": list(pulls), "refusals": refusals,
-             "contents": {"old": OLD, "abc": contents or {}}}))
+             "checks_path": checks_path, "checks_event": checks_event, "checks_branch": checks_branch,
+             "checks_sha": checks_sha, "contents": {"old": OLD, "abc": contents or {}}}))
         result = subprocess.run(
             [str(SCRIPT), str(work)],
             env=dict(
@@ -156,6 +163,40 @@ class AgentMergeTest(unittest.TestCase):
                 waits = code == 1 and name != "the checks failed"
                 for said in (result.stdout, self.summary):
                     self.assertEqual("Human review required: https://github.invalid/someone/flint/pull/5" in said, waits, said)
+
+    def test_an_unproven_or_mismatched_round_is_not_opened_or_merged(self):
+        cases = [
+            ("the artifact recorded FAIL", {"verdict": "FAIL"}, "recorded FAIL, not PASS"),
+            ("the artifact recorded no verdict", {"verdict": None}, "recorded no verdict, not PASS"),
+            ("only a pull request is wanted for an unproven round", {"verdict": "FAIL", "merge": "false"}, "recorded FAIL, not PASS"),
+            ("the checks failed", {"conclusion": "failure"},
+             "workflow_dispatch failure abc agent/issue-12-66, not .github/workflows/checks.yml workflow_dispatch success abc agent/issue-12-66"),
+            ("the checks were cancelled", {"conclusion": "cancelled"},
+             "workflow_dispatch cancelled abc agent/issue-12-66, not .github/workflows/checks.yml workflow_dispatch success abc agent/issue-12-66"),
+            ("the checks are another workflow", {"checks_path": ".github/workflows/run-checks.yml"},
+             ".github/workflows/run-checks.yml workflow_dispatch success abc agent/issue-12-66, not .github/workflows/checks.yml workflow_dispatch success abc agent/issue-12-66"),
+            ("the checks are another event", {"checks_event": "pull_request"},
+             "checks.yml pull_request success abc agent/issue-12-66, not .github/workflows/checks.yml workflow_dispatch success abc agent/issue-12-66"),
+            ("the checks are another commit", {"checks_sha": "def"},
+             "workflow_dispatch success def agent/issue-12-66, not .github/workflows/checks.yml workflow_dispatch success abc agent/issue-12-66"),
+            ("the checks are another branch", {"checks_branch": "agent/issue-12-99"},
+             "workflow_dispatch success abc agent/issue-12-99, not .github/workflows/checks.yml workflow_dispatch success abc agent/issue-12-66"),
+        ]
+        for name, arguments, said in cases:
+            with self.subTest(name):
+                result = self.merge(**arguments)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(said, result.stdout + self.summary)
+                for call in ("pr merge", "statuses/", "issue close", "pr ready", "-X PATCH", "base=main", "/compare/"):
+                    self.assertNotIn(call, self.calls)
+
+    def test_a_proven_round_is_merged_at_once(self):
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.count("actions/runs/77 --jq"), 1)
+        self.assertEqual(self.calls.count("pr merge"), 1)
+        self.assertIn("pr merge 5 --merge --match-head-commit abc --delete-branch", self.calls)
+        self.assertNotIn("--auto", self.calls)
 
     def test_a_crate_may_use_a_package_that_is_there(self):
         contents = {"Cargo.toml": MANIFEST % ('unicase = "2.6"', "deny"), "Cargo.lock": LOCK % '"serde"'}
