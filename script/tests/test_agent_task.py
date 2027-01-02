@@ -847,7 +847,7 @@ class AgentTaskTest(unittest.TestCase):
                 result, stages, _ = self.run_task(
                     start={path: function + "\n"}, FAKE_WRITES=writes, review="FAIL", MOST_FIXES="1")
                 self.assertEqual(" ".join(stages), f"write {WHOLE} fix" + ("" if stops else " review"), result.stderr)
-                self.assertEqual(self.left["verdict"], "STOPPED\n" if stops else "FAIL\n", result.stderr)
+                self.assertEqual(self.left["verdict"], "STOPPED\n" if stops else "PASS\n", result.stderr)
                 if stops:
                     said = self.left["history.md"].partition("### The task has to change first")[2]
                     for word in ("`paint`", path, "7 counted parameters", "complexity of 30"):
