@@ -152,6 +152,7 @@ members = [
     "crates/watch",
     "crates/which_key",
     "crates/workspace",
+    "crates/workspace_error",
     "crates/worktree",
     "crates/x11_clipboard",
     "crates/zed",
@@ -324,6 +325,7 @@ vim_mode_setting = { path = "crates/vim_mode_setting" }
 watch = { path = "crates/watch" }
 which_key = { path = "crates/which_key" }
 workspace = { path = "crates/workspace" }
+workspace_error = { path = "crates/workspace_error" }
 worktree = { path = "crates/worktree" }
 x11_clipboard = { path = "crates/x11_clipboard" }
 zed_actions = { path = "crates/zed_actions" }

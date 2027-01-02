@@ -3499,6 +3499,7 @@ dependencies = [
  "uuid",
  "vim_mode_setting",
  "workspace",
+ "workspace_error",
  "zed_actions",
  "zlog",
  "ztracing",
@@ -3938,6 +3939,7 @@ dependencies = [
  "ui_input",
  "util",
  "workspace",
+ "workspace_error",
  "worktree",
  "zed_actions",
 ]
@@ -15801,8 +15803,19 @@ dependencies = [
  "url",
  "util",
  "uuid",
+ "workspace_error",
  "zed_actions",
  "zlog",
+]
+
+[[package]]
+name = "workspace_error"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "ui",
+ "zed_actions",
 ]
 
 [[package]]
@@ -16284,6 +16297,7 @@ dependencies = [
  "watch",
  "which_key",
  "workspace",
+ "workspace_error",
  "zed_actions",
  "zed_env_vars",
  "zlog",

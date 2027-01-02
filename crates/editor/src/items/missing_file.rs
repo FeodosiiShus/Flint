@@ -6,7 +6,7 @@ use gpui::{AsyncWindowContext, Entity, SharedString, WeakEntity};
 use language::{Buffer, DiskState};
 use util::ResultExt as _;
 use workspace::Workspace;
-use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
+use workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
 use super::UnopenedFile;
 

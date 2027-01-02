@@ -68,7 +68,7 @@ use settings::{
     SettingsFile, SettingsStore, initial_project_settings_content, update_settings_file,
 };
 #[cfg(debug_assertions)]
-use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
+use workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
 use std::{
     borrow::Cow,

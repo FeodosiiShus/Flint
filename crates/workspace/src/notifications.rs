@@ -1,4 +1,4 @@
-use crate::{SuppressNotification, Toast, Workspace, workspace_error::WorkspaceError};
+use crate::{SuppressNotification, Toast, Workspace};
 use anyhow::Context as _;
 use gpui::{
     AnyEntity, AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context,
@@ -16,6 +16,7 @@ use ui::{
     flat_card_fill, prelude::*, raised_fill,
 };
 use util::ResultExt;
+use workspace_error::WorkspaceError;
 
 /// The notifications of a workspace, with those that were dismissed and still fade out.
 #[derive(Default)]
