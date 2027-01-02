@@ -50,7 +50,6 @@ use futures::{
 use git::{
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, OidIndex, RunHook,
     blame::Blame,
-    console::{GitConsoleChunk, GitConsoleLine, GitConsoleSink, MAX_CONSOLE_LINES},
     parse_git_remote_url,
     repository::{
         Branch, BranchesScanResult, CherryPickOutcome, CommitData, CommitDetails, CommitFileStatus,
@@ -69,6 +68,7 @@ use git::{
         TreeDiffStatus, UnmergedStatus, UnmergedStatusCode,
     },
 };
+use git_console::{GitConsoleChunk, GitConsoleLine, GitConsoleSink, MAX_CONSOLE_LINES};
 use gpui::{
     App, AppContext, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, SharedString,
     Subscription, Task, TaskExt, WeakEntity,

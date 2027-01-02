@@ -5,7 +5,6 @@
 )]
 pub mod blame;
 pub mod commit;
-pub mod console;
 mod hosting_provider;
 mod remote;
 pub mod remote_progress;

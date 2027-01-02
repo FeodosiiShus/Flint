@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use editor::{Editor, HighlightKey, MultiBufferOffset, actions::MoveToEnd};
-use git::console::{GitConsoleContentType, GitConsoleLine};
+use git_console::{GitConsoleContentType, GitConsoleLine};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, HighlightStyle, Hsla, Pixels, Task, Window, px,
 };

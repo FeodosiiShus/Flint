@@ -3,7 +3,6 @@
     expect(file_too_long, reason = "at most 16450 lines")
 )]
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind};
-use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
 use crate::stash::GitStash;
 use crate::status::{
@@ -18,6 +17,7 @@ use futures::channel::oneshot;
 use futures::future::{BoxFuture, Either};
 use futures::io::BufWriter;
 use futures::{AsyncWriteExt, FutureExt as _, StreamExt as _, TryStreamExt as _, select_biased};
+use git_console::{GitConsoleRecorder, GitConsoleSink};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, SharedString, Task};
 use parking_lot::Mutex;
 use rope::Rope;
@@ -8658,6 +8658,9 @@ mod tests {
     use crate::status::{UnmergedStatus, UnmergedStatusCode};
     use gpui::TestAppContext;
 
+    #[cfg(unix)]
+    mod push_progress_tests;
+
     #[test]
     fn test_commit_hash_search_query_accepts_sha1_and_sha256_hashes() {
         assert_eq!(
@@ -14921,96 +14924,6 @@ exit 2
         assert_eq!(
             git_command_output(&remote_directory, ["rev-parse", "main"]),
             git_command_output(&clone_directory, ["rev-parse", "HEAD"])
-        );
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn test_push_progress_arrives_while_git_is_still_running(cx: &mut TestAppContext) {
-        use crate::console::GitConsoleContentType;
-        use futures::StreamExt as _;
-        use std::os::unix::fs::PermissionsExt as _;
-
-        const FAKE_GIT_PUSH: &str = r#"#!/bin/sh
-case " $* " in *" push "*) printf 'Writing objects:  50%% (1/2)\r' >&2 ;; *) exit 1 ;; esac
-attempts=0
-while [ ! -e "$RELEASE_FILE" ]; do
-    attempts=$((attempts + 1))
-    if [ "$attempts" -gt 1000 ]; then
-        echo 'fatal: no progress was reported while git was running' >&2
-        exit 1
-    fi
-    sleep 0.01
-done
-printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> main\n' >&2
-"#;
-
-        cx.executor().allow_parking();
-        let temp_dir = tempfile::tempdir().unwrap();
-        let dot_git = temp_dir.path().join("repository").join(".git");
-        fs::create_dir_all(&dot_git).unwrap();
-        let fake_git = temp_dir.path().join("fake-git");
-        fs::write(&fake_git, FAKE_GIT_PUSH).unwrap();
-        fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let release_file = temp_dir.path().join("release");
-        let release_path = release_file.to_string_lossy().into_owned();
-        let mut env = test_commit_envs();
-        env.insert("RELEASE_FILE".to_string(), release_path);
-        let repository =
-            RealGitRepository::new(&dot_git, None, Some(fake_git), cx.executor()).unwrap();
-        let (console_sender, console_receiver) = async_channel::unbounded();
-        repository.set_console(GitConsoleSink::new(console_sender));
-        let (progress_sender, mut progress_receiver) = futures::channel::mpsc::unbounded();
-
-        let push = repository.push(
-            "main".to_string(),
-            "main".to_string(),
-            "origin".to_string(),
-            None,
-            noop_askpass(cx),
-            Some(progress_sender),
-            Arc::new(env),
-            cx.to_async(),
-        );
-        let first_update_then_release = async {
-            let first_update = progress_receiver.next().await;
-            fs::write(&release_file, "").unwrap();
-            first_update
-        };
-        let (output, first_update) = futures::join!(push, first_update_then_release);
-        let output = output.unwrap();
-        let first_update = first_update.unwrap();
-        let later_updates = progress_receiver.collect::<Vec<_>>().await;
-
-        assert_eq!(first_update.details, "Writing objects:  50% (1/2)");
-        assert!(
-            (first_update.fraction - 0.55).abs() < 1e-6,
-            "{first_update:?}"
-        );
-        let [final_update] = later_updates.as_slice() else {
-            panic!("expected exactly one more update, got {later_updates:?}");
-        };
-        assert_eq!(final_update.details, "Writing objects: 100% (2/2), done.");
-        assert!(
-            (final_update.fraction - 0.95).abs() < 1e-6,
-            "{final_update:?}"
-        );
-        assert_eq!(
-            output.stderr,
-            "Writing objects: 100% (2/2), done.\nTo origin\n   abc..def  main -> main\n"
-        );
-        let console_stderr = std::iter::from_fn(|| console_receiver.try_recv().ok())
-            .flat_map(|line| line.chunks)
-            .filter(|chunk| chunk.content_type == GitConsoleContentType::ErrorOutput)
-            .map(|chunk| chunk.text.to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            console_stderr,
-            [
-                "Writing objects: 100% (2/2), done.",
-                "To origin",
-                "   abc..def  main -> main",
-            ]
         );
     }
 

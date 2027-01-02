@@ -2869,9 +2869,9 @@ mod git_log_backend_tests {
     use fs::FakeFs;
     use git::{
         Oid,
-        console::{GitConsoleContentType, GitConsoleLine, MAX_CONSOLE_LINES},
         repository::{CommitData, InitialGraphCommitData, LogFilter, LogOrder, LogSource},
     };
+    use git_console::{GitConsoleContentType, GitConsoleLine, MAX_CONSOLE_LINES};
     use gpui::{Entity, TestAppContext};
     use project::git_store::{GitStoreEvent, Repository};
     use serde_json::json;
