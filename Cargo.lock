@@ -7789,6 +7789,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "modal_layer"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "ui",
+]
+
+[[package]]
 name = "modeline"
 version = "0.1.0"
 dependencies = [
@@ -15665,6 +15673,7 @@ dependencies = [
  "lsp",
  "markdown",
  "menu",
+ "modal_layer",
  "node_runtime",
  "parking_lot",
  "paths",
