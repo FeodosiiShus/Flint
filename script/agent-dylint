@@ -23,6 +23,13 @@ fi
 
 # Resolved here: in the copy, HEAD is the commit of the change itself.
 since="$(git rev-parse "$AGENT_TASK_SINCE")"
+# The start of the input, read to its end. A bare "head" ends before a long text is written, the writer then
+# fails with 141, and with pipefail the whole script ends there (run 53153309227).
+start_of() {
+    head "$@"
+    cat > /dev/null
+}
+
 cp "$(git rev-parse --git-path index)" "$1/index"
 commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(GIT_INDEX_FILE="$1/index" git write-tree)" -p HEAD -m "For our lints")"
 if [ ! -d "$copy" ]; then
@@ -37,13 +44,22 @@ git checkout --quiet --detach "$commit"
 # The job sets these for the tests. The features are those of the whole workspace, as in the saved build.
 unset GPUI_LEAK_DETECTION RUSTC RUSTDOC RUSTUP_TOOLCHAIN
 export CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
-if COMPARE_WITH="$since" script/lint-own-rules --all-targets "${packages[@]}" > "$log" 2>&1; then exit; fi
+# Much that has to be checked again takes 11 minutes, which is CI's time. Then CI checks it alone.
+status=0
+COMPARE_WITH="$since" timeout "${DYLINT_LIMIT:-300}" script/lint-own-rules --all-targets "${packages[@]}" > "$log" 2>&1 || status=$?
+if [ "$status" = 0 ]; then exit; fi
+if [ "$status" = 124 ]; then
+    echo "Our lints took more than ${DYLINT_LIMIT:-300} s." >&2
+    exit 1
+fi
 # Each error comes for the crate and once more for its tests.
 found="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | awk '
     /^(error|warning)/ { block = ""; wanted = /^error/ && !/could not compile|the compiler ended/ }
     wanted { block = block $0 "\n" }
     /^$/ && wanted { if (!seen[block]++) printf "%s", block; wanted = 0 }
-    END { if (wanted && !seen[block]++) printf "%s", block }' | head -c 16000)"
+    END { if (wanted && !seen[block]++) printf "%s", block }' | start_of -c 16000 |
+    # A cut by bytes can end in the middle of a letter, which is left out.
+    { iconv -c -f utf-8 -t utf-8 || true; })"
 if [ -z "$found" ]; then
     tail -n 40 "$log" >&2
     exit 1

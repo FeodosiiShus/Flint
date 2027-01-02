@@ -766,9 +766,6 @@ red_beyond_linters() {
 whole_review="Reviewed whole: $({ cat "$task"; echo "$AGENT_TASK_SINCE"; } | sha256sum | cut -c 1-16)"
 reviewed_whole() { grep -qsxF "$whole_review" "$history"; }
 
-# check <tree before the fix> <what was wrong before>, both empty when there was no fix.
-# Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
-# reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
 # What our own lints find, before CI gets the code. Without them the notes say so: silence is no finding.
 lint_findings() {
     if [ ! -d "${DYLINT_BUILD:-}" ]; then return; fi
@@ -778,6 +775,9 @@ lint_findings() {
     fi
 }
 
+# check <tree before the fix> <what was wrong before>, both empty when there was no fix.
+# Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
+# reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
 check() {
     local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes whole=""
     if [ -z "$1" ] || ! reviewed_whole; then whole=1; fi
