@@ -427,13 +427,9 @@ async fn the_commit_dialog_offers_to_create_a_repository_without_one(cx: &mut Te
             root.join(".git").exists()
         })
         .await;
-    harness
-        .wait_for("the commit dialog to show the repository", |harness| {
-            !dialog_texts(harness)
-                .iter()
-                .any(|text| text.contains("No Git repository"))
-        })
-        .await;
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
     let texts = dialog_texts(&mut harness);
     assert!(
         !texts.iter().any(|text| text.contains("No Git repository")),
