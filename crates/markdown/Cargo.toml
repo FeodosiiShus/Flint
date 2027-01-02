@@ -34,6 +34,7 @@ log.workspace = true
 markup5ever_rcdom.workspace = true
 math_render.workspace = true
 mermaid_render.workspace = true
+path_range.workspace = true
 pulldown-cmark.workspace = true
 settings.workspace = true
 smallvec.workspace = true

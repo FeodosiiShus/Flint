@@ -7068,6 +7068,7 @@ dependencies = [
  "math_render",
  "mermaid_render",
  "node_runtime",
+ "path_range",
  "pulldown-cmark",
  "settings",
  "smallvec",
@@ -8984,6 +8985,10 @@ dependencies = [
  "serde",
  "tempfile",
 ]
+
+[[package]]
+name = "path_range"
+version = "0.1.0"
 
 [[package]]
 name = "pathfinder_geometry"
