@@ -44,6 +44,9 @@ PACKAGES_TESTING_WITH_PATH_PREFIXES = {
 }
 FILE_LENGTHS = "loq.toml"
 FORMAT_SETTINGS = "rustfmt.toml"
+DENY_CONFIG = "deny.toml"
+# Read by the checks that run Clippy and the fast linters, not by the package tests.
+CHECKER_CONFIGS = ("clippy.toml", "crates/git/clippy.toml")
 UNCHECKED_FILES = frozenset(
     {
         ".cargo-crap.toml",
@@ -60,6 +63,10 @@ UNCHECKED_FILES = frozenset(
         "rustfmt.toml",
         # Only the hooks of the coding agents read it, and the same job, which repeats their checks.
         "sgconfig.yml",
+        # Only the Clippy, Dylint and fast-lint checks read them, not the package tests.
+        *CHECKER_CONFIGS,
+        # Only the job "audit" reads it.
+        DENY_CONFIG,
     }
 )
 UNCHECKED_PREFIXES = (
@@ -100,7 +107,9 @@ FILTER_SCRIPTS = (
     "tooling/fast-lints/src/lint-levels.js",
     "tooling/fast-lints/src/git.js",
     "tooling/fast-lints/src/rust/attribute-text.js",
+    "tooling/fast-lints/src/rust/crate-roots.js",
     "tooling/fast-lints/src/rust/items.js",
+    "tooling/fast-lints/src/rust/module-declarations.js",
     "tooling/fast-lints/src/rust/statements.js",
     "tooling/fast-lints/src/rust/tokens.js",
     "tooling/fast-lints/src/rust/test-code.js",
@@ -334,7 +343,7 @@ class Snapshot:
 
     def packages_using(self, path: str) -> set[str]:
         """Who is built from the file, so that a change of it reaches what depends on them."""
-        if self.is_documentation(path):
+        if self.is_documentation(path) or path in UNCHECKED_FILES:
             return set()
         if path.endswith(MARKDOWN_SUFFIX) and not path.startswith(self.embedded_folders):
             return set(self.markdown_readers[path])
@@ -345,7 +354,7 @@ class Snapshot:
 
     def packages_reading(self, path: str) -> set[str]:
         """Who has to be tested when the file changes, not counting what depends on them."""
-        if self.is_documentation(path):
+        if self.is_documentation(path) or path in UNCHECKED_FILES:
             return set()
         testers = self.packages_with_prefix_of(path, PACKAGES_TESTING_WITH_PATH_PREFIXES)
         return self.packages_using(path) | testers
@@ -433,21 +442,23 @@ class Snapshot:
 
     def job_key(self, job: str) -> str | None:
         """None when the workspace has nothing for the job to check."""
+        configs = [self.source_digests.get(path) for path in CHECKER_CONFIGS]
         match job:
             case "format":
                 # loq reads every Rust file of the repository, also outside the workspace.
                 inputs: object = [
                     self.global_digest,
                     self.lint_files,
-                    self.files_named(".rs", FILE_LENGTHS, FORMAT_SETTINGS),
+                    self.files_named(".rs", FILE_LENGTHS, FORMAT_SETTINGS, "Cargo.toml"),
                     self.files_below(*HOOK_PREFIXES),
+                    configs,
                 ]
             case "unused-dependencies":
                 inputs = [self.global_digest, self.files_named(".rs", "Cargo.toml")]
             case "audit":
-                # `cargo audit` reads its settings from the second file.
-                files = (LOCKFILE, ".cargo/audit.toml")
-                inputs = [self.source_digests.get(path) for path in files]
+                # `cargo audit` reads its settings from `.cargo/audit.toml` and `deny.toml`.
+                files = (LOCKFILE, ".cargo/audit.toml", DENY_CONFIG)
+                inputs = [self.global_digest, *[self.source_digests.get(path) for path in files]]
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]
@@ -455,11 +466,12 @@ class Snapshot:
                 inputs = [
                     [self.inputs(name, with_tests=True) for name in sorted(self.packages)],
                     self.lint_files if job == "dylint" else {},
+                    configs,
                 ]
             case "lint-tests":
                 if not self.lint_files:
                     return None
-                inputs = [self.global_digest, self.lint_files]
+                inputs = [self.global_digest, self.lint_files, configs]
             case _ if job in MEASUREMENTS:
                 inputs = self.measured_code(self)
                 if inputs is None:
