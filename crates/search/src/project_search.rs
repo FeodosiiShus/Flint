@@ -63,12 +63,11 @@ use workspace::{
 };
 
 mod bar;
-mod glob_patterns;
 mod landing;
 #[cfg(test)]
 mod layout_tests;
 
-use glob_patterns::split_glob_patterns;
+use search_query::split_glob_patterns;
 actions!(
     project_search,
     [
@@ -638,6 +637,27 @@ async fn consume_search_stream(
     project_search_turning_into_text_finder: Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) -> Option<SearchResults<SearchResult>> {
+    let (reused_results, limit_reached) = drain_search_stream(
+        &project_search,
+        &search_results,
+        &project_search_turning_into_text_finder,
+        cx,
+    )
+    .await?;
+    if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
+        project_search_turning_into_text_finder.store(false, Ordering::Relaxed);
+        return finish_reused_search(&project_search, search_results, reused_results, cx).await;
+    }
+    finish_search(&project_search, reused_results, limit_reached, cx).await?;
+    None
+}
+
+async fn drain_search_stream(
+    project_search: &WeakEntity<ProjectSearch>,
+    search_results: &SearchResults<SearchResult>,
+    project_search_turning_into_text_finder: &AtomicBool,
+    cx: &mut AsyncApp,
+) -> Option<(Option<ReusedResults>, bool)> {
     let mut reused_results = project_search
         .read_with(cx, |project_search, cx| {
             let reuses = project_search.reuses_excerpts;
@@ -648,17 +668,12 @@ async fn consume_search_stream(
     let mut matches = std::pin::pin!(search_results.rx.clone().ready_chunks(1024));
     let mut limit_reached = false;
     while let Some(results) = matches.next().await {
-        limit_reached |= process_chunk(&project_search, results, &mut reused_results, cx).await?;
+        limit_reached |= process_chunk(project_search, results, &mut reused_results, cx).await?;
         if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
             break;
         }
     }
-    if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
-        project_search_turning_into_text_finder.store(false, Ordering::Relaxed);
-        return finish_reused_search(&project_search, search_results, reused_results, cx).await;
-    }
-    finish_search(&project_search, reused_results, limit_reached, cx).await?;
-    None
+    Some((reused_results, limit_reached))
 }
 
 async fn finish_reused_search(
@@ -3531,33 +3546,6 @@ pub mod tests {
     use util::{path, paths::PathStyle, rel_path::rel_path};
     use util_macros::perf;
     use workspace::{DeploySearch, MultiWorkspace, SaveIntent};
-
-    #[test]
-    fn test_split_glob_patterns() {
-        assert_eq!(split_glob_patterns("a,b,c"), vec!["a", "b", "c"]);
-        assert_eq!(split_glob_patterns("a, b, c"), vec!["a", " b", " c"]);
-        assert_eq!(
-            split_glob_patterns("src/{a,b}/**/*.rs"),
-            vec!["src/{a,b}/**/*.rs"]
-        );
-        assert_eq!(
-            split_glob_patterns("src/{a,b}/*.rs, tests/**/*.rs"),
-            vec!["src/{a,b}/*.rs", " tests/**/*.rs"]
-        );
-        assert_eq!(split_glob_patterns("{a,b},{c,d}"), vec!["{a,b}", "{c,d}"]);
-        assert_eq!(split_glob_patterns("{{a,b},{c,d}}"), vec!["{{a,b},{c,d}}"]);
-        assert_eq!(split_glob_patterns(""), vec![""]);
-        assert_eq!(split_glob_patterns("a"), vec!["a"]);
-        // Escaped characters should not be treated as special
-        assert_eq!(split_glob_patterns(r"a\,b,c"), vec![r"a\,b", "c"]);
-        assert_eq!(split_glob_patterns(r"\{a,b\}"), vec![r"\{a", r"b\}"]);
-        assert_eq!(split_glob_patterns(r"a\\,b"), vec![r"a\\", "b"]);
-        assert_eq!(split_glob_patterns(r"a\\\,b"), vec![r"a\\\,b"]);
-        assert_eq!(
-            split_glob_patterns("src/привет/🙂.rs, tests/привет/**/*.rs"),
-            vec!["src/привет/🙂.rs", " tests/привет/**/*.rs"]
-        );
-    }
 
     #[perf]
     #[gpui::test]

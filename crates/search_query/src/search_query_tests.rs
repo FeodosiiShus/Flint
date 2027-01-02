@@ -12,7 +12,7 @@ use util::{
     rel_path::RelPath,
 };
 
-use crate::{DetectBuffers, MatchPositionHint, SearchQuery};
+use crate::{DetectBuffers, MatchPositionHint, SearchQuery, split_glob_patterns};
 
 fn empty_matcher() -> PathMatcher {
     PathMatcher::default()
@@ -538,6 +538,33 @@ async fn regex_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext
     assert_eq!(
         search_in_buffer(cx, "barfoo foobar", &query, Some(3..10)).await,
         Vec::<Range<usize>>::new()
+    );
+}
+
+#[test]
+fn test_split_glob_patterns() {
+    assert_eq!(split_glob_patterns("a,b,c"), vec!["a", "b", "c"]);
+    assert_eq!(split_glob_patterns("a, b, c"), vec!["a", " b", " c"]);
+    assert_eq!(
+        split_glob_patterns("src/{a,b}/**/*.rs"),
+        vec!["src/{a,b}/**/*.rs"]
+    );
+    assert_eq!(
+        split_glob_patterns("src/{a,b}/*.rs, tests/**/*.rs"),
+        vec!["src/{a,b}/*.rs", " tests/**/*.rs"]
+    );
+    assert_eq!(split_glob_patterns("{a,b},{c,d}"), vec!["{a,b}", "{c,d}"]);
+    assert_eq!(split_glob_patterns("{{a,b},{c,d}}"), vec!["{{a,b},{c,d}}"]);
+    assert_eq!(split_glob_patterns(""), vec![""]);
+    assert_eq!(split_glob_patterns("a"), vec!["a"]);
+    // Escaped characters should not be treated as special
+    assert_eq!(split_glob_patterns(r"a\,b,c"), vec![r"a\,b", "c"]);
+    assert_eq!(split_glob_patterns(r"\{a,b\}"), vec![r"\{a", r"b\}"]);
+    assert_eq!(split_glob_patterns(r"a\\,b"), vec![r"a\\", "b"]);
+    assert_eq!(split_glob_patterns(r"a\\\,b"), vec![r"a\\\,b"]);
+    assert_eq!(
+        split_glob_patterns("src/привет/🙂.rs, tests/привет/**/*.rs"),
+        vec!["src/привет/🙂.rs", " tests/привет/**/*.rs"]
     );
 }
 

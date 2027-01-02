@@ -5,10 +5,12 @@
     clippy::too_many_lines,
     clippy::unwrap_used
 )]
-mod detect;
+pub mod detect;
+mod glob_patterns;
 #[cfg(any(test, feature = "test-support"))]
 pub use detect::CLEARED_BLOCKS;
 pub use detect::DetectBuffers;
+pub use glob_patterns::split_glob_patterns;
 #[cfg(test)]
 mod search_query_tests;
 
@@ -79,7 +81,7 @@ impl Default for MatchPositionHint {
 }
 
 impl SearchInputs {
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         self.query.as_ref()
     }
     pub fn files_to_include(&self) -> &PathMatcher {
@@ -88,7 +90,7 @@ impl SearchInputs {
     pub fn files_to_exclude(&self) -> &PathMatcher {
         &self.files_to_exclude
     }
-    pub(crate) fn buffers(&self) -> &Option<Vec<Entity<Buffer>>> {
+    pub fn buffers(&self) -> &Option<Vec<Entity<Buffer>>> {
         &self.buffers
     }
 }
@@ -706,8 +708,7 @@ impl SearchQuery {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn search_str(&self, text: &str) -> Vec<Range<usize>> {
+    pub fn search_str(&self, text: &str) -> Vec<Range<usize>> {
         if self.as_str().is_empty() {
             return Vec::new();
         }
@@ -724,7 +725,6 @@ impl SearchQuery {
     }
 }
 
-#[cfg(test)]
 fn search_text_matches(search: &AhoCorasick, whole_word: bool, text: &str) -> Vec<Range<usize>> {
     let mut matches = Vec::new();
     for mat in search.find_iter(text.as_bytes()) {
@@ -735,7 +735,6 @@ fn search_text_matches(search: &AhoCorasick, whole_word: bool, text: &str) -> Ve
     matches
 }
 
-#[cfg(test)]
 fn matches_whole_word(text: &str, start: usize, end: usize) -> bool {
     let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
     let prev_char = text.get(..start).and_then(|s| s.chars().last());
