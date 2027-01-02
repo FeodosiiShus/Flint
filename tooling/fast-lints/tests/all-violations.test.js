@@ -187,3 +187,36 @@ test("--compare reports the change against main", () => {
     repo.remove();
   }
 });
+
+test("--report is information: a total above 0 passes, and a missing crate still fails", () => {
+  const repo = createRepo();
+  try {
+    setup(repo, { a: SOURCE_A, b: SOURCE_B });
+    const whole = jsonFile(repo, "linux.json", [
+      artifact(repo, "a"),
+      artifact(repo, "b"),
+      finding("crates/a/src/a.rs", 2, 5),
+    ]);
+    const counted = runAll(repo, ["--report", whole, "--compare", "none.json"]);
+    expect(counted.status).toBe(0);
+    expect(counted.stdout).toContain("total: 1 place in 1 crate");
+    expect(counted.stdout).not.toContain("against main");
+    const part = jsonFile(repo, "part.json", [artifact(repo, "a")]);
+    expect(runAll(repo, ["--report", part]).status).toBe(1);
+  } finally {
+    repo.remove();
+  }
+});
+
+test("--report says that there is no table when a linter didn't run", () => {
+  const repo = createRepo();
+  try {
+    setup(repo, { a: SOURCE_A, b: SOURCE_B });
+    const linux = jsonFile(repo, "linux.json", [artifact(repo, "a"), artifact(repo, "b")]);
+    const result = runAll(repo, ["--report", linux, "macos.json", "--json", "findings.json"]);
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.stdout).toBe("No table of code rule violations: this run has no macos.json.\n");
+  } finally {
+    repo.remove();
+  }
+});
