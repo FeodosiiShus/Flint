@@ -30,6 +30,7 @@ chrono.workspace = true
 collections.workspace = true
 commit_button_widget.workspace = true
 db.workspace = true
+disk_watch.workspace = true
 editor.workspace = true
 file_diff.workspace = true
 file_icons.workspace = true

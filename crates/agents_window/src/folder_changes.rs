@@ -31,10 +31,10 @@ use util::{ResultExt as _, rel_path::RelPath};
 
 pub(crate) use self::following::FollowedFolders;
 use crate::{
-    checkout_watch::git_dir_watch::GitDirWatch,
     thread::{ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES, git_diff::too_large_note},
     worktree::FolderRepository,
 };
+use disk_watch::git_dir_watch::GitDirWatch;
 
 const MAX_COMPARED_FILES: usize = 1000;
 const MAX_COMPARED_BYTES: u64 = 64 * 1024 * 1024;

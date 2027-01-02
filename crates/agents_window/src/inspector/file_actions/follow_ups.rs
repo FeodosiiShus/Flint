@@ -140,7 +140,8 @@ fn apply_renamed_name_edit(
         reload_directory(this, &base_directory, cx);
     }
     super::super::file_tree::reveal_and_select(this, &to, cx);
-    this.sync_disk_watch(cx);
+    let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+    disk_sync.sync_disk_watch(&mut parts, cx);
     cx.notify();
 }
 
@@ -421,7 +422,8 @@ fn copy_texts(paths: &[PathBuf], directory: &Path) -> (String, String) {
 pub(super) fn collapse_all_folders(this: &mut Inspector, cx: &mut Context<Inspector>) {
     this.file_tree.listings.collapse_all();
     this.file_tree.display.invalidate_rows();
-    this.sync_disk_watch(cx);
+    let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+    disk_sync.sync_disk_watch(&mut parts, cx);
     cx.notify();
 }
 

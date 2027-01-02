@@ -149,6 +149,7 @@ dependencies = [
  "collections",
  "commit_button_widget",
  "db",
+ "disk_watch",
  "editor",
  "file_diff",
  "file_icons",
@@ -3232,6 +3233,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk_watch"
+version = "0.1.0"
+dependencies = [
+ "collections",
+ "fs",
+ "futures",
+ "git",
+ "parking_lot",
+ "project",
+ "smol",
+ "util",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3906,6 +3921,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "strum",
  "theme",
@@ -6462,6 +6478,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "smallvec",
  "streaming-iterator",
@@ -6630,6 +6647,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "smallvec",
  "smol",
@@ -10141,6 +10159,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server_activation",
  "settings",
  "sha2 0.10.9",
  "shellexpand",
@@ -11664,6 +11683,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "server_activation"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fs",
+ "globset",
+ "gpui",
+ "log",
+ "semver",
+ "serde_json",
+ "util",
 ]
 
 [[package]]
@@ -15727,6 +15760,7 @@ dependencies = [
  "search_query",
  "serde",
  "serde_json",
+ "server_activation",
  "session",
  "settings",
  "shellexpand",

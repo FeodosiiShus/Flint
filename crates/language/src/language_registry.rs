@@ -7,9 +7,8 @@ mod grammar_loading;
 use crate::available_languages::{AvailableLanguage, LanguageOrigin};
 use crate::{
     CachedLspAdapter, File, Language, LanguageConfig, LanguageId, LanguageMatcher,
-    LanguageServerName, LspAdapter, ManifestName, PLAIN_TEXT, ServerActivationRule,
-    ServerProjectFit, ToolchainLister, available_languages::AvailableLanguages,
-    language_settings::all_language_settings,
+    LanguageServerName, LspAdapter, ManifestName, PLAIN_TEXT, ToolchainLister,
+    available_languages::AvailableLanguages, language_settings::all_language_settings,
 };
 use anyhow::{Result, anyhow};
 use collections::{FxHashMap, HashMap, HashSet, hash_map};
@@ -17,6 +16,7 @@ pub use language_core::{
     BinaryStatus, LanguageName, LanguageQueries, LanguageServerStatusUpdate, QueryFile,
     QueryFileContents, QueryFiles, ServerHealth,
 };
+use server_activation::{ServerActivationRule, ServerProjectFit};
 use settings::{AllLanguageSettingsContent, LanguageSettingsContent};
 
 use futures::{
@@ -290,10 +290,8 @@ impl LanguageRegistry {
     }
 
     pub fn register_server_activation(&self, name: LanguageServerName, rule: ServerActivationRule) {
-        self.state
-            .write()
-            .server_activation_rules
-            .insert(name, Arc::new(rule));
+        let mut state = self.state.write();
+        state.server_activation_rules.insert(name, Arc::new(rule));
     }
 
     pub fn server_activation_rule(
@@ -1162,6 +1160,7 @@ mod tests {
     use super::*;
     use crate::FakeLspAdapter;
     use fs::Fs;
+    use server_activation::ProjectFit;
     use util::rel_path::RelPath;
 
     #[test]
@@ -1863,8 +1862,8 @@ mod tests {
             self.0
         }
 
-        async fn probe(&self, _: &Path, _: &[PathBuf], _: &dyn Fs) -> crate::ProjectFit {
-            crate::ProjectFit {
+        async fn probe(&self, _: &Path, _: &[PathBuf], _: &dyn Fs) -> ProjectFit {
+            ProjectFit {
                 serves: self.0,
                 installation: None,
             }

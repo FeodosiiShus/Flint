@@ -3,8 +3,8 @@ use std::sync::{Arc, LazyLock};
 use collections::HashSet;
 use extension_host::{ExtensionSettings, ExtensionStore};
 use gpui::{App, AppContext as _, Context, Entity, Global, WeakEntity};
-use language::ServerActivationRule;
 use project::{Project, WorktreeId, buffer_store::BufferStoreEvent};
+use server_activation::ServerActivationRule;
 use settings::Settings as _;
 use ui::{Color, IconName};
 use workspace::{

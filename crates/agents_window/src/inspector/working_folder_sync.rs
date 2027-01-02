@@ -45,8 +45,9 @@ impl Inspector {
             .ignored
             .refresh(self.fs.clone(), self.directory.clone(), cx);
         if self.disk_sync.is_watching() {
-            self.set_on_screen(false, cx);
-            self.set_on_screen(true, cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.apply_on_screen(&mut parts, false, cx);
+            disk_sync.apply_on_screen(&mut parts, true, cx);
         }
     }
 }

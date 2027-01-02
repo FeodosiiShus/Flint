@@ -1,17 +1,15 @@
 //! Watches a checkout's Git directory, so that a session follows what is done to it from outside.
 
-pub(crate) mod git_dir_watch;
-
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
+use disk_watch::git_dir_watch::GitDirWatch;
 use git::repository::Branch;
 use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
 use util::ResultExt as _;
 
-use self::git_dir_watch::GitDirWatch;
 use crate::{
     AgentsWindow, CheckoutMode,
     worktree::{self, WorktreeEntry},

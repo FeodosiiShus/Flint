@@ -59,21 +59,21 @@ pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {
         .map(|buffer| buffer.as_rope().clone())
 }
 
-impl Inspector {
+impl DiskSync {
     /// An editor window can open while the panel is on screen, and its files count as well.
-    pub(super) fn follow_new_editors(&self, cx: &mut Context<Self>) -> Subscription {
-        let changes = self.disk_sync.changes.clone();
+    pub(super) fn follow_new_editors(&self, cx: &mut Context<Inspector>) -> Subscription {
+        let changes = self.changes.clone();
         // It is among the editors only once it is made, which is when the change is taken.
         cx.observe_new(move |_: &mut Workspace, _, _| {
             changes.add(|changes| changes.editor_files = true)
         })
     }
 
-    pub(super) fn sync_editor_files(&mut self, cx: &mut Context<Self>) {
-        if !self.disk_sync.is_watching() {
+    pub(super) fn sync_editor_files(&mut self, tabs: &[FileTab], cx: &mut Context<Inspector>) {
+        if !self.is_watching() {
             return;
         }
-        let mut previous = std::mem::take(&mut self.disk_sync.editor_files);
+        let mut previous = std::mem::take(&mut self.editor_files);
         let mut current = EditorFiles::default();
         for workspace in editor_workspaces(cx) {
             let project = workspace.read(cx).project().clone();
@@ -82,7 +82,7 @@ impl Inspector {
                 // Something else can keep its buffers for longer.
                 cx.observe_release(&workspace, |this, _, _| {
                     for tab in &this.tabs {
-                        this.file_changed_in_editor(tab.path.clone());
+                        this.disk_sync.file_changed_in_editor(tab.path.clone());
                     }
                 })
             });
@@ -103,7 +103,7 @@ impl Inspector {
                     })
                 });
             current.projects.insert(store.entity_id(), subscription);
-            for tab in &self.tabs {
+            for tab in tabs {
                 let Some(buffer) = buffer_of(&project, &tab.path, cx) else {
                     continue;
                 };
@@ -117,14 +117,14 @@ impl Inspector {
                 current.buffers.insert(key, subscriptions);
             }
         }
-        self.disk_sync.editor_files = current;
+        self.editor_files = current;
     }
 
     fn follow_buffer(
         &self,
         path: PathBuf,
         buffer: &Entity<Buffer>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Inspector>,
     ) -> [Subscription; 2] {
         let released_path = path.clone();
         [
@@ -132,7 +132,7 @@ impl Inspector {
                 BufferEvent::Edited { .. }
                 | BufferEvent::DirtyChanged
                 | BufferEvent::Saved
-                | BufferEvent::Reloaded => this.file_changed_in_editor(path.clone()),
+                | BufferEvent::Reloaded => this.disk_sync.file_changed_in_editor(path.clone()),
                 BufferEvent::Operation { .. }
                 | BufferEvent::FileHandleChanged
                 | BufferEvent::ReloadNeeded
@@ -144,13 +144,13 @@ impl Inspector {
             }),
             // Its unsaved text is gone with it.
             cx.observe_release(buffer, move |this, _, _| {
-                this.file_changed_in_editor(released_path)
+                this.disk_sync.file_changed_in_editor(released_path)
             }),
         ]
     }
 
     fn file_changed_in_editor(&self, path: PathBuf) {
-        self.disk_sync.changes.add(|changes| {
+        self.changes.add(|changes| {
             changes.files.insert(path);
         });
     }

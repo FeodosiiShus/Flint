@@ -79,6 +79,7 @@ search_query.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+server_activation.workspace = true
 settings.workspace = true
 sha2.workspace = true
 shellexpand.workspace = true
