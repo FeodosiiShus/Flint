@@ -4,7 +4,9 @@ many counted parameters and more than twice the complexity. A task that only has
 function would have to rewrite it, which nobody asked for. Nothing is exempt: the limits hold for it as for
 any function, and script/agent-task ends the task if the writer can't leave the function alone.
 
-Usage: script/agent-far-over <commit to compare with>
+A function that the task names is what was asked for, and is left to the linters.
+
+Usage: script/agent-far-over <commit to compare with> <file with the task>
 """
 
 import csv
@@ -42,8 +44,17 @@ def changed_lines(since, path):
         yield start, start + max(count, 1) - 1
 
 
+def names(task, function):
+    """Whether the task means the function. A name without "_" can be a common word, so it counts only when it
+    is written as code."""
+    written = rf"`[^`\n]*\b{function}\b[^`\n]*`|\b{function}\("
+    return re.search(written if "_" not in function else rf"\b{function}\b", task)
+
+
 def main():
     since = sys.argv[1]
+    with open(sys.argv[2], errors="replace") as file:
+        task = file.read()
     if not shutil.which("lizard"):
         print("lizard is missing, so nothing says which functions were far over the limits.", file=sys.stderr)
         return
@@ -51,7 +62,8 @@ def main():
         before = {}
         for name, parameters, complexity, _, _ in functions(git("show", f"{since}:{path}")):
             if parameters > FAR * PARAMETERS and complexity > FAR * COMPLEXITY:
-                before[name] = (parameters, complexity)
+                if not names(task, name):
+                    before[name] = (parameters, complexity)
         if not before:
             continue
         ranges = list(changed_lines(since, path))
