@@ -103,10 +103,16 @@ LL |     executor.timer(Duration::from_millis(10));
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: a test waits for a fixed time instead of for the end of the work
-  --> $DIR/fixed_wait_in_test.rs:173:9
+  --> $DIR/fixed_wait_in_test.rs:93:9
    |
-LL |         executor.timer(Duration::from_millis(10));
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         thread::sleep(Duration::from_secs(1));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: 18 warnings emitted
+warning: a test waits for a fixed time instead of for the end of the work
+  --> $DIR/fixed_wait_in_test.rs:103:9
+   |
+LL |         thread::sleep(Duration::from_secs(1));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 19 warnings emitted
 

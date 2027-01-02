@@ -1,12 +1,18 @@
 use clippy_utils::diagnostics::span_lint;
 use clippy_utils::{expr_or_init, sym};
+use rustc_ast::ast::LitKind;
 use rustc_hir::attrs::CfgEntry;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{Visitor, walk_block, walk_expr};
-use rustc_hir::{CRATE_HIR_ID, Expr, ExprKind, HirId, Item, ItemKind, Node, QPath, find_attr};
+use rustc_hir::{
+    AssignOpKind, BinOpKind, CRATE_HIR_ID, Expr, ExprKind, HirId, Item, ItemKind, LoopSource, Node,
+    QPath, find_attr,
+};
 use rustc_lint::{LateContext, LateLintPass};
-use rustc_middle::ty::Ty;
+use rustc_middle::mir::ConstValue;
+use rustc_middle::mir::interpret::Scalar;
+use rustc_middle::ty::{self, Ty};
 use rustc_span::{DesugaringKind, Span};
 
 rustc_session::declare_lint! {
@@ -227,8 +233,10 @@ fn is_in_polling_loop<'tcx>(cx: &LateContext<'tcx>, id: HirId) -> bool {
                 ExprKind::Closure(_) => {
                     return is_short_circuit_iterator_closure(cx, expr.hir_id);
                 }
-                ExprKind::Loop(block, _, _, _) => {
-                    if block_has_user_exit(cx, block) {
+                ExprKind::Loop(block, _, source, _) => {
+                    if block_has_user_exit(cx, block)
+                        || while_exits_on_condition(cx, block, *source)
+                    {
                         return true;
                     }
                 }
@@ -254,6 +262,243 @@ fn is_short_circuit_iterator_closure<'tcx>(cx: &LateContext<'tcx>, closure_id: H
         return false;
     };
     SHORT_CIRCUIT_ITERATOR_METHODS.contains(&segment.ident.name.as_str())
+}
+
+fn while_exits_on_condition<'tcx>(
+    cx: &LateContext<'tcx>,
+    block: &'tcx rustc_hir::Block<'tcx>,
+    source: LoopSource,
+) -> bool {
+    if !matches!(source, LoopSource::While) || !block.stmts.is_empty() {
+        return false;
+    }
+    let Some(expr) = block.expr else {
+        return false;
+    };
+    let ExprKind::If(condition, body, _) = &expr.kind else {
+        return false;
+    };
+    !is_always_true(condition) && !is_fixed_count_bound(cx, condition, body)
+}
+
+fn is_always_true(expr: &Expr<'_>) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Lit(literal) if matches!(literal.node, LitKind::Bool(true))
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CounterMovement {
+    Up,
+    Down,
+    Either,
+}
+
+impl CounterMovement {
+    fn allows(self, actual: CounterMovement) -> bool {
+        self == CounterMovement::Either || self == actual
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CounterBound<'a> {
+    counter: &'a Expr<'a>,
+    bound: &'a Expr<'a>,
+    movement: CounterMovement,
+}
+
+fn is_fixed_count_bound<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    body: &'tcx Expr<'tcx>,
+) -> bool {
+    let ExprKind::Binary(op, left, right) = &expr.kind else {
+        return false;
+    };
+    match op.node {
+        BinOpKind::Lt | BinOpKind::Le => {
+            let upto = CounterBound {
+                counter: left,
+                bound: right,
+                movement: CounterMovement::Up,
+            };
+            let beyond = CounterBound {
+                counter: right,
+                bound: left,
+                movement: CounterMovement::Down,
+            };
+            counter_moves_to_bound(cx, body, upto) || counter_moves_to_bound(cx, body, beyond)
+        }
+        BinOpKind::Gt | BinOpKind::Ge => {
+            let above = CounterBound {
+                counter: left,
+                bound: right,
+                movement: CounterMovement::Down,
+            };
+            let below = CounterBound {
+                counter: right,
+                bound: left,
+                movement: CounterMovement::Up,
+            };
+            counter_moves_to_bound(cx, body, above) || counter_moves_to_bound(cx, body, below)
+        }
+        BinOpKind::Ne => {
+            let left_bound = CounterBound {
+                counter: left,
+                bound: right,
+                movement: CounterMovement::Either,
+            };
+            let right_bound = CounterBound {
+                counter: right,
+                bound: left,
+                movement: CounterMovement::Either,
+            };
+            counter_moves_to_bound(cx, body, left_bound)
+                || counter_moves_to_bound(cx, body, right_bound)
+        }
+        _ => false,
+    }
+}
+
+fn counter_moves_to_bound<'tcx>(
+    cx: &LateContext<'tcx>,
+    body: &'tcx Expr<'tcx>,
+    test: CounterBound<'tcx>,
+) -> bool {
+    let Some(counter_id) = local_binding_id(cx, test.counter) else {
+        return false;
+    };
+    if !positive_integer_constant(cx, test.bound) {
+        return false;
+    }
+    let mut finder = CounterMovementFinder {
+        cx,
+        counter: counter_id,
+        movement: test.movement,
+        found: false,
+    };
+    walk_expr(&mut finder, body);
+    finder.found
+}
+
+fn local_binding_id(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<HirId> {
+    let ExprKind::Path(qpath) = &expr.kind else {
+        return None;
+    };
+    match cx.qpath_res(qpath, expr.hir_id) {
+        Res::Local(id) => Some(id),
+        _ => None,
+    }
+}
+
+fn positive_integer_constant(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+    match &expr.kind {
+        ExprKind::Lit(literal) => matches!(literal.node, LitKind::Int(value, _) if value > 0),
+        ExprKind::Path(qpath) => positive_named_constant(cx, qpath, expr.hir_id),
+        _ => false,
+    }
+}
+
+fn positive_named_constant(cx: &LateContext<'_>, qpath: &QPath<'_>, hir_id: HirId) -> bool {
+    let Res::Def(DefKind::Const { .. } | DefKind::AssocConst { .. }, def_id) =
+        cx.qpath_res(qpath, hir_id)
+    else {
+        return false;
+    };
+    let Ok(ConstValue::Scalar(Scalar::Int(value))) = cx.tcx.const_eval_poly(def_id) else {
+        return false;
+    };
+    match cx.tcx.type_of(def_id).instantiate_identity().kind() {
+        ty::Int(_) => value.to_int(value.size()) > 0,
+        ty::Uint(_) => value.to_uint(value.size()) > 0,
+        _ => false,
+    }
+}
+
+struct CounterMovementFinder<'a, 'tcx> {
+    cx: &'a LateContext<'tcx>,
+    counter: HirId,
+    movement: CounterMovement,
+    found: bool,
+}
+
+impl<'tcx> Visitor<'tcx> for CounterMovementFinder<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.found {
+            return;
+        }
+        if let Some(direction) = assignment_movement(self.cx, expr, self.counter)
+            && self.movement.allows(direction)
+        {
+            self.found = true;
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Closure(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
+fn assignment_movement(
+    cx: &LateContext<'_>,
+    expr: &Expr<'_>,
+    counter: HirId,
+) -> Option<CounterMovement> {
+    if let ExprKind::AssignOp(op, lhs, _) = &expr.kind {
+        if local_binding_id(cx, lhs) != Some(counter) {
+            return None;
+        }
+        return assign_op_movement(op.node);
+    }
+    assign_value_movement(cx, expr, counter)
+}
+
+fn assign_op_movement(kind: AssignOpKind) -> Option<CounterMovement> {
+    match kind {
+        AssignOpKind::AddAssign => Some(CounterMovement::Up),
+        AssignOpKind::SubAssign => Some(CounterMovement::Down),
+        _ => None,
+    }
+}
+
+fn assign_value_movement(
+    cx: &LateContext<'_>,
+    expr: &Expr<'_>,
+    counter: HirId,
+) -> Option<CounterMovement> {
+    let ExprKind::Assign(lhs, rhs, _) = &expr.kind else {
+        return None;
+    };
+    if local_binding_id(cx, lhs) != Some(counter) {
+        return None;
+    }
+    movement_from_update(cx, rhs, counter)
+}
+
+fn movement_from_update(
+    cx: &LateContext<'_>,
+    rhs: &Expr<'_>,
+    counter: HirId,
+) -> Option<CounterMovement> {
+    let ExprKind::Binary(op, left, right) = &rhs.kind else {
+        return None;
+    };
+    let updates_counter =
+        local_binding_id(cx, left) == Some(counter) || local_binding_id(cx, right) == Some(counter);
+    if !updates_counter {
+        return None;
+    }
+    arithmetic_movement(op.node)
+}
+
+fn arithmetic_movement(kind: BinOpKind) -> Option<CounterMovement> {
+    match kind {
+        BinOpKind::Add => Some(CounterMovement::Up),
+        BinOpKind::Sub => Some(CounterMovement::Down),
+        _ => None,
+    }
 }
 
 fn block_has_user_exit<'tcx>(cx: &LateContext<'tcx>, block: &'tcx rustc_hir::Block<'tcx>) -> bool {

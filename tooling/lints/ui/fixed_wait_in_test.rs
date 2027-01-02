@@ -85,6 +85,25 @@ fn timer_on_a_local_executor_with_a_real_scheduler() {
     executor.timer(Duration::from_millis(10));
 }
 
+#[test]
+fn sleeps_in_a_fixed_while_loop_until_a_nonzero_bound() {
+    let mut attempts = 0;
+    while attempts != 3 {
+        attempts += 1;
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn sleeps_in_a_fixed_while_loop_with_a_named_bound() {
+    const LIMIT: usize = 3;
+    let mut attempts = 0;
+    while attempts < LIMIT {
+        attempts += 1;
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
 // ================== SHOULD NOT FIRE ==================
 
 fn outside_tests() {
@@ -181,4 +200,17 @@ fn polls_with_a_real_timer_inside_a_short_circuit_closure() {
         executor.timer(Duration::from_millis(10));
         true
     });
+}
+
+#[test]
+fn polls_while_work_is_pending() {
+    let mut pending = 2;
+    while pending > 0 {
+        pending -= 1;
+        thread::sleep(Duration::from_millis(5));
+    }
+    let queue = vec![1];
+    while queue.len() > 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
 }
