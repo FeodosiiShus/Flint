@@ -147,6 +147,7 @@ dependencies = [
  "buffer_diff",
  "chrono",
  "collections",
+ "commit_button_widget",
  "db",
  "editor",
  "file_icons",
@@ -2293,6 +2294,19 @@ dependencies = [
  "collections",
  "derive_more",
  "gpui",
+ "workspace",
+]
+
+[[package]]
+name = "commit_button_widget"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "git_ui_core",
+ "gpui",
+ "menu",
+ "ui",
+ "util",
  "workspace",
 ]
 
