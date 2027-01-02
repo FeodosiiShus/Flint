@@ -134,6 +134,8 @@ CODE_RULES_MESSAGES=target/dylint.json script/lint-own-rules
 script/check-code-rules --all target/clippy.json target/clippy-macos.json target/dylint.json
 ```
 
+CI shows this table in the job summary of "Checks", with the change of the total against the last build of `main`, when the run had all three linters. Otherwise it says that there is no table. The table is information and fails nothing: for that CI adds `--report`.
+
 ### Checks before an agent finishes
 
 Claude Code, Codex and omp run fast Rust checks before finishing a coding task and send problems back to the agent to fix. The checks build nothing and change no source files. A tool that isn't installed is named and skipped, and the pull request's checks cover its part. To find problems before pushing, install the tools:

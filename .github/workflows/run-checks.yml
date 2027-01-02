@@ -152,7 +152,19 @@ jobs:
       # The workspace lints in Cargo.toml only hold if something checks them.
       - name: Run clippy
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
+        env:
+          CODE_RULES_MESSAGES: ${{ runner.temp }}/clippy.json
         run: script/check-code-rules cargo clippy --locked --workspace
+
+      - name: Keep what the linter said
+        if: ${{ !cancelled() && inputs.clippy }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-clippy
+          path: ${{ runner.temp }}/clippy.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
 
       - name: Install cargo-shear
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
@@ -183,7 +195,19 @@ jobs:
           cache-key: macos-check
 
       - name: Run clippy on the code for macOS
+        env:
+          CODE_RULES_MESSAGES: ${{ runner.temp }}/clippy-macos.json
         run: script/clippy-for-macos
+
+      - name: Keep what the linter said
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-clippy-macos
+          path: ${{ runner.temp }}/clippy-macos.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
 
   dylint:
     name: Dylint
@@ -212,6 +236,8 @@ jobs:
 
       - name: Run our lints on every crate
         if: inputs.dylint
+        env:
+          CODE_RULES_MESSAGES: ${{ runner.temp }}/dylint.json
         run: |
           set -o pipefail
           script/lint-own-rules 2>&1 | tee "${RUNNER_TEMP}/dylint.log"
@@ -222,6 +248,16 @@ jobs:
         run: |
           set -o pipefail
           cargo test 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
+
+      - name: Keep what the linter said
+        if: ${{ !cancelled() && inputs.dylint }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-rules-dylint
+          path: ${{ runner.temp }}/dylint.json
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
 
       # They are a workspace of their own, which the run of Clippy over Flint doesn't see.
       - name: Check the code rules in our lints
@@ -343,6 +379,9 @@ jobs:
       - clippy-macos
       - dylint
       - test
+    permissions:
+      contents: read
+      actions: read
     # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.
     if: always()
     runs-on: ubuntu-latest
@@ -367,6 +406,46 @@ jobs:
         with:
           pattern: junit-*
           path: ${{ runner.temp }}/reports
+
+      - name: Download what the linters said
+        id: messages
+        if: ${{ !cancelled() && needs.clippy.result == 'success' && needs.clippy-macos.result == 'success' && needs.dylint.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: code-rules-*
+          path: ${{ runner.temp }}/code-rules
+          merge-multiple: true
+
+      - name: Download the count of main
+        if: ${{ steps.messages.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          download_count() {
+            local id
+            # The newest run of main, whenever it finished.
+            id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=code-rules-main&per_page=100" \
+              --jq '.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main") | "\(.workflow_run.id) \(.id)"' |
+              sort -n | tail -n 1 | cut -d ' ' -f 2)" || return 1
+            if [ -z "$id" ]; then return 0; fi
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/code-rules-main.zip" &&
+              unzip -o "${RUNNER_TEMP}/code-rules-main.zip" -d "${RUNNER_TEMP}/code-rules-main"
+          }
+          if ! download_count; then
+            echo "::warning::Could not download the count of main; the table shows no change."
+          fi
+
+      # Information only: a total above 0 passes. Without all three linters it says that there is no table.
+      - name: Count all code rule violations
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: >-
+          script/check-code-rules --all --report
+          "${RUNNER_TEMP}/code-rules/clippy.json"
+          "${RUNNER_TEMP}/code-rules/clippy-macos.json"
+          "${RUNNER_TEMP}/code-rules/dylint.json"
+          --compare "${RUNNER_TEMP}/code-rules-main/code-rules-main.json"
 
       - name: Restore what already passed in this pull request
         if: always() && inputs.record
