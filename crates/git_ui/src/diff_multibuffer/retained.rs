@@ -222,7 +222,7 @@ impl DiffMultibuffer {
             );
             if let Some(conflict_set) = &subscriptions._conflict_set {
                 editor.rhs_editor().update(cx, |editor, cx| {
-                    crate::conflict_view::buffer_ranges_updated(editor, conflict_set.clone(), cx);
+                    conflict_view::buffer_ranges_updated(editor, conflict_set.clone(), cx);
                 });
             }
         });

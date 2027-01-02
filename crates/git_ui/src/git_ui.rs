@@ -87,7 +87,6 @@ mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod commit_window;
-mod conflict_view;
 pub mod diff_hunk_toolbar;
 mod diff_multibuffer;
 pub mod git_graph;

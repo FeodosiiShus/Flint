@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
 use collections::{HashMap, HashSet};
 use editor::{
     ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs, ConflictsTheirsMarker,
@@ -96,7 +104,7 @@ fn open_conflict_set_for_buffer(
     .detach();
 }
 
-pub(crate) fn buffer_ranges_updated(
+pub fn buffer_ranges_updated(
     editor: &mut Editor,
     conflict_set: Entity<ConflictSet>,
     cx: &mut Context<Editor>,
@@ -133,7 +141,7 @@ pub(crate) fn buffer_ranges_updated(
     );
 }
 
-pub(crate) fn buffers_removed(
+pub fn buffers_removed(
     editor: &mut Editor,
     removed_buffer_ids: &[BufferId],
     cx: &mut Context<Editor>,
@@ -416,7 +424,7 @@ fn render_conflict_buttons(
         .into_any()
 }
 
-pub(crate) fn resolve_conflict(
+pub fn resolve_conflict(
     editor: WeakEntity<Editor>,
     resolved_conflict: ConflictRegion,
     ranges: Vec<Range<Anchor>>,
@@ -506,7 +514,10 @@ after
             cx.set_global(settings_store);
             theme_settings::init(LoadThemes::JustBase, cx);
             editor::init(cx);
-            crate::init(cx);
+            cx.observe_new(|editor: &mut Editor, _, cx| {
+                register_editor(editor, editor.buffer().clone(), cx);
+            })
+            .detach();
         });
     }
 

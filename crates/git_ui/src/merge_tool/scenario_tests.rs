@@ -36,7 +36,7 @@ use super::{resolve_conflicts_after_pull, show_conflicts_dialog};
 use crate::branch_operations::BranchContext;
 use crate::branch_operations::integrate::{merge_into_current, rebase_current_onto};
 use crate::branch_refs::RefTarget;
-use crate::conflict_view::resolve_conflict;
+use conflict_view::resolve_conflict;
 
 const TICK: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(60);

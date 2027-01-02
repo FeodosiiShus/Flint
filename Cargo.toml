@@ -18,6 +18,7 @@ members = [
     "crates/command_palette_hooks",
     "crates/commit_button_widget",
     "crates/component",
+    "crates/conflict_view",
     "crates/dap",
     "crates/db",
     "crates/diagnostics",
@@ -192,6 +193,7 @@ command_palette = { path = "crates/command_palette" }
 command_palette_hooks = { path = "crates/command_palette_hooks" }
 commit_button_widget = { path = "crates/commit_button_widget" }
 component = { path = "crates/component" }
+conflict_view = { path = "crates/conflict_view" }
 dap = { path = "crates/dap" }
 db = { path = "crates/db" }
 derive_refineable = { path = "crates/refineable/derive_refineable" }
