@@ -53,6 +53,7 @@ while read -r job name; do
     if [ -z "$job" ]; then continue; fi
     mkdir -p "$folder"
     log="${folder}/${name//\//-}.log"
+    echo "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${run}/job/${job}" > "${log%.log}.url"
     # "gh run view --log-failed" refuses as long as another job of the run isn't done.
     if said="$(asked gh api "${repository}/actions/jobs/${job}/logs")" && [ -n "$said" ]; then
         sed -E 's/^(\xEF\xBB\xBF)?[0-9]{4}-\S+Z //' <<< "$said" > "$log"

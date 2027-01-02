@@ -164,6 +164,7 @@ export async function live(github, artifact, options) {
       });
       const text = typeof answer.data === "string" ? answer.data : Buffer.from(answer.data).toString();
       writeFileSync(path, text.replace(/^\uFEFF?\d{4}-\S+Z /gm, ""));
+      writeFileSync(path.replace(/\.log$/, ".url"), `${job.html_url}\n`);
     }
     const result = data.jobs.find((job) => job.name === "Checks result");
     const others = data.jobs.filter((job) => !SLOW.test(job.name));

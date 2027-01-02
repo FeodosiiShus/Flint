@@ -123,6 +123,7 @@ In it `history.md` has every review and ends with how the round ended, `live.log
   gh api -X PATCH repos/FeodosiiShus/Flint/pulls/<number> -f state=closed --silent
   gh api -X PATCH repos/FeodosiiShus/Flint/pulls/<number> -f state=open --silent
   ```
+- **"verdict UNRELATED"**: a test fails that the change doesn't break, and the warning of "Push it and run the checks" names it, its job and the reason. Read whether the reason holds. Make an issue for the test and hand it out. Once `main` has the repair, go on with the branch: `issue` and `inputs[ref]=agent/<label>-<run id>`.
 - **"The model's service refuses the requests"**: a limit of the key is reached, or the key or the name of the model is wrong. It isn't the task. Hand out nothing more with this model, and tell the user.
 - **"The remote refuses the push"**: the change edits a workflow, which a run can't push. Tell the user: the patch is in the artifact, and a person applies it.
 - **The machine or the service failed**: hand it out again.

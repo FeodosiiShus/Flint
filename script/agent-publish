@@ -281,7 +281,7 @@ report_round() {
     local LC_ALL=C.UTF-8
     local said="The round didn't pass: " last=""
     case "$verdict" in
-        PASS | FAIL | UNPROVEN | STOPPED) said+="verdict ${verdict}." ;;
+        PASS | FAIL | UNPROVEN | UNRELATED | STOPPED) said+="verdict ${verdict}." ;;
         *) said+="the session left no verdict." ;;
     esac
     if [ -n "$checks_ended" ]; then
@@ -296,7 +296,10 @@ report_round() {
         last="$(awk '/^### / { section = ""; found = 1 } found { section = section " " $0 }
             END { gsub(/\r/, " ", section); $0 = section; $1 = $1; print }' "${folder}/result/history.md")"
     fi
-    if [ -n "$last" ]; then said+=" Last in history.md: ${last:0:300}"; fi
+    # With this verdict the names of the tests, their jobs and the reason have to be read here.
+    local most=300
+    if [ "$verdict" = "UNRELATED" ]; then most=2000; fi
+    if [ -n "$last" ]; then said+=" Last in history.md: ${last:0:most}"; fi
     echo "::warning::${said//%/%25}"
     echo "$said" >> "$GITHUB_STEP_SUMMARY"
 }
@@ -437,6 +440,8 @@ if [ "$verdict" = "PASS" ] || [ "$verdict" = "UNPROVEN" ]; then
         conclusion="unproven"
     fi
 fi
+# Red, and not "failure": another round would not change the code, so CI would say the same.
+if [ "$verdict" = "UNRELATED" ]; then conclusion="unrelated"; fi
 if [ "$conclusion" != "success" ]; then report_round; fi
 {
     echo "branch=${branch}"

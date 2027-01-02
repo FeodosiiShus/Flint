@@ -57,7 +57,7 @@ const github = {
     if (route.endsWith("/logs")) return { data: "2026-01-02T00:00:00.1Z error: the emoji 🙂\\n2026-01-02T00:00:00.2Z   at line 2\\n" };
     if (options.run_id !== 8) throw new Error("the wrong run");
     const now = jobs[Math.min(looks++, jobs.length - 1)];
-    return { data: { jobs: Object.entries(now).map(([name, conclusion], id) => ({ id, name, conclusion, status: conclusion ? "completed" : "in_progress" })) } };
+    return { data: { jobs: Object.entries(now).map(([name, conclusion], id) => ({ id, name, conclusion, html_url: "https://example.invalid/job", status: conclusion ? "completed" : "in_progress" })) } };
   },
 };
 const ended = setInterval(() => { if (existsSync(`${work}/ci/2/result`)) { writeFileSync(`${work}/done`, ""); clearInterval(ended); } }, 5);
@@ -153,6 +153,8 @@ class AgentLiveTest(unittest.TestCase):
                 self.assertEqual((work / "ci/2/result").read_text(), result + "\n")
                 found = {path.name: path.read_text() for path in (work / "ci/2").glob("*.log")}
                 self.assertEqual(found, {log: "error: the emoji 🙂\n  at line 2\n" for log in logs})
+                where = {path.with_suffix(".log").name: path.read_text() for path in (work / "ci/2").glob("*.url")}
+                self.assertEqual(where, {log: "https://example.invalid/job\n" for log in logs})
 
     def test_the_log_goes_out_and_the_messages_come_in(self):
         with tempfile.TemporaryDirectory() as folder:

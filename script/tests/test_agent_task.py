@@ -155,7 +155,11 @@ case "$stage" in
     if [ -n "$number" ]; then
       mkdir -p "$AGENT_TASK_WORK/ci/$number"
       said="$(cut -d " " -f "$number" <<< "$FAKE_CI")"
-      if [ "$said" = failure ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Tests.log"; fi
+      if [ "$said" = failure ]; then
+        job="$AGENT_TASK_WORK/ci/$number/${FAKE_CI_JOB:-Checks - Tests}"
+        echo "${FAKE_CI_LOG:-error: the finding of CI}" > "$job.log"
+        echo "https://example.invalid/job/7" > "$job.url"
+      fi
       if [ "$said" = lint ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Clippy for macOS.log"; said=failure; fi
       if [ "$said" != late ]; then echo "$said" > "$AGENT_TASK_WORK/ci/$number/result"; fi
     fi
@@ -727,6 +731,37 @@ class AgentTaskTest(unittest.TestCase):
                     self.assertIn(told, self.prompts["fix"])
                     self.assertIn(told, self.prompts["reviewfixes"], "it judges whether that is solved")
                     self.assertIn("the answer of the fix", self.prompts["reviewfixes"])
+
+    def test_a_test_that_the_change_does_not_break_ends_the_round_after_one_fix(self):
+        hung = "     TIMEOUT [  60.004s] (9/9) git_ui tests::меню_🙂"
+        tests = "Checks - Tests (git_ui +15)"
+        unchanged = 'echo "меню 🙂: the change does not touch git_ui" > "$AGENT_TASK_WORK/answers.md"'
+        says_so = '[ "$part" = use ] || echo "Unrelated: it hangs in git_ui" >> "$AGENT_TASK_WORK/review-$part.md"'
+        finds = says_so + '; [ "$part" != fixes ] || sed -i "1s/PASS/FAIL/; 1a - a finding" "$AGENT_TASK_WORK/review-$part.md"'
+        red = {"FAKE_CI": "failure", "FAKE_CI_JOB": tests, "FAKE_CI_LOG": hung, "FAKE_FIXES": unchanged, "MOST_FIXES": "2"}
+        once = f"write {WHOLE} fix fix review"
+        twice = once + " fix fix review"
+        # A fix for nothing but a lint is not counted, three times at most.
+        lint = f"write {WHOLE}" + " fix fix review" * 5
+        cases = [
+            ("the reviewer says so", red | {"FAKE_REVIEWS": says_so}, once, "UNRELATED"),
+            ("only the writer says so", red, twice, "FAIL"),
+            ("the reviewer finds something", red | {"FAKE_REVIEWS": finds}, twice, "FAIL"),
+            ("a linter is red", red | {"FAKE_REVIEWS": says_so, "FAKE_CI_JOB": "Checks - Clippy"}, lint, "FAIL"),
+            ("the build is red", red | {"FAKE_REVIEWS": says_so, "FAKE_CI_LOG": "error[E0425]: cannot find `a`"}, twice, "FAIL"),
+        ]
+        for name, settings, expected, verdict in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**settings)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(self.left["verdict"], f"{verdict}\n")
+                if verdict == "UNRELATED":
+                    for said in ("git_ui tests::меню_🙂", "https://example.invalid/job/7", "it hangs in git_ui"):
+                        self.assertIn(said, self.left["history.md"])
+        # The next round has the logs of CI for the code of the branch.
+        left = {"review.md": "PASS\n", f"checks/{tests}.log": hung, "history.md": "### Answer\n\nnone\n"}
+        result, stages, _ = self.run_task(GO_ON="true", FAKE_CI="success", left=left, FAKE_FIXES=unchanged, FAKE_REVIEWS=says_so)
+        self.assertEqual(self.left["verdict"], "UNRELATED\n", result.stderr)
 
     def test_a_failed_check_without_a_readable_log_starts_no_blind_fix(self):
         unread = {"checks/unavailable.md": "- Dylint: https://example.invalid/job/22 🙂\n"}
@@ -1484,7 +1519,9 @@ if mkdir "$FAKE_STAGES.asked-$part" 2> /dev/null; then printf '%s\\nProof: no bu
             with self.subTest(task=task, use=use[:20]):
                 result, stages, _ = self.run_task(
                     FAKE_REVIEWS=says, FAKE_SAYS_task=task, FAKE_SAYS_use=use, MOST_FIXES="0", AT_MOST="timeout 60")
-                self.assertEqual(" ".join(stages[:12]), f"write {WHOLE} {WHOLE}" if why else f"write {WHOLE}", result.stderr[-2000:])
+                # The output says why a session ran once more, which the errors don't.
+                self.assertEqual(" ".join(stages[:12]), f"write {WHOLE} {WHOLE}" if why else f"write {WHOLE}",
+                                 result.stdout[-6000:] + result.stderr[-2000:])
                 self.assertEqual(self.left.get("verdict"), verdict, result.stderr[-2000:])
                 if verdict == "FAIL\n":
                     self.assertEqual(self.left["review.md"].split(finding), ["FAIL", "", "\n"])
