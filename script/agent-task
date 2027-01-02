@@ -26,7 +26,8 @@
 # after how many seconds it doesn't any more.
 # A fix that leaves nothing but findings of linters counts for MOST_FIXES only from the fourth on.
 # An empty change is never reviewed, and the same code not twice, unless the writer says why a finding is wrong.
-# The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is, and no test is red.
+# The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is, and no test is red,
+# or if a fix leaves a function changed that was far over the limits before, see script/agent-far-over.
 # It is UNPROVEN if nothing is wrong with a bug fix, but no run shows that a test reproduced the bug, see
 # script/agent-proof. It is a bug fix if the writer names a cause or a reviewer says so, also one of a round
 # before: the file "bug" stays. The writer gets one more fix for that proof, which doesn't count for MOST_FIXES.
@@ -765,6 +766,27 @@ red_beyond_linters() {
 whole_review="Reviewed whole: $({ cat "$task"; echo "$AGENT_TASK_SINCE"; } | sha256sum | cut -c 1-16)"
 reviewed_whole() { grep -qsxF "$whole_review" "$history"; }
 
+# The functions that the writer has heard of as far over the limits before the change.
+warned=""
+# The writer hears both ways out before the task ends for such a function.
+far_over() {
+    warned="$("${pipeline}/agent-far-over" "$AGENT_TASK_SINCE" "$task" || true)"
+    if [ -z "$warned" ]; then return; fi
+    printf '%s\n%s\n' "$warned" "Such a function was far over the limits before this task. Don't rewrite it. Reach the goal without changing that function, or write into ${stopped} why the task has to change first (\"The task has to change first\") and name the function."
+}
+
+# After a fix that had this warning: the task ends if such a function is still changed, or the writer says so.
+stop_for_far_over() {
+    if [ -z "$warned" ]; then return; fi
+    local left
+    left="$("${pipeline}/agent-far-over" "$AGENT_TASK_SINCE" "$task" || true)"
+    if [ -z "$left" ] && [ ! -s "$stopped" ]; then return; fi
+    echo "=== The task has to change first: a function was far over the limits before it"
+    printf '\n### The task has to change first\n\n%s\n%s\n' "${left:-$warned}" "$(cat "$stopped" 2> /dev/null || true)" >> "$history"
+    echo STOPPED > "${AGENT_TASK_WORK}/verdict"
+    exit 0
+}
+
 # check <tree before the fix> <what was wrong before>, both empty when there was no fix.
 # Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
 # reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
@@ -776,6 +798,11 @@ check() {
     # Also shows the reviewers and the build the files that are new.
     add_all
     found="$(printf '%s\n%s' "$found" "$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)")"
+    local far
+    # Not in a subshell, which would forget what the writer was told.
+    far_over > "${AGENT_TASK_WORK}/far-over"
+    far="$(cat "${AGENT_TASK_WORK}/far-over")"
+    if [ -n "$far" ]; then found="$(printf '%s\n%s' "$found" "$far")"; fi
     # A fix has to follow, and its candidate would cancel the checks of this one: on one day 52 runs of CI ended so.
     if [ -n "$found" ]; then
         echo "=== The fast checks reject this code, so it isn't offered to CI" >&2
@@ -1087,6 +1114,7 @@ ${wrong}${taken_back}"
         # fix, which could never be proven: the reviewer of the fix still decides that from the task.
         if [ -n "$feature" ]; then rm -f "$cause"; fi
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
+        stop_for_far_over
         broken="$(broken_by_the_fix "$after")"
         if [ "$after" = "$before" ] && ! worth_a_review; then
             echo "=== The fix changed nothing"

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Names the functions that a change touches and that were far over the limits before it: more than twice as
+many counted parameters and more than twice the complexity. A task that only has to touch one line of such a
+function would have to rewrite it, which nobody asked for. Nothing is exempt: the limits hold for it as for
+any function, and script/agent-task ends the task if the writer can't leave the function alone.
+
+A function that the task names is what was asked for, and is left to the linters.
+
+Usage: script/agent-far-over <commit to compare with> <file with the task>
+"""
+
+import csv
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PARAMETERS, COMPLEXITY = 3, 8
+# Of the 62 changes that the factory had merged, this stopped one: the function that a run spent two hours on.
+FAR = 2
+
+
+def git(*arguments):
+    return subprocess.run(["git", *arguments], capture_output=True, text=True, errors="replace").stdout
+
+
+def functions(source):
+    """Each function of the source as (name, counted parameters, complexity, first line, last line)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".rs") as file:
+        file.write(source)
+        file.flush()
+        report = subprocess.run(["lizard", "--csv", "-l", "rust", file.name], capture_output=True, text=True).stdout
+    for row in csv.reader(io.StringIO(report)):
+        # The long name has the parameters as "name : type". "self" has no type there.
+        parameters = [name for name in re.findall(r"(\w+) : (?!:)", row[8]) if name not in ("window", "cx")]
+        yield row[7], len(parameters), int(row[1]), int(row[9]), int(row[10])
+
+
+def changed_lines(since, path):
+    for hunk in re.finditer(r"^@@ .*? \+(\d+)(?:,(\d+))? @@", git("diff", "-U0", since, "--", path), re.MULTILINE):
+        start, count = int(hunk[1]), int(hunk[2] or 1)
+        yield start, start + max(count, 1) - 1
+
+
+def names(task, function):
+    """Whether the task means the function. A name without "_" can be a common word, so it counts only when it
+    is written as code."""
+    written = rf"`[^`\n]*\b{function}\b[^`\n]*`|\b{function}\("
+    return re.search(written if "_" not in function else rf"\b{function}\b", task)
+
+
+def main():
+    since = sys.argv[1]
+    with open(sys.argv[2], errors="replace") as file:
+        task = file.read()
+    if not shutil.which("lizard"):
+        print("lizard is missing, so nothing says which functions were far over the limits.", file=sys.stderr)
+        return
+    for path in git("diff", "--name-only", "--diff-filter=M", since, "--", "*.rs").splitlines():
+        before = {}
+        for name, parameters, complexity, _, _ in functions(git("show", f"{since}:{path}")):
+            if parameters > FAR * PARAMETERS and complexity > FAR * COMPLEXITY:
+                if not names(task, name):
+                    before[name] = (parameters, complexity)
+        if not before:
+            continue
+        ranges = list(changed_lines(since, path))
+        with open(path, errors="replace") as file:
+            source = file.read()
+        for name, parameters, complexity, first, last in functions(source):
+            if name not in before or not any(start <= last and end >= first for start, end in ranges):
+                continue
+            if parameters > PARAMETERS or complexity > COMPLEXITY:
+                old_parameters, old_complexity = before[name]
+                print(f"`{name}` in {path} has {parameters} counted parameters (limit {PARAMETERS}) and a complexity "
+                      f"of {complexity} (limit {COMPLEXITY}); before the change {old_parameters} and {old_complexity}.")
+
+
+if __name__ == "__main__":
+    main()
