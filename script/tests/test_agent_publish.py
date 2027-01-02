@@ -172,7 +172,8 @@ exec "{shutil.which('git')}" "$@"
         self.artifact("agent-task-issue-1-1-1", "second 🙂\n", verdict="PASS")
         said = self.publish()
         self.assertEqual([self.code(commit) for commit in self.checked], ["first\n", "second 🙂\n"], "the end is no third run")
-        self.assertEqual(said, {"branch": "agent/issue-1-7", "commit": self.checked[1], "checks": "2", "result": "success"})
+        self.assertEqual(said, {"branch": "agent/issue-1-7", "commit": self.checked[1], "checks": "2", "result": "success",
+                                "artifact": "agent-task-issue-1-1-1"})
         self.assertEqual(self.git("rev-parse", "agent/issue-1-7"), self.checked[1])
         self.assertEqual(self.git("rev-parse", f"{self.checked[1]}~1"), self.start)
         message = self.git("log", "-1", "--format=%B", self.checked[1])
