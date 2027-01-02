@@ -53,7 +53,10 @@ const GLASS_AWARE_COMPONENT_ALLOWLIST = new Map([
 ]);
 
 const isStandardComponentSource = (file) => file.startsWith("crates/ui/");
-const isComponentOrFramework = (file) => isStandardComponentSource(file) || file.startsWith("crates/gpui/");
+const isComponentOrFramework = (file) =>
+  isStandardComponentSource(file) ||
+  file.startsWith("crates/background_image/") ||
+  file.startsWith("crates/gpui/");
 
 function offsetsOf(text, pattern) {
   const offsets = [];
