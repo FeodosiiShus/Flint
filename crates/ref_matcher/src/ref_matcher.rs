@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
 use std::ops::Range;
 
 const MAX_CAMEL_HUMP_MATCHING_LENGTH: usize = 100;
@@ -44,13 +52,13 @@ const RUSSIAN_TO_ENGLISH_LAYOUT: [(char, char); 33] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Matching {
+pub enum Matching {
     None,
     Partial,
     Full,
 }
 
-pub(crate) fn classify(fragments: Option<&[Range<usize>]>) -> Matching {
+pub fn classify(fragments: Option<&[Range<usize>]>) -> Matching {
     match fragments {
         None => Matching::None,
         Some([only]) if only.start == 0 => Matching::Full,
@@ -58,12 +66,12 @@ pub(crate) fn classify(fragments: Option<&[Range<usize>]>) -> Matching {
     }
 }
 
-pub(crate) struct BranchesTreeMatcher {
+pub struct BranchesTreeMatcher {
     matchers: Vec<LayoutFixingMatcher>,
 }
 
 impl BranchesTreeMatcher {
-    pub(crate) fn new(raw_pattern: &str) -> Self {
+    pub fn new(raw_pattern: &str) -> Self {
         let words: Vec<&str> = if raw_pattern.trim().is_empty() {
             vec![""]
         } else {
@@ -81,7 +89,7 @@ impl BranchesTreeMatcher {
         }
     }
 
-    pub(crate) fn match_fragments(&self, name: &str) -> Option<Vec<Range<usize>>> {
+    pub fn match_fragments(&self, name: &str) -> Option<Vec<Range<usize>>> {
         let name: Vec<char> = name.chars().collect();
         let mut best: Option<(usize, Vec<Range<usize>>)> = None;
         for matcher in &self.matchers {
@@ -99,7 +107,7 @@ impl BranchesTreeMatcher {
         best.map(|(_, fragments)| fragments)
     }
 
-    pub(crate) fn matching_degree(&self, name: &str, fragments: Option<&[Range<usize>]>) -> i32 {
+    pub fn matching_degree(&self, name: &str, fragments: Option<&[Range<usize>]>) -> i32 {
         if let [matcher] = self.matchers.as_slice() {
             let name: Vec<char> = name.chars().collect();
             let degree = matcher.matching_degree(&name, false, fragments);
@@ -112,7 +120,7 @@ impl BranchesTreeMatcher {
         }
     }
 
-    pub(crate) fn degree_of(&self, name: &str) -> i32 {
+    pub fn degree_of(&self, name: &str) -> i32 {
         let fragments = self.match_fragments(name);
         self.matching_degree(name, fragments.as_deref())
     }
@@ -120,24 +128,24 @@ impl BranchesTreeMatcher {
 
 /// The matcher of IntelliJ's branches popup, which matches the whole query as one `*pattern`
 /// instead of splitting it into words, so a space works as a wildcard.
-pub(crate) struct QueryMatcher {
+pub struct QueryMatcher {
     matcher: LayoutFixingMatcher,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NameMatch {
-    pub(crate) degree: i32,
-    pub(crate) fragments: Vec<Range<usize>>,
+pub struct NameMatch {
+    pub degree: i32,
+    pub fragments: Vec<Range<usize>>,
 }
 
 impl QueryMatcher {
-    pub(crate) fn new(query: &str) -> Self {
+    pub fn new(query: &str) -> Self {
         Self {
             matcher: LayoutFixingMatcher::new(&format!("*{}", query.trim())),
         }
     }
 
-    pub(crate) fn match_name(&self, name: &str) -> Option<NameMatch> {
+    pub fn match_name(&self, name: &str) -> Option<NameMatch> {
         let name: Vec<char> = name.chars().collect();
         let fragments = self.matcher.match_fragments(&name)?;
         let degree = self.matcher.matching_degree(&name, false, Some(&fragments));

@@ -4636,6 +4636,7 @@ dependencies = [
  "project",
  "proptest",
  "rand 0.9.5",
+ "ref_matcher",
  "regex",
  "release_channel",
  "schemars 1.2.3",
@@ -10778,6 +10779,10 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "ref_matcher"
+version = "0.1.0"
 
 [[package]]
 name = "refineable"

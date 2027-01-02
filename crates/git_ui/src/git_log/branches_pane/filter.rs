@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use collections::{HashMap, HashSet};
 use gpui::{Context, SharedString, Task, Window};
+use ref_matcher::{BranchesTreeMatcher, Matching};
 use ui::prelude::*;
 
 use super::model::{self, Node, RowMatch, TreeRow};
 use super::{BranchesPane, FILTER_DEBOUNCE};
-use crate::ref_matcher::{BranchesTreeMatcher, Matching};
 
 pub(super) const BACKGROUND_FILTER_THRESHOLD: usize = 1_000;
 

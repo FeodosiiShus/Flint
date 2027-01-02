@@ -10,9 +10,9 @@ use std::sync::atomic::{self, AtomicBool};
 use collections::{HashMap, HashSet};
 use git::repository::{Branch, Tag, Upstream};
 use gpui::SharedString;
+use ref_matcher::QueryMatcher;
 
 use crate::branch_refs::RefTarget;
-use crate::ref_matcher::QueryMatcher;
 
 const MAX_RECENT_BRANCHES: usize = 5;
 const CLEAR_FILTER_QUERY: &str = "/";

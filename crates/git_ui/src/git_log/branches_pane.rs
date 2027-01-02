@@ -21,6 +21,7 @@ use gpui::{
     Window, actions, anchored, deferred, px, uniform_list,
 };
 use project::git_store::{Repository, RepositoryEvent};
+use ref_matcher::Matching;
 use ui::{
     ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton, IconButtonShape, ListItem,
     LoadingGate, PopoverMenu, Spinner, Tooltip, prelude::*,
@@ -39,7 +40,6 @@ use crate::branch_refs::{RefKind, RefTarget};
 use crate::branches_popup::ref_menu::{self, MenuContext, MenuRunner};
 use crate::branches_popup::state::{self, PopupState, SavedPopupStates};
 use crate::branches_popup::tree;
-use crate::ref_matcher::Matching;
 use crate::remote_output::{RemoteAction, format_output};
 
 actions!(

@@ -1,0 +1,16 @@
+[package]
+name = "ref_matcher"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 1
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/ref_matcher.rs"
+doctest = false
