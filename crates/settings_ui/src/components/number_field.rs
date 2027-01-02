@@ -181,15 +181,15 @@ macro_rules! impl_numeric_stepper_nonzero_int {
     ($nonzero:ty, $inner:ty) => {
         impl NumberFieldType for $nonzero {
             fn default_step() -> Self {
-                <$nonzero>::new(1).unwrap()
+                <$nonzero>::new(1).expect("1 is nonzero")
             }
 
             fn large_step() -> Self {
-                <$nonzero>::new(10).unwrap()
+                <$nonzero>::new(10).expect("10 is nonzero")
             }
 
             fn small_step() -> Self {
-                <$nonzero>::new(1).unwrap()
+                <$nonzero>::new(1).expect("1 is nonzero")
             }
 
             fn min_value() -> Self {
@@ -202,12 +202,12 @@ macro_rules! impl_numeric_stepper_nonzero_int {
 
             fn saturating_add(self, rhs: Self) -> Self {
                 let result = self.get().saturating_add(rhs.get());
-                <$nonzero>::new(result.max(1)).unwrap()
+                <$nonzero>::new(result.max(1)).expect("max(1) is nonzero")
             }
 
             fn saturating_sub(self, rhs: Self) -> Self {
                 let result = self.get().saturating_sub(rhs.get()).max(1);
-                <$nonzero>::new(result).unwrap()
+                <$nonzero>::new(result).expect("max(1) is nonzero")
             }
         }
     };

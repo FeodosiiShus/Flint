@@ -20,19 +20,23 @@ impl EnumVariantDropdown {
     pub fn new<T>(
         id: impl Into<ElementId>,
         current_value: T,
-        variants: &'static [T],
-        labels: &'static [&'static str],
         on_change: impl Fn(T, &mut ui::Window, &mut App) + 'static,
     ) -> Self
     where
         T: strum::VariantArray + strum::VariantNames + Copy + PartialEq + Send + Sync + 'static,
     {
+        let variants = <T as strum::VariantArray>::VARIANTS;
+        let labels = <T as strum::VariantNames>::VARIANTS;
         let selected_index = variants
             .iter()
             .position(|v| *v == current_value)
             .unwrap_or(0);
         Self::new_indexed(id, selected_index, labels, move |index, window, cx| {
-            on_change(variants[index], window, cx)
+            if let Some(variant) = variants.get(index).copied() {
+                on_change(variant, window, cx);
+            } else {
+                log::warn!("enum variant dropdown selection index {index} has no matching variant");
+            }
         })
     }
 
@@ -81,7 +85,10 @@ impl EnumVariantDropdown {
 
 impl RenderOnce for EnumVariantDropdown {
     fn render(self, window: &mut ui::Window, cx: &mut ui::App) -> impl gpui::IntoElement {
-        let current_value_label = self.labels[self.selected_index];
+        let Some(current_value_label) = self.labels.get(self.selected_index).copied() else {
+            log::error!("dropdown selection {} has no label", self.selected_index);
+            return gpui::div().into_any_element();
+        };
         let selected_index = self.selected_index;
         let labels = self.labels;
         let should_do_title_case = self.should_do_title_case;

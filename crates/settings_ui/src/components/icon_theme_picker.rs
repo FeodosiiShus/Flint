@@ -133,7 +133,7 @@ impl PickerDelegate for IconThemePickerDelegate {
         } else {
             matches
                 .iter()
-                .position(|m| icon_themes[m.candidate_id] == current_theme)
+                .position(|m| icon_themes.get(m.candidate_id) == Some(&current_theme))
                 .unwrap_or(0)
         };
 

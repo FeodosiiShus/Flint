@@ -57,9 +57,9 @@ use zed_actions::{
 
 use crate::components::{SettingsActionLink, SettingsSectionHeader, text_field_a11y_state};
 use field_controls::{
-    ScopeTrigger, render_checkbox, render_dropdown, render_editable_number_field,
-    render_font_picker, render_icon_theme_picker, render_picker_trigger, render_text_field,
-    render_theme_picker,
+    FieldRenderContext, ScopeTrigger, render_checkbox, render_dropdown,
+    render_editable_number_field, render_font_picker, render_icon_theme_picker,
+    render_picker_trigger, render_text_field, render_theme_picker,
 };
 use search_index::{
     SearchDocument, SearchIndex, SearchKeyLUTEntry, query_terms, search_match_positions,
@@ -335,11 +335,13 @@ impl SettingFieldRenderer {
                     .get_value_from_file(settings_file.to_settings(), field.pick);
                 let is_checked = value.copied().unwrap_or(false);
                 let control = render_checkbox(
-                    field,
-                    settings_file.clone(),
-                    metadata,
-                    item.title,
-                    item.description,
+                    FieldRenderContext {
+                        field,
+                        file: settings_file.clone(),
+                        metadata,
+                        title: item.title,
+                        description: item.description,
+                    },
                     window,
                     cx,
                 );
@@ -372,15 +374,7 @@ impl SettingFieldRenderer {
 
     fn add_basic_renderer<T: 'static>(
         &mut self,
-        render_control: impl Fn(
-            SettingField<T>,
-            SettingsUiFile,
-            Option<&SettingsFieldMetadata>,
-            &'static str,
-            &'static str,
-            &mut Window,
-            &mut App,
-        ) -> AnyElement
+        render_control: impl for<'a> Fn(FieldRenderContext<'a, T>, &mut Window, &mut App) -> AnyElement
         + 'static,
     ) -> &mut Self {
         self.add_control_renderer(render_control)
@@ -388,15 +382,7 @@ impl SettingFieldRenderer {
 
     fn add_control_renderer<T: 'static>(
         &mut self,
-        render_control: impl Fn(
-            SettingField<T>,
-            SettingsUiFile,
-            Option<&SettingsFieldMetadata>,
-            &'static str,
-            &'static str,
-            &mut Window,
-            &mut App,
-        ) -> AnyElement
+        render_control: impl for<'a> Fn(FieldRenderContext<'a, T>, &mut Window, &mut App) -> AnyElement
         + 'static,
     ) -> &mut Self {
         self.add_renderer(
@@ -410,11 +396,13 @@ impl SettingFieldRenderer {
                   window: &mut Window,
                   cx: &mut Context<SettingsWindow>| {
                 let control = render_control(
-                    field,
-                    settings_file.clone(),
-                    metadata,
-                    item.title,
-                    item.description,
+                    FieldRenderContext {
+                        field,
+                        file: settings_file.clone(),
+                        metadata,
+                        title: item.title,
+                        description: item.description,
+                    },
                     window,
                     cx,
                 );

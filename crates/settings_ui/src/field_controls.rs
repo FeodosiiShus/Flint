@@ -6,38 +6,42 @@ use crate::components::{
 use ui::Switch;
 use util::ResultExt as _;
 
-pub(super) fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
-    metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+pub(super) struct FieldRenderContext<'a, T: 'static> {
+    pub(super) field: SettingField<T>,
+    pub(super) file: SettingsUiFile,
+    pub(super) metadata: Option<&'a SettingsFieldMetadata>,
+    pub(super) title: &'static str,
+    pub(super) description: &'static str,
+}
+
+pub(super) fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone + 'static>(
+    context: FieldRenderContext<T>,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, initial_text) =
-        SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let (_, initial_text) = SettingsStore::global(cx)
+        .get_value_from_file(context.file.to_settings(), context.field.pick);
     let initial_text = initial_text
         .filter(|text| !text.as_ref().is_empty())
         .map(|text| text.as_ref().to_string());
 
     // The JSON path uniquely identifies the setting this field edits, making
     // it a stable, collision-free element ID within the page.
-    SettingsInputField::new(field.json_path.unwrap_or("settings-text-field"))
+    SettingsInputField::new(context.field.json_path.unwrap_or("settings-text-field"))
         .tab_index(0)
-        .aria_label(title)
-        .when(!description.is_empty(), |editor| {
-            editor.aria_description(description)
+        .aria_label(context.title)
+        .when(!context.description.is_empty(), |editor| {
+            editor.aria_description(context.description)
         })
         .when_some(initial_text, |editor, text| editor.with_initial_text(text))
         .when_some(
-            metadata.and_then(|metadata| metadata.placeholder),
+            context.metadata.and_then(|metadata| metadata.placeholder),
             |editor, placeholder| editor.with_placeholder(placeholder),
         )
         .on_confirm({
             move |new_text, window, cx| {
-                update_settings_file(file.clone(), window, cx, move |settings, app| {
-                    (field.write)(settings, new_text.map(Into::into), app);
+                update_settings_file(context.file.clone(), window, cx, move |settings, app| {
+                    (context.field.write)(settings, new_text.map(Into::into), app);
                 })
                 .log_err(); // todo(settings_ui) don't log err
             }
@@ -45,16 +49,13 @@ pub(super) fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Cl
         .into_any_element()
 }
 
-pub(super) fn render_checkbox<B: Into<bool> + From<bool> + Copy>(
-    field: SettingField<B>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+pub(super) fn render_checkbox<B: Into<bool> + From<bool> + Copy + 'static>(
+    context: FieldRenderContext<B>,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let (_, value) = SettingsStore::global(cx)
+        .get_value_from_file(context.file.to_settings(), context.field.pick);
     let is_checked: bool = value.copied().unwrap_or(false.into()).into();
     let toggle_state = if is_checked {
         ToggleState::Selected
@@ -67,14 +68,14 @@ pub(super) fn render_checkbox<B: Into<bool> + From<bool> + Copy>(
         .child(
             Switch::new("toggle_button", toggle_state)
                 .tab_index(0isize)
-                .aria_label(title)
-                .when(!description.is_empty(), |this| {
-                    this.aria_description(description)
+                .aria_label(context.title)
+                .when(!context.description.is_empty(), |this| {
+                    this.aria_description(context.description)
                 })
                 .on_click(move |state, window, cx| {
                     let new_value = *state == ToggleState::Selected;
-                    update_settings_file(file.clone(), window, cx, move |settings, app| {
-                        (field.write)(settings, Some(new_value.into()), app);
+                    update_settings_file(context.file.clone(), window, cx, move |settings, app| {
+                        (context.field.write)(settings, Some(new_value.into()), app);
                     })
                     .log_err(); // todo(settings_ui) don't log err
                 }),
@@ -83,19 +84,18 @@ pub(super) fn render_checkbox<B: Into<bool> + From<bool> + Copy>(
 }
 
 pub(super) fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+    context: FieldRenderContext<T>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let (_, value) = SettingsStore::global(cx)
+        .get_value_from_file(context.file.to_settings(), context.field.pick);
     let value = value.copied();
-    let default_value = (field.pick)(SettingsStore::global(cx).raw_default_settings()).copied();
+    let default_value =
+        (context.field.pick)(SettingsStore::global(cx).raw_default_settings()).copied();
 
-    let id = field
+    let id = context
+        .field
         .json_path
         .map(|p| format!("numeric_stepper_{}", p))
         .unwrap_or_else(|| "numeric_stepper".to_string());
@@ -105,15 +105,15 @@ pub(super) fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
         .start_value(default_value.unwrap_or_else(T::min_value))
         .mode(NumberFieldMode::Edit, cx)
         .tab_index(0_isize)
-        .aria_label(title)
-        .when(!description.is_empty(), |this| {
-            this.aria_description(description)
+        .aria_label(context.title)
+        .when(!context.description.is_empty(), |this| {
+            this.aria_description(context.description)
         })
         .on_change({
             move |value, window, cx| {
                 let value = *value;
-                update_settings_file(file.clone(), window, cx, move |settings, app| {
-                    (field.write)(settings, Some(value), app);
+                update_settings_file(context.file.clone(), window, cx, move |settings, app| {
+                    (context.field.write)(settings, Some(value), app);
                 })
                 .log_err(); // todo(settings_ui) don't log err
             }
@@ -122,41 +122,41 @@ pub(super) fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
 }
 
 pub(super) fn render_dropdown<T>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
-    metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+    context: FieldRenderContext<T>,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement
 where
     T: strum::VariantArray + strum::VariantNames + Copy + PartialEq + Send + Sync + 'static,
 {
-    let variants = || -> &'static [T] { <T as strum::VariantArray>::VARIANTS };
-    let labels = || -> &'static [&'static str] { <T as strum::VariantNames>::VARIANTS };
-    let should_do_titlecase = metadata
+    let variants = <T as strum::VariantArray>::VARIANTS;
+    let should_do_titlecase = context
+        .metadata
         .and_then(|metadata| metadata.should_do_titlecase)
         .unwrap_or(true);
 
-    let (_, current_value) =
-        SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
-    let current_value = current_value.copied().unwrap_or(variants()[0]);
+    let (_, current_value) = SettingsStore::global(cx)
+        .get_value_from_file(context.file.to_settings(), context.field.pick);
+    let Some(default_value) = variants.first().copied() else {
+        log::error!("dropdown setting `{}` has no variants", context.title);
+        return div().into_any_element();
+    };
+    let current_value = current_value.copied().unwrap_or(default_value);
 
-    EnumVariantDropdown::new("dropdown", current_value, variants(), labels(), {
+    EnumVariantDropdown::new("dropdown", current_value, {
         move |value, window, cx| {
             if value == current_value {
                 return;
             }
-            update_settings_file(file.clone(), window, cx, move |settings, app| {
-                (field.write)(settings, Some(value), app);
+            update_settings_file(context.file.clone(), window, cx, move |settings, app| {
+                (context.field.write)(settings, Some(value), app);
             })
             .log_err(); // todo(settings_ui) don't log err
         }
     })
-    .aria_label(title)
-    .when(!description.is_empty(), |this| {
-        this.aria_description(description)
+    .aria_label(context.title)
+    .when(!context.description.is_empty(), |this| {
+        this.aria_description(context.description)
     })
     .tab_index(0)
     .title_case(should_do_titlecase)
@@ -229,16 +229,12 @@ pub(super) fn render_picker_trigger<M: gpui::ManagedView>(
 }
 
 pub(super) fn render_font_picker(
-    field: SettingField<settings::FontFamilyName>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+    context: FieldRenderContext<settings::FontFamilyName>,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let current_value = SettingsStore::global(cx)
-        .get_value_from_file(file.to_settings(), field.pick)
+        .get_value_from_file(context.file.to_settings(), context.field.pick)
         .1
         .cloned()
         .map_or_else(|| SharedString::default(), |value| value.into_gpui());
@@ -248,12 +244,12 @@ pub(super) fn render_font_picker(
         .trigger(render_picker_trigger(
             "font_family_picker_trigger",
             current_value.clone(),
-            title,
-            description,
+            context.title,
+            context.description,
             &handle,
         ))
         .menu(move |window, cx| {
-            let file = file.clone();
+            let file = context.file.clone();
             let current_value = current_value.clone();
 
             Some(cx.new(move |cx| {
@@ -261,7 +257,11 @@ pub(super) fn render_font_picker(
                     current_value,
                     move |font_name, window, cx| {
                         update_settings_file(file.clone(), window, cx, move |settings, app| {
-                            (field.write)(settings, Some(font_name.to_string().into()), app);
+                            (context.field.write)(
+                                settings,
+                                Some(font_name.to_string().into()),
+                                app,
+                            );
                         })
                         .log_err(); // todo(settings_ui) don't log err
                     },
@@ -277,15 +277,12 @@ pub(super) fn render_font_picker(
 }
 
 pub(super) fn render_theme_picker(
-    field: SettingField<settings::ThemeName>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+    context: FieldRenderContext<settings::ThemeName>,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let (_, value) = SettingsStore::global(cx)
+        .get_value_from_file(context.file.to_settings(), context.field.pick);
     let current_value = value
         .cloned()
         .map(|theme_name| theme_name.0.into())
@@ -296,19 +293,19 @@ pub(super) fn render_theme_picker(
         .trigger(render_picker_trigger(
             "theme_picker_trigger",
             current_value.clone(),
-            title,
-            description,
+            context.title,
+            context.description,
             &handle,
         ))
         .menu(move |window, cx| {
             Some(cx.new(|cx| {
-                let file = file.clone();
+                let file = context.file.clone();
                 let current_value = current_value.clone();
                 theme_picker(
                     current_value,
                     move |theme_name, window, cx| {
                         update_settings_file(file.clone(), window, cx, move |settings, app| {
-                            (field.write)(
+                            (context.field.write)(
                                 settings,
                                 Some(settings::ThemeName(theme_name.into())),
                                 app,
@@ -328,15 +325,12 @@ pub(super) fn render_theme_picker(
 }
 
 pub(super) fn render_icon_theme_picker(
-    field: SettingField<settings::IconThemeName>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+    context: FieldRenderContext<settings::IconThemeName>,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let (_, value) = SettingsStore::global(cx)
+        .get_value_from_file(context.file.to_settings(), context.field.pick);
     let current_value = value
         .cloned()
         .map(|theme_name| theme_name.0.into())
@@ -347,19 +341,19 @@ pub(super) fn render_icon_theme_picker(
         .trigger(render_picker_trigger(
             "icon_theme_picker_trigger",
             current_value.clone(),
-            title,
-            description,
+            context.title,
+            context.description,
             &handle,
         ))
         .menu(move |window, cx| {
             Some(cx.new(|cx| {
-                let file = file.clone();
+                let file = context.file.clone();
                 let current_value = current_value.clone();
                 icon_theme_picker(
                     current_value,
                     move |theme_name, window, cx| {
                         update_settings_file(file.clone(), window, cx, move |settings, app| {
-                            (field.write)(
+                            (context.field.write)(
                                 settings,
                                 Some(settings::IconThemeName(theme_name.into())),
                                 app,

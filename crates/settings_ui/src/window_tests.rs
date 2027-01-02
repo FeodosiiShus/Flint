@@ -690,11 +690,13 @@ impl Render for KeepFileHistoryRow {
             });
         assert!(shown, "the window lists the setting");
         div().size_full().child(render_checkbox(
-            field,
-            SettingsUiFile::User,
-            None,
-            "Keep File History",
-            "",
+            crate::field_controls::FieldRenderContext {
+                field,
+                file: SettingsUiFile::User,
+                metadata: None,
+                title: "Keep File History",
+                description: "",
+            },
             window,
             cx,
         ))

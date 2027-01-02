@@ -196,3 +196,20 @@ fn test_settings_texts_name_flint(cx: &mut gpui::TestAppContext) {
         .collect::<Vec<_>>();
     assert!(naming_upstream.is_empty(), "{naming_upstream:#?}");
 }
+
+#[test]
+fn concat_sections_tolerates_sections_growing_between_passes() {
+    let mut calls = 0;
+    let mut section = || {
+        calls += 1;
+        if calls == 2 {
+            vec!["Раздел", "😀"]
+        } else {
+            vec!["Раздел"]
+        }
+    };
+
+    let sections = concat_sections!(section());
+
+    assert_eq!(sections.as_ref(), &["Раздел", "😀"][..]);
+}
