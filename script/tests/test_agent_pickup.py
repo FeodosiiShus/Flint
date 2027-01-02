@@ -69,7 +69,7 @@ if "DELETE" in arguments:
     print("[]")
 elif "/workflows/agent-task.yml/runs?" in path:
     status = re.search("status=([a-z_]+)", path)[1]
-    page = {"workflow_runs": [{"id": int(key)} for key, run in state["runs"].items() if run["status"] == status]}
+    page = {"workflow_runs": [{"id": int(key), "run_attempt": run.get("run_attempt", 1)} for key, run in state["runs"].items() if run["status"] == status]}
     print(json.dumps([page] if "--slurp" in arguments else page))
 elif "/artifacts" in path:
     run = state["runs"][re.search("runs/([0-9]+)/", path)[1]]

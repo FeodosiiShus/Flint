@@ -11,6 +11,8 @@ was started by hand holds.
 
 A run says which issues it holds with an artifact of that name, which `choose` and `hand` give as the
 output record. It counts as long as the run hasn't completed, so a run that ends frees its places by itself.
+`choose` records before any approval is used up, and `take` then names those that did start, in the output
+claimed. That second record, also an empty one, stands for the first. Without it every chosen issue counts.
 
 Runs of this job never overlap: the workflow puts them into one concurrency group.
 """
@@ -27,6 +29,7 @@ MOST = 2
 # The same limit as in the job "Plan".
 MOST_BYTES = 128000
 RECORD = re.compile("agent-holds-(auto|hand)((?:-[0-9]+)+)")
+CLAIMED = re.compile("agent-claimed((?:-[0-9]+)*)")
 # The statuses of a run that hasn't completed, in the order in which a run passes through them, so that one
 # that moves on while they are read is found by a later one.
 RUNNING = ("requested", "waiting", "pending", "queued", "in_progress")
@@ -88,21 +91,33 @@ def record(kind, issues):
     output("record", name)
 
 
+def records_of(names, run_attempt):
+    """What the records of one run say it holds, as (kind, issue)."""
+    claimed = [found[1] for name in names if (found := CLAIMED.fullmatch(name))]
+    # A run that was made again keeps the records of its earlier attempt, which say nothing about this one.
+    final = claimed and run_attempt == 1
+    held = {("auto", issue) for claim in claimed if final for issue in claim.split("-") if issue}
+    for name in names:
+        if (found := RECORD.fullmatch(name)) and not (final and found[1] == "auto"):
+            held.update((found[1], issue) for issue in found[2].lstrip("-").split("-"))
+    return held
+
+
 def held():
     """The issues that other runs hold: all of them, and those that were picked up."""
     repository = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
     busy, picked_up, runs = set(), set(), set()
     for status in RUNNING:
         pages = gh("--paginate", "--slurp", f"{repository}/workflows/agent-task.yml/runs?status={status}&per_page=100")
-        runs |= {run["id"] for page in pages for run in page["workflow_runs"]}
-    for run in runs - {int(os.environ["GITHUB_RUN_ID"])}:
+        runs |= {(run["id"], run["run_attempt"]) for page in pages for run in page["workflow_runs"]}
+    own = int(os.environ["GITHUB_RUN_ID"])
+    for run, attempt in {found for found in runs if found[0] != own}:
         pages = gh("--paginate", "--slurp", f"{repository}/runs/{run}/artifacts?per_page=100")
-        for artifact in (artifact for page in pages for artifact in page["artifacts"]):
-            if found := RECORD.fullmatch(artifact["name"]):
-                issues = found[2].lstrip("-").split("-")
-                busy.update(issues)
-                if found[1] == "auto":
-                    picked_up.update(issues)
+        names = [artifact["name"] for page in pages for artifact in page["artifacts"]]
+        for kind, issue in records_of(names, attempt):
+            busy.add(issue)
+            if kind == "auto":
+                picked_up.add(issue)
     return busy, picked_up
 
 
@@ -164,6 +179,9 @@ def take():
         else:
             say(f"::warning::#{number} doesn't start, as its label couldn't be taken off. If it is gone, put it on again. "
                 f"{removed.stderr.strip()}")
+    name = "-".join(["agent-claimed", *taken])
+    temporary("claimed").write_text(name)
+    output("claimed", name)
     output("issues", " ".join(taken))
     # One line, and as short as it can be: the outputs of a job end at 1 MB.
     output("texts", json.dumps(taken, ensure_ascii=False, separators=(",", ":")))

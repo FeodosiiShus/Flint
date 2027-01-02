@@ -138,6 +138,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: script/agent-pickup take
 
+      # Still in this job, so that the next pickup reads it. A task that didn't start gives up its place.
+      - name: Say which of them started
+        if: steps.take.outputs.claimed != ''
+        # Without it every chosen issue counts, which starts too few and never too many.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.take.outputs.claimed }}
+          path: ${{ runner.temp }}/claimed
+          retention-days: 3
+          overwrite: true
+
   plan:
     name: Plan
     needs: pick
