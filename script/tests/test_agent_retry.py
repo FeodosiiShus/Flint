@@ -180,7 +180,7 @@ class AgentRetryTest(unittest.TestCase):
                 [*SHELLS["bash"], str(self.root / "step.sh")], cwd=SCRIPT_DIRECTORY.parent, capture_output=True, text=True,
                 timeout=60, env=dict(
                     os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(self.root),
-                    GITHUB_REPOSITORY="someone/flint", GITHUB_REPOSITORY_OWNER="someone", GITHUB_RUN_ID=RUN,
+                    GITHUB_REPOSITORY="someone/flint", GITHUB_REPOSITORY_OWNER="someone", GITHUB_RUN_ID=RUN, GITHUB_RUN_ATTEMPT="1",
                     GITHUB_SERVER_URL="https://github.invalid", GITHUB_OUTPUT=str(output),
                     GITHUB_STEP_SUMMARY=str(self.summary), RETRY_SECONDS="0", **environment))
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
@@ -267,7 +267,9 @@ esac
         self.assertTrue(evaluate(judge["if"], context))
         context = self.run_steps(self.round, "judge", context)
         said = self.job_outputs(self.round, "judge", context)
-        published = {"result": what.result, "branch": BRANCH if what.result else "", "commit": "abc", "checks": "77"}
+        produced = inputs["round"] + ("b" if inputs["again"] and not inputs["publish_only"] else "")
+        published = {"result": what.result, "branch": BRANCH if what.result else "", "commit": "abc", "checks": "77",
+                     "artifact": f"agent-task-issue-12-{produced}-1" if what.result else ""}
         context["jobs"] = {"publish": {"outputs": published}, "judge": {"outputs": said}}
         outputs = self.round["true"]["workflow_call"]["outputs"]
         return {key: resolve(value["value"], context) for key, value in outputs.items()}
@@ -362,15 +364,19 @@ esac
     def test_a_task_has_one_retry_and_not_one_per_round(self):
         self.run_task([FETCH_FAILS, EXHAUSTED, FETCH_FAILS])
         self.assertEqual(self.names(), ["Round 1", "Round 1b", "Round 2"])
-        self.assertEqual(self.started[2][1]["before"], "1b")
+        self.assertEqual(self.started[2][1]["before"], "agent-task-issue-12-1b-1")
         self.assertEqual(self.stops(), 1)
 
     def test_the_second_round_is_retried_with_what_the_first_left(self):
         self.run_task([EXHAUSTED, Round(result="", work=("failure", FETCH)), Round()])
         self.assertEqual(self.names(), ["Round 1", "Round 2", "Round 2b"])
         again = self.started[2][1]
-        self.assertEqual((again["round"], again["before"], again["ref"]), ("2", "1", BRANCH))
+        self.assertEqual((again["round"], again["before"], again["ref"]), ("2", "agent-task-issue-12-1-1", BRANCH))
         self.assertEqual(self.merged, ["Merge"])
+
+    def test_the_blocked_upload_of_another_attempt_does_not_count(self):
+        self.run_task([Round(result="failure", artifacts=["blocked-issue-12-1-2"]), Round()])
+        self.assertEqual((self.names(), self.stops()), (["Round 1", "Round 2"], 0))
 
     def test_nothing_else_is_retried(self):
         pushed = dict(result="failure")

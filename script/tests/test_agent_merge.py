@@ -192,9 +192,12 @@ class RoundThatPassedTest(unittest.TestCase):
         shell = next((shell for shell in (step.get("shell"), *defaults) if shell), None)
         # A step without a condition of its own is skipped once one before it failed.
         self.assertEqual([later.get("if") for later in job["steps"][index + 1:]], [None, None])
+        # Without a name, actions/download-artifact fetches every artifact of the run.
+        self.assertEqual(job["steps"][index + 1]["with"]["name"], "${{ steps.passed.outputs.artifact }}")
+        self.assertEqual(workflow["jobs"]["merge_again"]["steps"][index + 1]["with"]["name"], "${{ steps.passed.outputs.artifact }}")
         # A skipped job has no outputs.
         rounds = [
-            {"result": result, "round": str(number), "branch": f"agent/issue-12-{number}"} if result else {}
+            {"result": result, "artifact": f"agent-task-issue-12-{number}-1", "branch": f"agent/issue-12-{number}"} if result else {}
             for number, result in enumerate(results, 1)]
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -219,7 +222,7 @@ class RoundThatPassedTest(unittest.TestCase):
             with self.subTest(results):
                 result, outputs = self.find(*results)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"round={number}", outputs)
+                self.assertIn(f"artifact=agent-task-issue-12-{number}-1", outputs)
                 self.assertIn(f"branch=agent/issue-12-{number}", outputs)
 
 
