@@ -195,7 +195,8 @@ The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https:
 - Documentation runs nothing, also inside a crate. A Markdown file that the code includes counts like code, or for the crate's own checks if it is only the crate's documentation.
 - The settings of the audit and of the formatter run only that check.
 - Changes to the checks themselves, to the toolchain or to build profiles run every check and test. So does starting the workflow by hand. A change of `checks.yml` or `run-checks.yml` alone measures nothing.
-- The tests of the scripts run every time, in [`script-tests.yml`](../.github/workflows/script-tests.yml). A change of that file alone runs no Rust tests.
+- The tests of the scripts, in [`script-tests.yml`](../.github/workflows/script-tests.yml), run unless only code of crates and files below `assets/` changed that they don't read.
+- A job of [`run-checks.yml`](../.github/workflows/run-checks.yml) that changed repeats only its own checks. What every job shares, or a job that `ci-plan` doesn't know, repeats everything.
 
 At most eight full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Pull requests that change nothing the larger checks depend on don't wait. Closing a pull request cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
 

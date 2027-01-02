@@ -4,6 +4,11 @@ name: Script tests
 # no Rust tests: script/ci-plan runs them all after a change of checks.yml.
 on:
   workflow_call:
+    inputs:
+      key:
+        description: The digest of what the tests read, see script/ci-plan
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -40,3 +45,13 @@ jobs:
         env:
           AGENT_SCRUB_TEST: "1"
         run: python3 -B -m unittest discover --start-directory script/tests
+
+      # So that the next push of the pull request doesn't run them for the same inputs.
+      - name: Note that they passed
+        run: echo passed > "${RUNNER_TEMP}/scripts-passed"
+
+      - name: Keep that note
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/scripts-passed
+          key: passed-scripts-${{ inputs.key }}

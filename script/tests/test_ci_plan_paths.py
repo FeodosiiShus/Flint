@@ -1,27 +1,11 @@
 """Keeps the lists of script/ci-plan complete: a file that a crate reads from outside its own
 folder has to retest that crate."""
 
-import re
 import unittest
-from pathlib import Path, PurePosixPath
 
 from script_loader import load_script
 
 ci_plan = load_script("ci-plan")
-
-STRING = r'"((?:[^"\\\n]|\\.)*)"'
-MANIFEST_DIRECTORY = r'(?:env!|env::var)\(\s*"CARGO_MANIFEST_DIR"\s*\)'
-# A file that is included, from the folder of the source or from the one of the crate.
-INCLUDE = re.compile(rf"\binclude(?:_str|_bytes)?!\s*\(\s*{STRING}")
-# A path that starts at the folder of the crate, up to the end of the statement.
-FROM_MANIFEST = re.compile(rf"{MANIFEST_DIRECTORY}(?P<rest>[^;]*)")
-EMBEDDED = re.compile(rf"\b(?:crate_relative|folder)\s*=\s*{STRING}")
-# The argument of a macro such as `bindgen!`, from the folder of the crate.
-MACRO_PATH = re.compile(r'\bpath:\s*"(\.\./(?:[^"\\\n]|\\.)*)"')
-COMMENT_LINE = re.compile(r"^[ \t]*//.*$", re.MULTILINE)
-# Build scripts run in the folder of their crate.
-BUILD_SCRIPT_PATH = re.compile(r'"(\.\./(?:[^"\\\n]|\\.)*)"')
-PATH_STEP = re.compile(rf"\.(?P<parent>parent)\(\)|(?:\.join\(\s*|,\s*)(?:{STRING}|(?P<other>\w))")
 
 # Where a path goes on with a name that is only known when the program runs: the folders below it
 # that are really read. Everything else counts as read as a whole.
@@ -46,39 +30,6 @@ NARROWED = {
 }
 # The build output, which isn't part of the repository.
 OUTPUT_PREFIX = "target"
-
-
-def normalized(base: str, *parts: str) -> str:
-    resolved: list[str] = []
-    for part in (base, *parts):
-        for name in PurePosixPath(part.lstrip("/")).parts:
-            if name == "..":
-                if resolved:
-                    resolved.pop()
-            elif name != ".":
-                resolved.append(name)
-    return "/".join(resolved) or "."
-
-
-def paths_in(text: str, source: str, crate: str) -> set[str]:
-    """The repository paths that the source names, as far as they are literals."""
-    text = COMMENT_LINE.sub("", text)
-    found = {normalized(crate, path[1]) for path in MACRO_PATH.finditer(text)}
-    for include in INCLUDE.finditer(text):
-        found.add(normalized(PurePosixPath(source).parent.as_posix(), include[1]))
-    for start in FROM_MANIFEST.finditer(text):
-        parts: list[str] = []
-        for step in PATH_STEP.finditer(start["rest"]):
-            if step["other"]:
-                break
-            parts.append(".." if step["parent"] else step[2])
-        if parts:
-            found.add(normalized(crate, *parts))
-    for embedded in EMBEDDED.finditer(text):
-        found.add(normalized(crate, embedded[1]))
-    if PurePosixPath(source).name == "build.rs":
-        found.update(normalized(crate, path[1]) for path in BUILD_SCRIPT_PATH.finditer(text))
-    return found
 
 
 class OutsidePathTest(unittest.TestCase):
@@ -112,7 +63,7 @@ class OutsidePathTest(unittest.TestCase):
             text = (ci_plan.REPOSITORY_ROOT / source).read_text(errors="replace")
             outside = {
                 target
-                for target in paths_in(text, source, crate)
+                for target in ci_plan.paths_in(text, source, crate)
                 if target != crate and not target.startswith((f"{crate}/", OUTPUT_PREFIX))
             }
             if not outside:
@@ -141,7 +92,7 @@ class OutsidePathTest(unittest.TestCase):
 
 class PathTest(unittest.TestCase):
     def found(self, text, source="crates/a/src/deep/b.rs"):
-        return paths_in(text, source, "crates/a")
+        return ci_plan.paths_in(text, source, "crates/a")
 
     def test_the_ways_to_name_a_file(self):
         for text, path in (

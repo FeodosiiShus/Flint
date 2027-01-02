@@ -1032,7 +1032,6 @@ class ScriptTestsPlanTest(PlanTest):
             ("crates/engine/Cargo.toml", "\n[package.metadata.changed]\n"),
             ("crates/engine/clippy.toml", "x"),
             ("crates/engine/AGENTS.md", "x"),
-            ("crates/performance_checks/benches/x.rs", "x"),
             ("unknown.bin", "x"),
             ("crates/engine/src/lib.rs", ""),
             ("crates/engine/src/gears.rs", 'const A: &str = include_str!("../../../docs/guide.md");\n'),
@@ -1042,6 +1041,9 @@ class ScriptTestsPlanTest(PlanTest):
                 self.write(path, (file.read_text() if file.exists() else "") + content)
                 self.assertTrue(self.wanted())
                 self.base = self.snapshot()
+
+    def test_the_scenarios_of_the_measurements_are_read(self):
+        self.assertTrue(self.base.script_tests_may_read("crates/performance_checks/benches/x.rs"))
 
     def test_the_workflows_run_the_script_tests_when_the_plan_wants_them(self):
         checks = (ci_plan.REPOSITORY_ROOT / ".github/workflows/checks.yml").read_text()
