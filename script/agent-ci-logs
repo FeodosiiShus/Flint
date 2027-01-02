@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# What the failed checks of a commit say, for the next round of "Agent task": one log per job into the
+# folder. A job without a log and without annotations is named in unavailable.md, which script/agent-task
+# tells apart from a mistake in the code.
+#
+# Usage: script/agent-ci-logs <commit> <folder>
+set -euo pipefail
+
+commit="$1"
+folder="$2"
+repository="repos/${GITHUB_REPOSITORY}"
+
+# Asks again when GitHub doesn't answer. Writes what the last try said.
+asked() {
+    local attempt answer
+    for attempt in 1 2 3; do
+        if answer="$("$@" < /dev/null)"; then
+            if [ -n "$answer" ]; then printf '%s\n' "$answer"; fi
+            return
+        fi
+        if [ "$attempt" != 3 ]; then sleep "${RETRY_SECONDS:-10}"; fi
+    done
+    return 1
+}
+
+unavailable() {
+    mkdir -p "$folder"
+    echo "- $1" >> "${folder}/unavailable.md"
+}
+
+if ! runs="$(asked gh run list --workflow checks.yml --commit "$commit" --limit 10 \
+    --json databaseId,status,conclusion --jq '.[] | "\(.databaseId) \(.status) \(.conclusion)"')"; then
+    unavailable "the list of the checks of ${commit}: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions"
+    exit 0
+fi
+
+# GitHub also lists runs that never started, and one that was stopped counts as cancelled. The newest
+# comes first. "Checks result" only repeats that another job failed.
+failed=""
+run=""
+while read -r run status conclusion; do
+    if [ -z "$run" ]; then continue; fi
+    failed="$(asked gh run view "$run" --json jobs --jq '
+        .jobs[] | select(.conclusion == "failure" and .name != "Checks result") | "\(.databaseId) \(.name)"')" || {
+        unavailable "the jobs of run ${run}: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${run}"
+        break
+    }
+    # Nothing older than a success counts.
+    if [ -n "$failed" ] || [ "${status} ${conclusion}" = "completed success" ]; then break; fi
+done <<< "$runs"
+
+while read -r job name; do
+    if [ -z "$job" ]; then continue; fi
+    mkdir -p "$folder"
+    log="${folder}/${name//\//-}.log"
+    # "gh run view --log-failed" refuses as long as another job of the run isn't done.
+    if said="$(asked gh api "${repository}/actions/jobs/${job}/logs")" && [ -n "$said" ]; then
+        sed -E 's/^(\xEF\xBB\xBF)?[0-9]{4}-\S+Z //' <<< "$said" > "$log"
+        continue
+    fi
+    echo "::warning::The log of the failed check \"${name}\" can't be read."
+    said="$(asked gh api "${repository}/check-runs/${job}/annotations" \
+        --jq '.[] | select(.annotation_level == "failure") | "\(.path):\(.start_line): \(.message)"' |
+        grep -v 'Process completed with exit code' || true)"
+    if [ -n "$said" ]; then
+        printf 'The log of this job could not be read. Its annotations:\n%s\n' "$said" > "$log"
+    else
+        unavailable "${name}: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${run}/job/${job}"
+    fi
+done <<< "$failed"

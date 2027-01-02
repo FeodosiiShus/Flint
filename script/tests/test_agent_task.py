@@ -391,6 +391,7 @@ class AgentTaskTest(unittest.TestCase):
             (work / "checks").mkdir(exist_ok=True)
             (work / "checks" / f"{name}.log").write_text(log)
         for name, text in (left or {}).items():
+            (work / name).parent.mkdir(exist_ok=True)
             (work / name).write_text(text)
         if message:
             (work / "inbox").mkdir()
@@ -709,6 +710,22 @@ class AgentTaskTest(unittest.TestCase):
                     self.assertIn(told, self.prompts["fix"])
                     self.assertIn(told, self.prompts["reviewfixes"], "it judges whether that is solved")
                     self.assertIn("the answer of the fix", self.prompts["reviewfixes"])
+
+    def test_a_failed_check_without_a_readable_log_starts_no_blind_fix(self):
+        unread = {"checks/unavailable.md": "- Dylint: https://example.invalid/job/22 🙂\n"}
+        result, stages, _ = self.run_task(GO_ON="true", left=dict(unread))
+        self.assertEqual(stages, [], result.stderr)
+        self.assertEqual(self.left["verdict"], "STOPPED\n")
+        self.assertIn("https://example.invalid/job/22 🙂", self.left["history.md"])
+        # Something else to fix makes a fix worth it, which hears about the job too.
+        for name, arguments in (
+            ("a finding of the review", {"left": unread | {"review.md": "FAIL\nthe finding of before\n"}}),
+            ("another log", {"left": unread, "logs": {"Clippy": "error[E0425]: cannot find `a`\n"}}),
+        ):
+            with self.subTest(name):
+                result, stages, _ = self.run_task(GO_ON="true", **arguments)
+                self.assertEqual(stages[0], "fix", result.stderr)
+        self.assertIn("https://example.invalid/job/22", self.prompts["fix"])
 
     def test_a_branch_that_nobody_reviewed_whole_is_reviewed_whole_after_its_first_fix(self):
         red = {"Clippy": "error[E0425]: cannot find `a`\n"}

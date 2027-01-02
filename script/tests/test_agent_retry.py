@@ -8,6 +8,7 @@ with a stand-in for gh. What a round of the model would leave behind is given by
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -203,6 +204,9 @@ esac
 """)
         step = next(step for step in self.round["jobs"]["work"]["steps"] if step.get("name") == "Write down the task")
         log = self.root / "agent-task/checks/Tests - editor.log"
+        # The step before this one fetches the scripts of the workflow.
+        (self.root / "pipeline/script").mkdir(parents=True)
+        shutil.copy2(SCRIPT_DIRECTORY / "agent-ci-logs", self.root / "pipeline/script/agent-ci-logs")
         for gone, expected in (("", "error: меню 🙂\n  at a 5Z b\n"), ("yes", None)):
             with self.subTest(gone=gone):
                 log.unlink(missing_ok=True)

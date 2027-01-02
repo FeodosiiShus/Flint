@@ -7,6 +7,7 @@ what this expects, and gets the value that GitHub would give it.
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -117,6 +118,9 @@ class AgentSnapshotTest(unittest.TestCase):
         """The step "Write down the task" of a round: what it did, and the task that the model gets."""
         runner = self.root / "runner"
         (runner / "agent-task").mkdir(parents=True, exist_ok=True)
+        # The step before this one fetches the scripts of the workflow.
+        (runner / "pipeline/script").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SCRIPT_DIRECTORY / "agent-ci-logs", runner / "pipeline/script/agent-ci-logs")
         (runner / "task.md").unlink(missing_ok=True)
         ran = self.run_step(
             self.round, "work", "Write down the task",
