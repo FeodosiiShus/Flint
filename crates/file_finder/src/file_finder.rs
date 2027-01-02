@@ -1,9 +1,13 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #[cfg(test)]
 mod file_finder_tests;
+#[cfg(test)]
+mod file_finder_unicode_tests;
 mod labels;
 #[cfg(test)]
 mod multi_select_tests;
+mod path_component_slice;
+pub(crate) use path_component_slice::PathComponentSlice;
 
 use futures::future::join_all;
 pub use open_path_prompt::OpenPathDelegate;
@@ -29,7 +33,7 @@ use std::{
     borrow::Cow,
     cmp,
     ops::{Range, RangeInclusive},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{self, AtomicBool},
@@ -889,17 +893,14 @@ pub enum Event {
 #[derive(Debug, Clone)]
 pub struct FileSearchQuery {
     raw_query: String,
-    file_query_end: Option<usize>,
+    file_query: Option<String>,
     path_position: PathWithPosition,
     line_range: Option<RangeInclusive<u32>>,
 }
 
 impl FileSearchQuery {
     pub fn path_query(&self) -> &str {
-        match self.file_query_end {
-            Some(file_path_end) => &self.raw_query[..file_path_end],
-            None => &self.raw_query,
-        }
+        self.file_query.as_deref().unwrap_or(&self.raw_query)
     }
 
     pub fn selection_range(&self, buffer_snapshot: &BufferSnapshot) -> Option<Range<Point>> {
@@ -919,14 +920,15 @@ pub fn parse_file_search_query(raw_query: &str) -> FileSearchQuery {
 
     if let Some((path_query, start_line, end_line)) = parse_line_range_query(&raw_query) {
         let path_query = path_query.to_owned();
+        let path_position = PathWithPosition {
+            path: PathBuf::from(&path_query),
+            row: Some(start_line),
+            column: None,
+        };
         return FileSearchQuery {
             raw_query,
-            file_query_end: Some(path_query.len()),
-            path_position: PathWithPosition {
-                path: PathBuf::from(&path_query),
-                row: Some(start_line),
-                column: None,
-            },
+            file_query: Some(path_query),
+            path_position,
             line_range: end_line.map(|end| start_line..=end),
         };
     }
@@ -934,15 +936,15 @@ pub fn parse_file_search_query(raw_query: &str) -> FileSearchQuery {
     let path_position = PathWithPosition::parse_str(&raw_query);
     let path_str = path_position.path.to_str();
     let path_trimmed = path_str.unwrap_or(&raw_query).trim_end_matches(':');
-    let file_query_end = if path_trimmed == raw_query {
+    let file_query = if path_trimmed == raw_query {
         None
     } else {
-        path_str.map(str::len)
+        path_str.map(str::to_owned)
     };
 
     FileSearchQuery {
         raw_query,
-        file_query_end,
+        file_query,
         path_position,
         line_range: None,
     }
@@ -990,6 +992,73 @@ fn buffer_range_for_line_range(
 }
 
 impl FileFinderDelegate {
+    fn normalized_query<'a>(&self, raw_query: &'a str, cx: &App) -> &'a str {
+        if let Some(stripped) = raw_query
+            .strip_prefix("./")
+            .or_else(|| raw_query.strip_prefix(".\\"))
+        {
+            return stripped;
+        }
+        let Some((root, stripped)) = root_path_prefix(raw_query) else {
+            return raw_query;
+        };
+        let root_path = RelPath::from_unix_str(root)
+            .expect("single component root path is a valid relative path");
+        let root_absent = self
+            .workspace
+            .upgrade()
+            .into_iter()
+            .flat_map(|workspace| workspace.read(cx).worktrees(cx))
+            .all(|worktree| {
+                worktree
+                    .read(cx)
+                    .entry_for_path(root_path)
+                    .is_none_or(|entry| !entry.is_dir())
+            });
+        if root_absent { stripped } else { raw_query }
+    }
+
+    fn update_matches_for_empty_query(&mut self, cx: &mut Context<Picker<Self>>) {
+        // if there was no query before, and we already have some (history) matches
+        // there's no need to update anything, since nothing has changed.
+        // We also want to populate matches set from history entries on the first update.
+        if self.latest_search_query.is_some() || self.first_update {
+            let project = self.project.read(cx);
+
+            self.latest_search_id = post_inc(&mut self.search_count);
+            self.latest_search_query = None;
+            self.matches = Matches {
+                separate_history: self.separate_history,
+                ..Matches::default()
+            };
+            let path_style = self.project.read(cx).path_style(cx);
+
+            self.matches.push_new_matches(
+                project.worktree_store(),
+                cx,
+                self.history_items.iter().filter(|history_item| {
+                    project
+                        .worktree_for_id(history_item.project.worktree_id, cx)
+                        .is_some()
+                        || project.is_local()
+                }),
+                self.currently_opened_path.as_ref(),
+                None,
+                None.into_iter(),
+                false,
+                path_style,
+            );
+
+            self.first_update = false;
+            self.selected_index = 0;
+        }
+        self.prepend_selected_matches();
+        self.refresh_match_ignored(cx);
+        cx.notify();
+        self.search_in_flight
+            .store(false, atomic::Ordering::Release);
+    }
+
     fn new(
         file_finder: WeakEntity<FileFinder>,
         workspace: WeakEntity<Workspace>,
@@ -1616,15 +1685,19 @@ pub fn path_match_labels(
     path_positions.retain(|idx| *idx < full_path.len());
 
     debug_assert!(
-        file_name_positions
-            .iter()
-            .all(|ix| file_name[*ix..].chars().next().is_some()),
+        file_name_positions.iter().all(|ix| {
+            file_name
+                .get(*ix..)
+                .is_some_and(|suffix| suffix.chars().next().is_some())
+        }),
         "invalid file name positions {file_name:?} {file_name_positions:?}"
     );
     debug_assert!(
-        path_positions
-            .iter()
-            .all(|ix| full_path[*ix..].chars().next().is_some()),
+        path_positions.iter().all(|ix| {
+            full_path
+                .get(*ix..)
+                .is_some_and(|suffix| suffix.chars().next().is_some())
+        }),
         "invalid path positions {full_path:?} {path_positions:?}"
     );
 
@@ -1722,7 +1795,6 @@ impl PickerDelegate for FileFinderDelegate {
         Vec::new()
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(
         &mut self,
         raw_query: String,
@@ -1730,69 +1802,10 @@ impl PickerDelegate for FileFinderDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let raw_query = raw_query.trim();
-
-        let raw_query = match &raw_query.get(0..2) {
-            Some(".\\" | "./") => &raw_query[2..],
-            Some(prefix @ ("a\\" | "a/" | "b\\" | "b/")) => {
-                if self
-                    .workspace
-                    .upgrade()
-                    .into_iter()
-                    .flat_map(|workspace| workspace.read(cx).worktrees(cx))
-                    .all(|worktree| {
-                        worktree
-                            .read(cx)
-                            .entry_for_path(RelPath::from_unix_str(prefix.split_at(1).0).unwrap())
-                            .is_none_or(|entry| !entry.is_dir())
-                    })
-                {
-                    &raw_query[2..]
-                } else {
-                    raw_query
-                }
-            }
-            _ => raw_query,
-        };
+        let raw_query = self.normalized_query(raw_query, cx);
 
         if raw_query.is_empty() {
-            // if there was no query before, and we already have some (history) matches
-            // there's no need to update anything, since nothing has changed.
-            // We also want to populate matches set from history entries on the first update.
-            if self.latest_search_query.is_some() || self.first_update {
-                let project = self.project.read(cx);
-
-                self.latest_search_id = post_inc(&mut self.search_count);
-                self.latest_search_query = None;
-                self.matches = Matches {
-                    separate_history: self.separate_history,
-                    ..Matches::default()
-                };
-                let path_style = self.project.read(cx).path_style(cx);
-
-                self.matches.push_new_matches(
-                    project.worktree_store(),
-                    cx,
-                    self.history_items.iter().filter(|history_item| {
-                        project
-                            .worktree_for_id(history_item.project.worktree_id, cx)
-                            .is_some()
-                            || project.is_local()
-                    }),
-                    self.currently_opened_path.as_ref(),
-                    None,
-                    None.into_iter(),
-                    false,
-                    path_style,
-                );
-
-                self.first_update = false;
-                self.selected_index = 0;
-            }
-            self.prepend_selected_matches();
-            self.refresh_match_ignored(cx);
-            cx.notify();
-            self.search_in_flight
-                .store(false, atomic::Ordering::Release);
+            self.update_matches_for_empty_query(cx);
             Task::ready(())
         } else {
             let query = parse_file_search_query(raw_query);
@@ -2068,120 +2081,11 @@ impl FileFinderDelegate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PathComponentSlice<'a> {
-    path: Cow<'a, Path>,
-    path_str: Cow<'a, str>,
-    component_ranges: Vec<(Component<'a>, Range<usize>)>,
-}
-
-impl<'a> PathComponentSlice<'a> {
-    fn new(path: &'a str) -> Self {
-        let trimmed_path = Path::new(path).components().as_path().as_os_str();
-        let mut component_ranges = Vec::new();
-        let mut components = Path::new(trimmed_path).components();
-        let len = trimmed_path.as_encoded_bytes().len();
-        let mut pos = 0;
-        while let Some(component) = components.next() {
-            component_ranges.push((component, pos..0));
-            pos = len - components.as_path().as_os_str().as_encoded_bytes().len();
-        }
-        for ((_, range), ancestor) in component_ranges
-            .iter_mut()
-            .rev()
-            .zip(Path::new(trimmed_path).ancestors())
-        {
-            range.end = ancestor.as_os_str().as_encoded_bytes().len();
-        }
-        Self {
-            path: Cow::Borrowed(Path::new(path)),
-            path_str: Cow::Borrowed(path),
-            component_ranges,
-        }
-    }
-
-    fn elision_range(&self, budget: usize, matches: &[usize]) -> Option<Range<usize>> {
-        let eligible_range = {
-            assert!(matches.is_sorted());
-            let mut matches = matches.iter().copied().peekable();
-            let mut longest: Option<Range<usize>> = None;
-            let mut cur = 0..0;
-            let mut seen_normal = false;
-            for (i, (component, range)) in self.component_ranges.iter().enumerate() {
-                let is_normal = matches!(component, Component::Normal(_));
-                let is_first_normal = is_normal && !seen_normal;
-                seen_normal |= is_normal;
-                let is_last = i == self.component_ranges.len() - 1;
-                let contains_match = matches.peek().is_some_and(|mat| range.contains(mat));
-                if contains_match {
-                    matches.next();
-                }
-                if is_first_normal || is_last || !is_normal || contains_match {
-                    if longest
-                        .as_ref()
-                        .is_none_or(|old| old.end - old.start <= cur.end - cur.start)
-                    {
-                        longest = Some(cur);
-                    }
-                    cur = i + 1..i + 1;
-                } else {
-                    cur.end = i + 1;
-                }
-            }
-            if longest
-                .as_ref()
-                .is_none_or(|old| old.end - old.start <= cur.end - cur.start)
-            {
-                longest = Some(cur);
-            }
-            longest
-        };
-
-        let eligible_range = eligible_range?;
-        assert!(eligible_range.start <= eligible_range.end);
-        if eligible_range.is_empty() {
-            return None;
-        }
-
-        let elided_range: Range<usize> = {
-            let byte_range = self.component_ranges[eligible_range.start].1.start
-                ..self.component_ranges[eligible_range.end - 1].1.end;
-            let midpoint = self.path_str.len() / 2;
-            let distance_from_start = byte_range.start.abs_diff(midpoint);
-            let distance_from_end = byte_range.end.abs_diff(midpoint);
-            let pick_from_end = distance_from_start > distance_from_end;
-            let mut len_with_elision = self.path_str.len();
-            let mut i = eligible_range.start;
-            while i < eligible_range.end {
-                let x = if pick_from_end {
-                    eligible_range.end - i + eligible_range.start - 1
-                } else {
-                    i
-                };
-                len_with_elision -= self.component_ranges[x]
-                    .0
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .len()
-                    + 1;
-                if len_with_elision <= budget {
-                    break;
-                }
-                i += 1;
-            }
-            if len_with_elision > budget {
-                return None;
-            } else if pick_from_end {
-                let x = eligible_range.end - i + eligible_range.start - 1;
-                x..eligible_range.end
-            } else {
-                let x = i;
-                eligible_range.start..x + 1
-            }
-        };
-
-        let byte_range = self.component_ranges[elided_range.start].1.start
-            ..self.component_ranges[elided_range.end - 1].1.end;
-        Some(byte_range)
-    }
+fn root_path_prefix(raw_query: &str) -> Option<(&'static str, &str)> {
+    const PREFIXES: [(&str, &str); 4] = [("a\\", "a"), ("a/", "a"), ("b\\", "b"), ("b/", "b")];
+    PREFIXES.iter().find_map(|(prefix, root)| {
+        raw_query
+            .strip_prefix(prefix)
+            .map(|stripped| (*root, stripped))
+    })
 }
