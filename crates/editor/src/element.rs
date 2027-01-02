@@ -85,6 +85,7 @@ use multi_buffer::{
     MultiBufferRow, MultiBufferSnapshot, RowInfo, ToOffset,
 };
 
+use apca_contrast::ensure_minimum_contrast;
 use project::{
     debugger::breakpoint_store::{Breakpoint, BreakpointSessionState},
     project_settings::ProjectSettings,
@@ -109,7 +110,6 @@ use sum_tree::Bias;
 use text::{BufferId, ToPoint as _};
 use theme::{ActiveTheme, Appearance, PlayerColor};
 use theme_settings::BufferLineHeight;
-use ui::utils::ensure_minimum_contrast;
 use ui::{POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar, separator_color};
 use unicode_segmentation::UnicodeSegmentation;
 use util::{ResultExt, debug_panic};

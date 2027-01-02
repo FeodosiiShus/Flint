@@ -20,6 +20,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+apca_contrast.workspace = true
 async-recursion.workspace = true
 breadcrumbs.workspace = true
 collections.workspace = true
