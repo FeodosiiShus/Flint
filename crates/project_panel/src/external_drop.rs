@@ -74,7 +74,7 @@ async fn run_external_drop(
     this: WeakEntity<ProjectPanel>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let open_file_after_drop = match drop.open_file_path.clone() {
+    let open_file_after_drop = match drop.open_file_path.take() {
         Some(path) => cx.background_spawn(async move { path.is_file() }).await,
         None => false,
     };

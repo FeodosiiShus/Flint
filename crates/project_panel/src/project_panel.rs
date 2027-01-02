@@ -6717,8 +6717,8 @@ fn disambiguated_file_name(stem: &str, extension: Option<&str>, ix: usize) -> (S
         disambiguation_len += extra_disambiguation.len();
         new_file_name.push_str(&extra_disambiguation);
     }
-    if let Some(extension) = extension.as_ref() {
-        new_file_name.push_str(".");
+    if let Some(extension) = extension {
+        new_file_name.push('.');
         new_file_name.push_str(extension);
     }
 
@@ -6833,9 +6833,7 @@ fn apply_processing_filename(
         return;
     };
     let position = position + 1;
-    let all_components = ancestors.ancestors.len();
-
-    let prefix_components = all_components.saturating_sub(position);
+    let prefix_components = ancestors.ancestors.len().saturating_sub(position);
     let suffix_components = position.checked_sub(1);
     let mut previous_components = Path::new(&details.filename).components();
     let mut new_path = previous_components
@@ -6850,9 +6848,9 @@ fn apply_processing_filename(
     if suffix_components.is_some() {
         new_path.push(previous_components);
     }
-    if let Some(str) = new_path.to_str() {
+    if let Some(text) = new_path.to_str() {
         details.filename.clear();
-        details.filename.push_str(str);
+        details.filename.push_str(text);
     }
 }
 

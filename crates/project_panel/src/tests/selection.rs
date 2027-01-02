@@ -77,18 +77,29 @@ async fn the_active_indent_guide_is_that_of_the_selected_folder(cx: &mut TestApp
 #[gpui::test]
 async fn inverted_selection_range_does_not_panic(cx: &mut TestAppContext) {
     let (panel, _workspace, cx) = panel_with_folder(cx).await;
+    let entry_count = panel.read_with(cx, |panel, _| {
+        panel
+            .state
+            .visible_entries
+            .iter()
+            .map(|visible| visible.entries.len())
+            .sum::<usize>()
+    });
+    let inverted_range = entry_count..entry_count.saturating_sub(1);
+    assert!(
+        inverted_range.start > inverted_range.end,
+        "the range derived from the panel entries is inverted"
+    );
     let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         panel.read_with(cx, |panel, _| {
-            panel.state.selections_in_range(3..1).collect::<Vec<_>>()
+            panel
+                .state
+                .selections_in_range(inverted_range)
+                .collect::<Vec<_>>()
         })
     }));
     assert!(
-        selected.is_ok(),
-        "an inverted selection range must not panic"
+        matches!(&selected, Ok(selected) if selected.is_empty()),
+        "an inverted selection range selects nothing and must not panic"
     );
-    let selected = match selected {
-        Ok(selected) => selected,
-        Err(_) => Vec::new(),
-    };
-    assert!(selected.is_empty(), "an inverted range selects nothing");
 }

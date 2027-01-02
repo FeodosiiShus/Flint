@@ -118,7 +118,7 @@ impl VisibleEntriesBuilder {
         entry_iter: &mut GitTraversal<'a>,
         entry: GitEntryRef<'a>,
     ) -> bool {
-        if !(self.hide_root && Some(entry.entry) == worktree.snapshot.root_entry()) {
+        if !self.hide_root || Some(entry.entry) != worktree.snapshot.root_entry() {
             return false;
         }
         if worktree.new_entry_parent_id == Some(entry.id) {
@@ -171,17 +171,16 @@ impl VisibleEntriesBuilder {
         self.temporary_unfolded_pending_state
             .as_ref()
             .and_then(|state| {
-                if state.previously_focused_leaf_entry.worktree_id == worktree.snapshot.id()
-                    && state.previously_focused_leaf_entry.entry_id == entry.id
-                {
-                    worktree
-                        .auto_folded_ancestors
-                        .iter()
-                        .rev()
-                        .position(|id| *id == state.temporarily_unfolded_active_entry_id)
-                } else {
-                    None
-                }
+                (state.previously_focused_leaf_entry.worktree_id == worktree.snapshot.id()
+                    && state.previously_focused_leaf_entry.entry_id == entry.id)
+                    .then(|| {
+                        worktree
+                            .auto_folded_ancestors
+                            .iter()
+                            .rev()
+                            .position(|id| *id == state.temporarily_unfolded_active_entry_id)
+                    })
+                    .flatten()
             })
             .unwrap_or_else(|| {
                 self.old_ancestors
@@ -236,23 +235,19 @@ impl VisibleEntriesBuilder {
         entry: GitEntryRef,
     ) -> Option<(usize, usize)> {
         if Some(entry.entry) == worktree.snapshot.root_entry() {
-            let worktree_abs_path = worktree.snapshot.abs_path();
-            let Some(path_name) = worktree_abs_path.file_name() else {
-                return None;
-            };
-            return Some((0, path_name.to_string_lossy().chars().count()));
+            let name = worktree.snapshot.abs_path().file_name()?;
+            return Some((0, name.to_string_lossy().chars().count()));
         }
         if entry.is_file() {
-            let Some(path_name) = entry
+            let name = entry
                 .path
                 .file_name()
                 .with_context(|| format!("Non-root entry has no file name: {entry:?}"))
-                .log_err()
-            else {
-                return None;
-            };
-            let depth = entry.path.ancestors().count().saturating_sub(1);
-            return Some((depth, path_name.chars().count()));
+                .log_err()?;
+            return Some((
+                entry.path.ancestors().count().saturating_sub(1),
+                name.chars().count(),
+            ));
         }
         let path = self.folded_display_path(worktree, entry);
         let depth = path.components().count();
