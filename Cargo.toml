@@ -79,6 +79,7 @@ members = [
     "crates/message_code_blocks",
     "crates/migrator",
     "crates/modal_layer",
+    "crates/modeline",
     "crates/multi_buffer",
     "crates/net",
     "crates/node_runtime",
@@ -242,6 +243,7 @@ mermaid_render = { path = "crates/mermaid_render" }
 message_code_blocks = { path = "crates/message_code_blocks" }
 migrator = { path = "crates/migrator" }
 modal_layer = { path = "crates/modal_layer" }
+modeline = { path = "crates/modeline" }
 multi_buffer = { path = "crates/multi_buffer" }
 net = { path = "crates/net" }
 node_runtime = { path = "crates/node_runtime" }

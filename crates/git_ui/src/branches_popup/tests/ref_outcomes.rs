@@ -148,6 +148,59 @@ fn assert_modal_open<V: ModalView + 'static>(fixture: &mut GitFixture) -> bool {
     })
 }
 
+// ---- Search --------------------------------------------------------------------
+
+#[gpui::test]
+async fn a_branch_that_arrives_while_the_query_is_typed_shows_its_row(cx: &mut TestAppContext) {
+    let (mut fixture, root) = popup_with_base(cx).await;
+    fixture.open_in_modal_layer();
+    fixture.wait_for_snapshot_branch("main").await;
+    fixture.set_query("feature/login");
+    assert!(
+        fixture.rows().iter().all(|row| !row.contains("ref:login")),
+        "no branch matches yet: {:?}",
+        fixture.rows()
+    );
+
+    git(&root, &["branch", "feature/login"]).await;
+    fixture.wait_for_snapshot_branch("feature/login").await;
+    fixture.fixture.cx.run_until_parked();
+
+    assert!(
+        fixture.rows().iter().any(|row| row.ends_with("ref:login")),
+        "the branch that arrived while searching shows its row: {:?}",
+        fixture.rows()
+    );
+}
+
+#[gpui::test]
+async fn collapsing_a_search_result_folder_keeps_it_closed(cx: &mut TestAppContext) {
+    let (mut fixture, root) = popup_with_base(cx).await;
+    git(&root, &["branch", "feature/login"]).await;
+    fixture.wait_for_snapshot_branch("feature/login").await;
+    fixture.reload().await;
+    fixture.open_in_modal_layer();
+    fixture.set_query("feature/login");
+    fixture.wait_for_query_rows("feature/login").await;
+    fixture.select_row("  folder:feature:open");
+    fixture.press_enter();
+    fixture.fixture.cx.run_until_parked();
+
+    assert!(
+        fixture
+            .rows()
+            .iter()
+            .any(|row| row == "  folder:feature:closed"),
+        "the explicitly collapsed folder stays closed: {:?}",
+        fixture.rows()
+    );
+    assert!(
+        fixture.rows().iter().all(|row| !row.ends_with("ref:login")),
+        "the collapsed folder hides its branch again: {:?}",
+        fixture.rows()
+    );
+}
+
 // ---- Push ----------------------------------------------------------------------
 
 #[gpui::test]

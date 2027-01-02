@@ -676,7 +676,6 @@ impl BranchesDelegate {
             return;
         }
         self.reveal_pending = false;
-        self.revealed.clear();
         let current = self.data.current_branch.clone();
         let previous = self.previous_local_branch().map(SharedString::from);
         for name in [current, previous].into_iter().flatten() {
@@ -855,7 +854,7 @@ impl BranchesDelegate {
         self.pack_if_requested(window, cx);
     }
 
-    fn rebuild_rows(&mut self, matched: Option<MatchedRefs>, reveal_matches: bool, cx: &App) {
+    fn rebuild_rows(&mut self, matched: Option<MatchedRefs>, query_changed: bool, cx: &App) {
         let Some(mut matched) = matched.filter(|_| self.repository.is_some()) else {
             self.rows.clear();
             self.filtered_leaves.clear();
@@ -867,7 +866,7 @@ impl BranchesDelegate {
             .then(|| repositories.iter().find(|choice| choice.is_active))
             .flatten()
             .map(|choice| choice.name.clone());
-        self.filtered_leaves.clear();
+        let previous_leaves = std::mem::take(&mut self.filtered_leaves);
         if is_filtering(&self.query) {
             let all_rows = self.popup_rows(
                 matched.rows(&HashSet::default(), true),
@@ -879,7 +878,7 @@ impl BranchesDelegate {
                 .filter(|row| row.is_selectable_while_filtering())
                 .filter_map(PopupRow::key)
                 .collect();
-            if reveal_matches {
+            if query_changed || self.filtered_leaves != previous_leaves {
                 self.reveal_for_query(&all_rows);
             }
         }

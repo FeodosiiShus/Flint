@@ -50,6 +50,7 @@ language_core.workspace = true
 itertools.workspace = true
 log.workspace = true
 lsp.workspace = true
+modeline.workspace = true
 parking_lot.workspace = true
 postage.workspace = true
 rand = { workspace = true, optional = true }

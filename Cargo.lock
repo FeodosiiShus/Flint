@@ -6398,6 +6398,7 @@ dependencies = [
  "language_core",
  "log",
  "lsp",
+ "modeline",
  "parking_lot",
  "postage",
  "pretty_assertions",
@@ -7780,6 +7781,15 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "ui",
+]
+
+[[package]]
+name = "modeline"
+version = "0.1.0"
+dependencies = [
+ "indoc",
+ "pretty_assertions",
+ "regex",
 ]
 
 [[package]]
@@ -10058,6 +10068,7 @@ dependencies = [
  "log",
  "lsp",
  "markdown",
+ "modeline",
  "node_runtime",
  "parking_lot",
  "path",
