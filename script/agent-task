@@ -470,6 +470,43 @@ failed_checks() {
     rm -f "$plain"
 }
 
+# The folder with what CI says about exactly this code, or nothing.
+ci_of_this_code() {
+    if [ -n "$candidate" ]; then
+        echo "${AGENT_TASK_WORK}/ci/${candidate}"
+    elif [ "${GO_ON:-false}" = "true" ] && [ -s "${AGENT_TASK_WORK}/start" ] &&
+        git diff --cached --quiet "$(cat "${AGENT_TASK_WORK}/start")"; then
+        # The logs of the round before.
+        echo "${AGENT_TASK_WORK}/checks"
+    fi
+}
+
+# The tests that a log of CI names as failed.
+failed_tests() {
+    sed -E 's/(\x1b|\^\[)\[[0-9;]*m//g' "$1" |
+        sed -nE 's/^ +(FAIL|TIMEOUT) \[[^]]*\] +(\([ 0-9/]+\) +)?(.*)$/\3/p; s/^FAILED ([^ ]+).*/\1/p' | sort -u
+}
+
+# only_red_tests <folder of CI>: all that CI found wrong is tests that ran and failed. A linter, Clippy and a
+# build that fails name no test, and none of them fails by chance.
+only_red_tests() {
+    local log
+    if [ -z "$1" ] || [ -s "$1/unavailable.md" ] || ! compgen -G "$1/*.log" > /dev/null; then return 1; fi
+    for log in "$1/"*.log; do
+        case "${log##*/}" in "Checks - Tests"* | "Test the scripts - "*) ;; *) return 1 ;; esac
+        if [ -z "$(failed_tests "$log")" ]; then return 1; fi
+    done
+}
+
+# One line for each of these tests, with the job of CI that ran it.
+red_tests_with_jobs() {
+    local log name where
+    for log in "$1/"*.log; do
+        where="$(cat "${log%.log}.url" 2> /dev/null || echo "the job $(basename "$log" .log)")"
+        failed_tests "$log" | while IFS= read -r name; do printf -- '- `%s`: %s\n' "$name" "$where"; done
+    done
+}
+
 # CI failed, and there is nothing that a fix could go by: neither a log nor a finding of a review or a conflict.
 nothing_to_go_by() {
     [ -s "${AGENT_TASK_WORK}/checks/unavailable.md" ] && [ ! -s "${AGENT_TASK_WORK}/conflicts" ] &&
@@ -791,7 +828,8 @@ stop_for_far_over() {
 # Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
 # reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
 check() {
-    local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes whole=""
+    local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes whole="" red_in="" reason
+    unrelated=""
     if [ -z "$1" ] || ! reviewed_whole; then whole=1; fi
     found="$(quick_checks)"
     rm -f "$corrected"
@@ -853,6 +891,15 @@ $(head -c 300000 "$change")"
 
 Lines in the whole change that you have to judge one by one: do they hide an error or get around a check?
 $(suspicious)"
+    # Another fix could not change what CI says about code that no fix changes.
+    if [ -n "$1" ] && [ "$(git write-tree)" = "$1" ] && [ -z "$found" ] && only_red_tests "$(ci_of_this_code)"; then
+        red_in="$(ci_of_this_code)"
+        changes+="
+
+The fix changed no file, and CI is red for exactly this code. All it found are these tests, the logs are in ${red_in}:
+$(red_tests_with_jobs "$red_in")
+If you answer PASS and you are sure that this change can't break any of them, add a line that begins with \"Unrelated: \" and says why. With any doubt leave that line out."
+    fi
     # A change passed although the writer had left out the main part of the task and said so here.
     if [ -s "$summary" ]; then
         changes+=$'\n\nWhat the writer says about the change. It proves nothing. Look only for a part of the task that it calls missing, switched off or not ready:\n'"$(head -c 20000 "$summary")"
@@ -865,6 +912,10 @@ $(suspicious)"
     else
         review_change "$changes" fixes
     fi
+    if [ -n "$red_in" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then
+        if [ -n "$whole" ]; then reason=task; else reason=fixes; fi
+        unrelated="$(sed -n 's/^Unrelated: *//p' "${AGENT_TASK_WORK}/review-${reason}.md" 2> /dev/null | tail -n 1)"
+    fi
     wait "$building" || true
     found="$(printf '%s\n\n%s' "$found" "$(cat "${AGENT_TASK_WORK}/build-errors")")"
     if [ -n "$found" ]; then
@@ -874,6 +925,14 @@ $(suspicious)"
     if ! grep -q '^ *Starting ' "${AGENT_TASK_WORK}/suite.log" 2> /dev/null; then kill "$testing" 2> /dev/null || true; fi
     wait "$testing" || true
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
+    # Anything that was found on this machine is for another fix.
+    if [ -n "${found//[[:space:]]/}" ] || [ -s "$corrected" ]; then unrelated=""; fi
+    if [ -n "$unrelated" ]; then
+        printf '\n### A test fails that the change doesn'"'"'t break\n\n%s\nThe reviewer: %s\n' \
+            "$(red_tests_with_jobs "$red_in")" "$unrelated" >> "$history"
+        echo UNRELATED > "${AGENT_TASK_WORK}/verdict"
+        return
+    fi
     # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
     # CI says about the lints of the old one is out of date.
     if [ -s "$corrected" ] && [ -n "$candidate" ]; then rm -f "${AGENT_TASK_WORK}/ci/${candidate}/Checks - Clippy"*; fi
@@ -1141,6 +1200,10 @@ $broken" "Fix one finding after the other and run these tests after each. If one
         taken_back=""
     fi
     check "$before" "${wrong:-${before:+Clippy rejected the lines that this replaces.}}"
+    if [ -n "$unrelated" ]; then
+        echo "=== A test fails that the change doesn't break"
+        exit 0
+    fi
     if [ "$(head -n 1 "$review")" = "PASS" ]; then
         missing="$(no_proof)"
         # Seven of the 32 red runs of a day ended here. The writer had not heard of it, unless it took the task for a

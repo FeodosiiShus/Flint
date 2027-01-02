@@ -736,7 +736,7 @@ class AgentTaskTest(unittest.TestCase):
         hung = "     TIMEOUT [  60.004s] (9/9) git_ui tests::меню_🙂"
         tests = "Checks - Tests (git_ui +15)"
         unchanged = 'echo "меню 🙂: the change does not touch git_ui" > "$AGENT_TASK_WORK/answers.md"'
-        says_so = '[ "$part" != fixes ] || echo "Unrelated: it hangs in git_ui" >> "$AGENT_TASK_WORK/review-$part.md"'
+        says_so = '[ "$part" = use ] || echo "Unrelated: it hangs in git_ui" >> "$AGENT_TASK_WORK/review-$part.md"'
         finds = says_so + '; [ "$part" != fixes ] || sed -i "1s/PASS/FAIL/; 1a - a finding" "$AGENT_TASK_WORK/review-$part.md"'
         red = {"FAKE_CI": "failure", "FAKE_CI_JOB": tests, "FAKE_CI_LOG": hung, "FAKE_FIXES": unchanged, "MOST_FIXES": "2"}
         once = f"write {WHOLE} fix fix review"

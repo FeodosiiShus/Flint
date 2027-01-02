@@ -66,7 +66,9 @@ class CiLogsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         checks = root / "checks"
-        return {path.name: path.read_text() for path in checks.iterdir()} if checks.is_dir() else {}
+        found = {path.name: path.read_text() for path in checks.iterdir()} if checks.is_dir() else {}
+        self.jobs = {name: found.pop(name) for name in list(found) if name.endswith(".url")}
+        return found
 
     def test_the_newest_red_run_is_read_and_a_download_that_fails_once_recovers(self):
         found = self.fetch(
@@ -76,6 +78,7 @@ class CiLogsTest(unittest.TestCase):
             fails={"20": 1},
         )
         self.assertEqual(found, {"Checks - Tests (editor).log": "error: меню 🙂\n"})
+        self.assertEqual(self.jobs, {"Checks - Tests (editor).url": "https://github.com/owner/name/actions/runs/2/job/20\n"})
 
     def test_nothing_older_than_a_success_is_read(self):
         self.assertEqual(self.fetch([run(2, "success"), run(1, "failure")], {"1": [[10, "Tests"]]}, {"10": "error"}), {})

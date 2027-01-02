@@ -196,7 +196,9 @@ exec "{shutil.which('git')}" "$@"
     def test_only_a_change_that_passed_both_is_a_success(self):
         cases = [("PASS", "failure", 1, "failure"), ("FAIL", "success", 1, "failure"),
                  # A bug fix without proof is checked, is never a success, and asks for no further round.
-                 ("UNPROVEN", "success", 1, "unproven"), ("UNPROVEN", "failure", 1, "failure")]
+                 ("UNPROVEN", "success", 1, "unproven"), ("UNPROVEN", "failure", 1, "failure"),
+                 # A test that the change doesn't break is red, and asks for no further round.
+                 ("UNRELATED", "failure", 1, "unrelated")]
         for verdict, conclusion, runs, expected in cases:
             with self.subTest(verdict=verdict, conclusion=conclusion):
                 self.setUp()
@@ -440,6 +442,16 @@ exec "{shutil.which('git')}" "$@"
         self.assertIn("checks ended with failure: https://github.com/o/r/actions/runs/1", said)
         self.assertNotIn("conflicts with main", said)
         self.assertEqual(said.partition("### ")[2], "Answer " + "Ж" * 289)
+
+    def test_the_test_that_the_change_does_not_break_is_named_in_full_where_people_look(self):
+        history = ("\n### A test fails that the change doesn't break\n\n- `git_ui tests::меню_🙂`: https://example.invalid/job/7\n"
+                   "The reviewer: " + "it hangs. " * 40 + "End.\n")
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
+        self.artifact("agent-task-issue-1-1-1", "new\n", verdict="UNRELATED", history=history)
+        self.assertEqual(self.publish("failure")["result"], "unrelated")
+        said = self.report()
+        for told in ("verdict UNRELATED", "git_ui tests::меню_🙂", "https://example.invalid/job/7", "End."):
+            self.assertIn(told, said)
 
     def test_a_round_that_pushes_nothing_says_why_too(self):
         stopped = "\n### The task has to change first\n\nWhich key? 🙂\n"
