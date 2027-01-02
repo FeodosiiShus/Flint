@@ -24,61 +24,6 @@ fn init_logger() {
 }
 
 #[test]
-fn test_path_elision() {
-    #[track_caller]
-    fn check(path: &str, budget: usize, matches: impl IntoIterator<Item = usize>, expected: &str) {
-        let mut path = path.to_owned();
-        let slice = PathComponentSlice::new(&path);
-        let matches = Vec::from_iter(matches);
-        if let Some(range) = slice.elision_range(budget - 1, &matches) {
-            path.replace_range(range, "…");
-        }
-        assert_eq!(path, expected);
-    }
-
-    // Simple cases, mostly to check that different path shapes are handled gracefully.
-    check("p/a/b/c/d/", 6, [], "p/…/d/");
-    check("p/a/b/c/d/", 1, [2, 4, 6], "p/a/b/c/d/");
-    check("p/a/b/c/d/", 10, [2, 6], "p/a/…/c/d/");
-    check("p/a/b/c/d/", 8, [6], "p/…/c/d/");
-
-    check("p/a/b/c/d", 5, [], "p/…/d");
-    check("p/a/b/c/d", 9, [2, 4, 6], "p/a/b/c/d");
-    check("p/a/b/c/d", 9, [2, 6], "p/a/…/c/d");
-    check("p/a/b/c/d", 7, [6], "p/…/c/d");
-
-    check("/p/a/b/c/d/", 7, [], "/p/…/d/");
-    check("/p/a/b/c/d/", 11, [3, 5, 7], "/p/a/b/c/d/");
-    check("/p/a/b/c/d/", 11, [3, 7], "/p/a/…/c/d/");
-    check("/p/a/b/c/d/", 9, [7], "/p/…/c/d/");
-
-    // If the budget can't be met, no elision is done.
-    check(
-        "project/dir/child/grandchild",
-        5,
-        [],
-        "project/dir/child/grandchild",
-    );
-
-    // The longest unmatched segment is picked for elision.
-    check(
-        "project/one/two/X/three/sub",
-        21,
-        [16],
-        "project/…/X/three/sub",
-    );
-
-    // Elision stops when the budget is met, even though there are more components in the chosen segment.
-    // It proceeds from the end of the unmatched segment that is closer to the midpoint of the path.
-    check(
-        "project/one/two/three/X/sub",
-        21,
-        [22],
-        "project/…/three/X/sub",
-    )
-}
-
-#[test]
 fn test_custom_project_search_ordering_in_file_finder() {
     let mut file_finder_sorted_output = vec![
         ProjectPanelOrdMatch(PathMatch {
@@ -495,7 +440,7 @@ async fn test_row_column_numbers_query_inside_file(cx: &mut TestAppContext) {
             .as_ref()
             .expect("Finder should have a query after the update_matches call");
         assert_eq!(latest_search_query.raw_query, query_inside_file);
-        assert_eq!(latest_search_query.file_query_end, Some(file_query.len()));
+        assert_eq!(latest_search_query.file_query.as_deref(), Some(file_query));
         assert_eq!(latest_search_query.path_position.row, Some(file_row));
         assert_eq!(
             latest_search_query.path_position.column,
@@ -571,7 +516,7 @@ async fn test_row_column_numbers_query_inside_unicode_file(cx: &mut TestAppConte
             .as_ref()
             .expect("Finder should have a query after the update_matches call");
         assert_eq!(latest_search_query.raw_query, query_inside_file);
-        assert_eq!(latest_search_query.file_query_end, Some(file_query.len()));
+        assert_eq!(latest_search_query.file_query.as_deref(), Some(file_query));
         assert_eq!(latest_search_query.path_position.row, Some(file_row));
         assert_eq!(latest_search_query.path_position.column, Some(file_column));
     });
@@ -659,7 +604,7 @@ async fn test_row_column_numbers_query_outside_file(cx: &mut TestAppContext) {
             .as_ref()
             .expect("Finder should have a query after the update_matches call");
         assert_eq!(latest_search_query.raw_query, query_outside_file);
-        assert_eq!(latest_search_query.file_query_end, Some(file_query.len()));
+        assert_eq!(latest_search_query.file_query.as_deref(), Some(file_query));
         assert_eq!(latest_search_query.path_position.row, Some(file_row));
         assert_eq!(
             latest_search_query.path_position.column,
@@ -695,8 +640,8 @@ fn test_line_range_query_parsing() {
 
     assert_eq!(query.raw_query, "fs/smb/server/connection.c:428-440");
     assert_eq!(
-        query.file_query_end,
-        Some("fs/smb/server/connection.c".len())
+        query.file_query.as_deref(),
+        Some("fs/smb/server/connection.c")
     );
     assert_eq!(query.path_query(), "fs/smb/server/connection.c");
     assert_eq!(query.path_position.row, Some(428));
@@ -804,8 +749,8 @@ async fn test_line_range_query_selects_lines(cx: &mut TestAppContext) {
             .expect("Finder should have a query after the update_matches call");
         assert_eq!(latest_search_query.raw_query, query);
         assert_eq!(
-            latest_search_query.file_query_end,
-            Some("test/first.rs".len())
+            latest_search_query.file_query.as_deref(),
+            Some("test/first.rs")
         );
         assert_eq!(latest_search_query.path_position.row, Some(2));
         assert_eq!(latest_search_query.path_position.column, None);
@@ -5776,12 +5721,8 @@ macro_rules! extra_query_case {
             assert_eq!(query.raw_query, expected_raw);
             assert_eq!(query.path_query(), expected_path);
             assert_eq!(
-                query.file_query_end,
-                if has_end {
-                    Some(expected_path.len())
-                } else {
-                    None
-                }
+                query.file_query.as_deref(),
+                if has_end { Some(expected_path) } else { None }
             );
             assert_eq!(query.path_position.path, PathBuf::from(expected_path));
             assert_eq!(query.path_position.row, expected_row);
