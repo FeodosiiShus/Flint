@@ -32,6 +32,8 @@ mod resolve;
 mod text;
 #[path = "merge_diff/unicode_tables.rs"]
 mod unicode_tables;
+#[path = "merge_diff/unique_lcs.rs"]
+mod unique_lcs;
 #[path = "merge_diff/word_correctors.rs"]
 mod word_correctors;
 

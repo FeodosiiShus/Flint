@@ -507,6 +507,63 @@ fn word_diffs_handle_cyrillic_and_emoji_text() -> Result<(), ComparisonError> {
 }
 
 #[test]
+fn char_diffs_handle_cyrillic_and_emoji_text() -> Result<(), ComparisonError> {
+    let left = "Привет 😀 мир";
+    let right = "Привет 😁 друг";
+    let characters = compare_chars(
+        [left, right],
+        comparison(ComparisonPolicy::Default, &NeverCanceled),
+    )?;
+    assert_eq!(
+        characters,
+        vec![
+            DiffFragment {
+                start_offset1: 13,
+                end_offset1: 17,
+                start_offset2: 13,
+                end_offset2: 17,
+            },
+            DiffFragment {
+                start_offset1: 18,
+                end_offset1: 22,
+                start_offset2: 18,
+                end_offset2: 20,
+            },
+            DiffFragment {
+                start_offset1: 24,
+                end_offset1: 24,
+                start_offset2: 22,
+                end_offset2: 26,
+            },
+        ]
+    );
+    let ignored = compare_chars(
+        [left, right],
+        comparison(ComparisonPolicy::IgnoreWhitespaces, &NeverCanceled),
+    )?;
+    assert_eq!(
+        ignored,
+        vec![
+            DiffFragment {
+                start_offset1: 13,
+                end_offset1: 22,
+                start_offset2: 13,
+                end_offset2: 20,
+            },
+            DiffFragment {
+                start_offset1: 24,
+                end_offset1: 24,
+                start_offset2: 22,
+                end_offset2: 26,
+            },
+        ]
+    );
+    assert!(left.is_char_boundary(13) && left.is_char_boundary(24));
+    assert!(right.is_char_boundary(13));
+    Ok(())
+}
+
+#[test]
 fn text_resolution_merges_non_overlapping_word_edits() {
     assert_eq!(
         try_resolve("x1 b", "x b", "x b y"),

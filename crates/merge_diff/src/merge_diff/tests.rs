@@ -1,4 +1,4 @@
-use crate::lcs::{Bits, Patience};
+use crate::lcs::{Bits, Myers, Patience};
 use crate::{
     Comparison, ComparisonError, ComparisonPolicy, ConflictKind, DiffFragment,
     InnerFragmentsPolicy, LineFragment, LineTexts, MergeConflictType, MergeInnerDifferences,
@@ -423,6 +423,28 @@ fn try_greedy_resolve_reproduces_intellij_greedy_vectors() {
             "base={base:?} left={left:?} right={right:?}"
         );
     }
+}
+
+#[test]
+fn myers_tolerates_ranges_past_the_end_of_the_slices() {
+    let first = [1u32, 2, 3];
+    let second = [1u32, 2, 4];
+    let mut changes1 = Bits::new(first.len());
+    let mut changes2 = Bits::new(second.len());
+    let mut myers = Myers::new(&first, &second, 2, 5, 2, 5, &mut changes1, &mut changes2);
+    assert_eq!(myers.execute_with_threshold(), Ok(()));
+    let mut changes1 = Bits::new(first.len());
+    let mut changes2 = Bits::new(second.len());
+    let mut myers = Myers::new(&first, &second, 0, 3, 0, 3, &mut changes1, &mut changes2);
+    assert_eq!(myers.execute_with_threshold(), Ok(()));
+    assert_eq!(
+        [changes1.get(0), changes1.get(1), changes1.get(2)],
+        [false, false, true]
+    );
+    assert_eq!(
+        [changes2.get(0), changes2.get(1), changes2.get(2)],
+        [false, false, true]
+    );
 }
 
 fn patience_changes(first: &[u32], second: &[u32]) -> Result<(Bits, Bits), ComparisonError> {
