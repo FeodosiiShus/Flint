@@ -12,6 +12,12 @@ use ui::{
     Window, danger_color, field, keyboard_focus_ring, prelude::*, strong_text,
 };
 
+mod close_keystroke;
+use close_keystroke::{
+    CLOSE_KEYSTROKE_CAPTURE_END_TIMEOUT, CloseKeystrokeResult, KEY_CONTEXT_VALUE,
+    extend_close_keystrokes,
+};
+
 actions!(
     keystroke_input,
     [
@@ -23,28 +29,6 @@ actions!(
         ClearKeystrokes,
     ]
 );
-
-const KEY_CONTEXT_VALUE: &str = "KeystrokeInput";
-
-const CLOSE_KEYSTROKE_CAPTURE_END_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(300);
-
-enum CloseKeystrokeResult {
-    Partial,
-    Close,
-    None,
-}
-
-impl PartialEq for CloseKeystrokeResult {
-    fn eq(&self, other: &Self) -> bool {
-        matches!(
-            (self, other),
-            (CloseKeystrokeResult::Partial, CloseKeystrokeResult::Partial)
-                | (CloseKeystrokeResult::Close, CloseKeystrokeResult::Close)
-                | (CloseKeystrokeResult::None, CloseKeystrokeResult::None)
-        )
-    }
-}
 
 pub struct KeystrokeInput {
     keystrokes: Vec<KeybindingKeystroke>,
@@ -116,12 +100,10 @@ impl KeystrokeInput {
             return placeholders;
         }
         if !self.search
-            && self
-                .keystrokes
-                .last()
-                .is_some_and(|last| last.key().is_empty())
+            && let Some((last, prefix)) = self.keystrokes.split_last()
+            && last.key().is_empty()
         {
-            return &self.keystrokes[..self.keystrokes.len() - 1];
+            return prefix;
         }
         &self.keystrokes
     }
@@ -202,34 +184,25 @@ impl KeystrokeInput {
         let action_keystrokes = keybind_for_close_action.keystrokes();
 
         if let Some(mut close_keystrokes) = self.close_keystrokes.take() {
-            let mut index = 0;
+            return match extend_close_keystrokes(
+                &mut close_keystrokes,
+                action_keystrokes,
+                keystroke,
+            ) {
+                CloseKeystrokeResult::Partial => {
+                    self.close_keystrokes = Some(close_keystrokes);
+                    self.update_clear_close_keystrokes_timer(cx);
+                    CloseKeystrokeResult::Partial
+                }
+                CloseKeystrokeResult::Close => CloseKeystrokeResult::Close,
+                CloseKeystrokeResult::None => {
+                    self.end_close_keystrokes_capture();
+                    CloseKeystrokeResult::None
+                }
+            };
+        }
 
-            while index < action_keystrokes.len() && index < close_keystrokes.len() {
-                if !close_keystrokes[index].should_match(&action_keystrokes[index]) {
-                    break;
-                }
-                index += 1;
-            }
-            if index == close_keystrokes.len() {
-                if index >= action_keystrokes.len() {
-                    self.end_close_keystrokes_capture();
-                    return CloseKeystrokeResult::None;
-                }
-                if keystroke.should_match(&action_keystrokes[index]) {
-                    close_keystrokes.push(keystroke.clone());
-                    if close_keystrokes.len() == action_keystrokes.len() {
-                        return CloseKeystrokeResult::Close;
-                    } else {
-                        self.close_keystrokes = Some(close_keystrokes);
-                        self.update_clear_close_keystrokes_timer(cx);
-                        return CloseKeystrokeResult::Partial;
-                    }
-                } else {
-                    self.end_close_keystrokes_capture();
-                    return CloseKeystrokeResult::None;
-                }
-            }
-        } else if let Some(first_action_keystroke) = action_keystrokes.first()
+        if let Some(first_action_keystroke) = action_keystrokes.first()
             && keystroke.should_match(first_action_keystroke)
         {
             self.close_keystrokes = Some(vec![keystroke.clone()]);
