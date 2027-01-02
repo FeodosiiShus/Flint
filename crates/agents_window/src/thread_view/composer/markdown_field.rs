@@ -1,8 +1,8 @@
 use editor::actions::Newline;
 use gpui::{Context, Window};
+use message_code_blocks as code_blocks;
 
 use super::ComposerArea;
-use crate::typing::code_blocks;
 
 impl ComposerArea {
     pub(super) fn newline_in_message_field(

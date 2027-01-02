@@ -1,7 +1,8 @@
 use editor::actions::Newline;
 use gpui::{Context, Window};
+use message_code_blocks as code_blocks;
 
-use crate::{AgentsWindow, typing::code_blocks};
+use crate::AgentsWindow;
 
 impl AgentsWindow {
     pub(super) fn newline_in_prompt(

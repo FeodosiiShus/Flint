@@ -1,5 +1,12 @@
 //! Writing a fenced code block in a prompt field: what Shift+Enter, Down and Paste do there, and
 //! the languages offered after its opening fence. Enter always sends.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
 
 mod colors;
 mod fences;
@@ -13,9 +20,7 @@ use util::ResultExt as _;
 
 use colors::Colors;
 use fences::{Change, Place};
-pub(crate) use languages::{
-    FenceLanguage, matching as matching_languages, remember as remember_language,
-};
+pub use languages::{FenceLanguage, matching as matching_languages, remember as remember_language};
 
 gpui::actions!(
     agents_window,
@@ -52,7 +57,7 @@ impl Addon for CodeBlocksAddon {
 }
 
 /// Makes `editor` a field code blocks are written in.
-pub(super) fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+pub fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     if editor.read(cx).addon::<CodeBlocksAddon>().is_some() {
         return;
     }
@@ -112,8 +117,7 @@ impl CodeBlocks {
 }
 
 /// The words of the code in `editor` that are coloured.
-#[cfg(test)]
-pub(crate) fn colored(editor: &Entity<Editor>, cx: &App) -> Vec<String> {
+pub fn colored(editor: &Entity<Editor>, cx: &App) -> Vec<String> {
     editor
         .read(cx)
         .addon::<CodeBlocksAddon>()
@@ -122,7 +126,7 @@ pub(crate) fn colored(editor: &Entity<Editor>, cx: &App) -> Vec<String> {
 }
 
 /// Where the code of the blocks of `text` is.
-pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
+pub fn code_ranges(text: &str) -> Vec<Range<usize>> {
     fences::blocks(text)
         .into_iter()
         .map(|(_, code)| code)
@@ -131,7 +135,7 @@ pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
 
 /// Whether the cursor is in a block's code or on its opening fence, and the language being
 /// written there when the cursor is at the end of that fence.
-pub(crate) fn at_cursor(text: &str, cursor: usize) -> Option<Option<(Range<usize>, &str)>> {
+pub fn at_cursor(text: &str, cursor: usize) -> Option<Option<(Range<usize>, &str)>> {
     match fences::place(text, cursor) {
         Place::Outside | Place::ClosingFence => None,
         Place::Code => Some(None),
@@ -139,7 +143,7 @@ pub(crate) fn at_cursor(text: &str, cursor: usize) -> Option<Option<(Range<usize
     }
 }
 
-pub(crate) fn cursor_in_code(editor: &Entity<Editor>, cx: &mut App) -> bool {
+pub fn cursor_in_code(editor: &Entity<Editor>, cx: &mut App) -> bool {
     let (text, selection) = editor.update(cx, |editor, cx| text_and_selection(editor, cx));
     at_cursor(&text, selection.end).is_some()
 }
@@ -190,7 +194,7 @@ fn type_over_closing_fence(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 /// A new line, which after an opening fence opens its block.
-pub(crate) fn new_line(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+pub fn new_line(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let (text, selection) = text_and_selection(editor, cx);
     match fences::open_at(&text, selection).filter(|_| editor.selections.count() == 1) {
         Some(change) => apply(editor, change, window, cx),
@@ -224,7 +228,7 @@ fn leave_downwards(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
 
 /// Pastes text into the block at the cursor as it is; false when the cursor is in no block or
 /// the clipboard holds no text.
-pub(crate) fn paste(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> bool {
+pub fn paste(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> bool {
     let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
         return false;
     };

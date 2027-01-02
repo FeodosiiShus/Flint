@@ -6,11 +6,9 @@ use std::{
 };
 
 use linkify::{LinkFinder, LinkKind};
+use message_code_blocks as code_blocks;
 
-use crate::{
-    thread_view::links::{self, LinkTarget},
-    typing::code_blocks,
-};
+use crate::thread_view::links::{self, LinkTarget};
 
 #[derive(Clone)]
 pub(super) struct Link {

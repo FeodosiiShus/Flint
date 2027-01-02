@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, Empty, Entity, Global, InteractiveElement, Pixels,
     Subscription, Window, deferred, relative,
 };
+use message_code_blocks as code_blocks;
 use ui::{SurfaceKind, prelude::*};
 
 use crate::{
@@ -18,7 +19,6 @@ use crate::{
     harness::Harness,
     thread::{AgentThread, SlashCommand},
     thread_view::{Completes, Completion, EarlyKey},
-    typing::code_blocks,
 };
 
 const LIST_GAP: Rems = rems(0.5);

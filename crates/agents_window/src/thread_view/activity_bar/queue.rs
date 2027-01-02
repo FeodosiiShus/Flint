@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use editor::Editor;
 use gpui::{Context, Entity, Focusable as _, SharedString};
+use message_code_blocks as code_blocks;
 use theme::ActiveTheme as _;
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, FIELD_HEIGHT, FIELD_PADDING_Y, Tooltip,
@@ -20,15 +21,27 @@ use crate::{
     typing::field_for_editor,
 };
 
+/// The parts of the message being changed in the queue, as its box draws them.
+pub(super) struct QueuedEdit<'a> {
+    pub(super) index: usize,
+    pub(super) editor: &'a Entity<Editor>,
+    pub(super) images: &'a [PastedImage],
+    pub(super) note: Option<Div>,
+    pub(super) root: PathBuf,
+}
+
 /// The box in place of a message that is being changed, with the keys of the composer.
 pub(super) fn render_queued_edit(
-    index: usize,
-    editor: &Entity<Editor>,
-    images: &[PastedImage],
-    note: Option<Div>,
-    root: PathBuf,
+    edit: QueuedEdit<'_>,
     cx: &Context<ComposerArea>,
 ) -> impl IntoElement {
+    let QueuedEdit {
+        index,
+        editor,
+        images,
+        note,
+        root,
+    } = edit;
     let ring = keyboard_focus_ring(cx.theme().colors().border_focused);
     h_flex()
         .key_context("AgentComposer")
@@ -55,7 +68,7 @@ pub(super) fn render_queued_edit(
             let indents = this
                 .queued_edit
                 .as_ref()
-                .is_some_and(|(editor, _)| crate::typing::code_blocks::cursor_in_code(editor, cx));
+                .is_some_and(|(editor, _)| code_blocks::cursor_in_code(editor, cx));
             if !indents {
                 cx.stop_propagation();
             }

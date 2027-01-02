@@ -4,7 +4,7 @@
 //! The offer is painted over the field, not inlaid into its text: it then can't move a line,
 //! grow the field, or end up in what is sent or copied.
 
-pub(crate) mod code_blocks;
+use message_code_blocks as code_blocks;
 mod engine;
 mod field;
 pub(crate) mod links;

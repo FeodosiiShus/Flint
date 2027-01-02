@@ -5,10 +5,10 @@ use language::AvailableLanguage;
 use workspace::AppState;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FenceLanguage {
-    pub(crate) name: SharedString,
+pub struct FenceLanguage {
+    pub name: SharedString,
     /// What is written after the fence.
-    pub(crate) word: SharedString,
+    pub word: SharedString,
 }
 
 /// The words taken from the list, the latest first.
@@ -17,7 +17,7 @@ struct Recent(Vec<SharedString>);
 
 impl Global for Recent {}
 
-pub(crate) fn remember(word: SharedString, cx: &mut App) {
+pub fn remember(word: SharedString, cx: &mut App) {
     let recent = &mut cx.default_global::<Recent>().0;
     recent.retain(|other| *other != word);
     recent.insert(0, word);
@@ -39,7 +39,7 @@ fn fence_word(language: &AvailableLanguage, grammar: &str) -> Option<SharedStrin
 
 /// The languages whose name, short name or file extension starts with `query`, those named
 /// exactly so first, then the recently used ones; then those with `query` inside their name.
-pub(crate) fn matching(query: &str, cx: &App) -> Vec<FenceLanguage> {
+pub fn matching(query: &str, cx: &App) -> Vec<FenceLanguage> {
     let Some(registry) = AppState::try_global(cx).map(|state| state.languages.clone()) else {
         return Vec::new();
     };

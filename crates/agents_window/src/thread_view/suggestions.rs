@@ -16,6 +16,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, Pixels, ScrollStrategy,
     SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
+use message_code_blocks::{self as code_blocks, FenceLanguage};
 use ui::{
     LIST_ROW_HEIGHT, LoadingGate, ScrollAxes, Scrollbars, Spinner, WithScrollbar as _, prelude::*,
 };
@@ -28,7 +29,6 @@ use crate::{
         OptionCategory, SlashCommand, ThreadOption,
         mentions::{self, FileIndex},
     },
-    typing::code_blocks::{self, FenceLanguage},
 };
 
 mod command_options;
