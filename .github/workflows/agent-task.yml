@@ -27,11 +27,11 @@ on:
         default: true
         type: boolean
       model:
-        description: Model of OpenCode Go, or commandcode/<name> for one of Command Code, such as commandcode/deepseek/deepseek-v4.1-flash
+        description: Model of OpenCode Go, or commandcode/<name> or vercel-ai-gateway/<name> for one of Command Code or Vercel AI Gateway, such as commandcode/deepseek/deepseek-v4.1-flash
         default: deepseek-v4.1-flash
         type: string
       review_model:
-        description: Model for the reviews, of the same provider. Empty means the one that writes
+        description: Model for the reviews, of any provider whose secret is set. Empty means the one that writes
         type: string
       effort:
         description: How long the model thinks while it writes

@@ -150,7 +150,7 @@ Then take the next batch.
 
 ## Models
 
-Writing and reviews default to **DeepSeek V4.1 Flash 1214** on OpenCode Go (`medium` for writing, `high` for review). OMP uses these provider-specific selectors and existing GitHub Actions secrets:
+Writing and reviews default to **DeepSeek V4.1 Flash 1214** on OpenCode Go (`medium` for writing, `high` for review). At OpenCode Go and Command Code this model knows only the efforts `low`, `high` and `max`, and OMP sends `high` for `medium` and for `xhigh`: the default writes at `high`, and only `max` makes it think longer. OMP uses these provider-specific selectors and existing GitHub Actions secrets:
 
 | Provider | OMP selector | Repository secret |
 |---|---|---|
@@ -163,7 +163,7 @@ OMP is the only CLI that runs factory stages. On a quota limit it tries the othe
 | Task                                       | Add                                                                |
 | ------------------------------------------ | ------------------------------------------------------------------ |
 | Mechanical, such as a rename or a doc      | `-f 'inputs[effort]=low'`                                          |
-| Hard to find out, such as a race           | `-f 'inputs[effort]=xhigh'`                                        |
+| Hard to find out, such as a race           | `-f 'inputs[effort]=max'`                                          |
 | Another model writes and reviews           | `-f 'inputs[model]=<name>'`                                        |
 | Another model writes, the default reviews  | that, and `-f 'inputs[review_model]=deepseek-v4.1-flash'`           |
 | DeepSeek V4.1 Flash 1214 of Command Code   | `-f 'inputs[model]=commandcode/deepseek/deepseek-v4.1-flash'`      |
