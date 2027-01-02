@@ -1082,7 +1082,7 @@ class RepositoryTest(unittest.TestCase):
         running = [
             path.name
             for path in workflows.glob("*.yml")
-            if "unittest discover --start-directory script/tests" in path.read_text()
+            if re.search(r"-m pytest .*-n \d+ .*script/tests\n", path.read_text())
         ]
         self.assertEqual(running, ["script-tests.yml"])
         self.assertNotIn(f".github/workflows/{running[0]}", ci_plan.FULL_RUN_FILES)
