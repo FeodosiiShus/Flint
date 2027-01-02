@@ -10,6 +10,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+if [[ "${1:-}" == "--all" ]]; then
+  shift
+  exec node tooling/fast-lints/bin/all-violations.js "$@"
+fi
+
 lint_arguments=()
 if [[ -z "${OLD_WARNINGS_PASS:-}" ]]; then
   lint_arguments=(--deny warnings)

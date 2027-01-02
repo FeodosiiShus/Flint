@@ -1,3 +1,5 @@
+import path from "node:path";
+import { createModuleTestResolver } from "./test-modules.js";
 import { isCfgTestAttribute, isTestLikeAttribute, readRustAttribute } from "./attribute-text.js";
 import { createLineIndex } from "./items.js";
 import { statementRangeForAttribute } from "./statements.js";
@@ -41,4 +43,26 @@ export function testLineRanges(source) {
 
 export function lineInRanges(ranges, line) {
   return ranges.some((range) => range.startLine <= line && line <= range.endLine);
+}
+
+export function isInTestFolder(file) {
+  return file.split(/[\\/]/).some((part) => ["tests", "benches", "examples"].includes(part));
+}
+
+export function createTestCodeChecker(root, sourceOf) {
+  const moduleResolver = createModuleTestResolver(root);
+  return async function isTestCode(place) {
+    if (isInTestFolder(place.file)) {
+      return true;
+    }
+    const absolute = path.join(root, place.file);
+    if (moduleResolver.isTestModuleFile(absolute)) {
+      return true;
+    }
+    const source = await sourceOf(place.file);
+    if (source === null) {
+      return false;
+    }
+    return lineInRanges(testLineRanges(source), place.line);
+  };
 }

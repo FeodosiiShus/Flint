@@ -123,6 +123,17 @@ A place that becomes able to panic although its line didn't change, because a ty
 
 To look for new places on your own machine: `script/check-code-rules cargo clippy -p <crate>`.
 
+[`script/check-code-rules --all`](../script/check-code-rules) counts every violation of the code rules in the workspace, including the old ones that sit under an `#[allow]` or `#[expect]`, and the old exemptions themselves as a line of its table. It does not compare with `main`; instead it reads the JSON messages of Clippy and Dylint from the normal runs, so nothing is compiled twice, and unions the findings for Linux and macOS by rule, file, line and column. A workspace member that doesn't appear in those messages is an error.
+
+The table has the columns `rule`, `places` and `crates`, followed by the total, and the command fails unless the total is 0. `--all --json <file>` writes every finding with its rule, crate, file, line, column and message (and the exemption attributes with their `allow` or `expect` level), so that cleanup tasks can be made from them. `--all --compare <file>` also reports how the total differs from a JSON written by an earlier run, and CI writes the table into the job summary together with the change of the total against `main`. To produce the input locally:
+
+```sh
+CODE_RULES_MESSAGES=target/clippy.json script/check-code-rules cargo clippy --locked --workspace
+CODE_RULES_MESSAGES=target/clippy-macos.json script/clippy-for-macos
+CODE_RULES_MESSAGES=target/dylint.json script/lint-own-rules
+script/check-code-rules --all target/clippy.json target/clippy-macos.json target/dylint.json
+```
+
 ### Checks before an agent finishes
 
 Claude Code, Codex and omp run fast Rust checks before finishing a coding task and send problems back to the agent to fix. The checks build nothing and change no source files. A tool that isn't installed is named and skipped, and the pull request's checks cover its part. To find problems before pushing, install the tools:
