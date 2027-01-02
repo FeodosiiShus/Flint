@@ -3,8 +3,10 @@ export const CODE_RULES = [
   {
     name: "unwrap_used",
     tool: "clippy",
-    // The workspace denies it, and a forced warning would not: nothing else fails in test code.
+    // The workspace denies it, and a forced warning would not: nothing else fails in test code,
+    // or where the `expect` above old code was removed.
     tests: true,
+    denied: true,
     scope: "line",
     fix: "Handle the missing case with `?`, `let ... else` or an `unwrap_or` instead of `unwrap`.",
   },
@@ -39,8 +41,10 @@ export const CODE_RULES = [
   {
     name: "todo",
     tool: "clippy",
-    // The workspace denies it, and a forced warning would not: nothing else fails in test code.
+    // The workspace denies it, and a forced warning would not: nothing else fails in test code,
+    // or where the `expect` above old code was removed.
     tests: true,
+    denied: true,
     scope: "line",
     fix: "Return an error instead of `todo!`, or finish the missing case.",
   },

@@ -4,6 +4,7 @@
 # `--deny warnings`, still fulfils an `#[expect]`, and no attribute hides it.
 # The arguments are the Clippy command and what it checks, such as:
 # script/check-code-rules cargo clippy --locked --workspace
+# `--arguments` prints what is handed to Clippy, for a caller that has to use the same build.
 # OLD_WARNINGS_PASS is for a crate that has warnings of its own: only the code rules are reported.
 set -euo pipefail
 
@@ -23,6 +24,10 @@ while IFS= read -r argument; do
   [[ -n "${argument}" ]] || continue
   lint_arguments+=("${argument}")
 done <<<"${rules}"
+if [[ "${1:-}" == "--arguments" ]]; then
+  printf '%s\n' "${lint_arguments[@]}"
+  exit
+fi
 
 set +e
 "$@" --all-targets --message-format=json -- "${lint_arguments[@]}" |

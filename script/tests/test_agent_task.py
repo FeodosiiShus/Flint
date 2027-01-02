@@ -295,7 +295,7 @@ if [ -n "${FAKE_LINTER_FINDS:-}" ] || grep -qs "too long" code; then echo "the f
 """
 
 # Stands in for Clippy and for cargo-fixit, which corrects the clone and not the name.
-FAKE_CARGO = WITNESS + """says() { printf '\\033[1;31merror%s\\n  --> code:1\\n\\n' "$1"; failed=101; }
+FAKE_CARGO = WITNESS + """says() { printf '\\033[1;31merror%s\\n  --> code:1\\n\\n' "$1" >&2; failed=101; }
 case "$1" in
   clippy)
     echo "$*" >> "$FAKE_STAGES.clippy"
@@ -433,6 +433,14 @@ class AgentTaskTest(unittest.TestCase):
         if "CLIPPY_BUILD" in settings:
             (root / "clippy/target").mkdir(parents=True)
             settings["CLIPPY_BUILD"] = str(root / "clippy")
+            # script/agent-clippy runs the script of the job "Clippy" that the repository has.
+            linters = SCRIPT_DIRECTORY.parent / "tooling/fast-lints"
+            shutil.copy(SCRIPT_DIRECTORY / "check-code-rules", repository / "script/check-code-rules")
+            shutil.copytree(linters / "src", repository / "tooling/fast-lints/src")
+            (repository / "tooling/fast-lints/bin").mkdir()
+            for name in ("new-violations.js", "rule-arguments.js"):
+                shutil.copy(linters / "bin" / name, repository / "tooling/fast-lints/bin" / name)
+            (repository / "tooling/fast-lints/package.json").write_text('{"type": "module"}')
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]

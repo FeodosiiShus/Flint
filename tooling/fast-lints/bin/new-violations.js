@@ -11,6 +11,7 @@ import {
   repositoryRoot,
 } from "../src/git.js";
 import { CODE_RULES, ruleForCode } from "../src/code-rules.js";
+import { coveredRanges, forbidsRule } from "../src/lint-levels.js";
 import { findItems, smallestItemContaining } from "../src/rust/items.js";
 import { createModuleTestResolver } from "../src/rust/test-modules.js";
 import { lineInRanges, testLineRanges } from "../src/rust/test-code.js";
@@ -203,7 +204,7 @@ async function readMessages(onViolation, onError) {
       process.stderr.write(`error: unreadable JSON from the compiler: ${error.message}\n`);
       continue;
     }
-    const { reason, message } = parsed;
+    const { reason, message, target } = parsed;
     if (reason !== "compiler-message" || message === undefined) {
       continue;
     }
@@ -214,7 +215,7 @@ async function readMessages(onViolation, onError) {
     }
     const rule = ruleFor(message);
     if (rule !== null) {
-      onViolation(message, rule);
+      onViolation(message, rule, target?.src_path);
     } else if (typeof onError === "function") {
       onError(message);
     }
@@ -226,10 +227,10 @@ async function main() {
   const root = await repositoryRoot(process.cwd());
   const base = await comparisonBase(root, process.argv[2]);
   const violations = new Map();
-  const sawCompilerError = await readMessages((message, rule) => {
+  const sawCompilerError = await readMessages((message, rule, crateRoot) => {
     const key = message.rendered ?? `${rule.name}:${JSON.stringify(places(root, message))}`;
     if (!violations.has(key)) {
-      violations.set(key, { message, rule });
+      violations.set(key, { message, rule, crateRoot });
     }
   });
   if (sawCompilerError) {
@@ -437,13 +438,38 @@ async function main() {
     });
   }
 
+  /** A `forbid` of the crate holds on every line: the forced warning took its error away. */
+  async function isForbidden(rule, crateRoot) {
+    if (rule.tool !== "clippy" || crateRoot === undefined) {
+      return false;
+    }
+    const source = await sourceOf(path.relative(root, crateRoot));
+    return source !== null && forbidsRule(source, rule.name);
+  }
+
+  /** Whether an `allow` or `expect` covered this unchanged line before, and none does now. */
+  async function lostItsCover(rule, place) {
+    const source = await sourceOf(place.file);
+    const ranges = await rangesOf(place.file);
+    const baseSource = await baseSourceOf(place.file);
+    if (source === null || ranges === null || baseSource === null) {
+      return false;
+    }
+    const oldLine = mapNewToOld(ranges, place.line);
+    return (
+      oldLine !== null &&
+      !lineInRanges(coveredRanges(source, rule.name), place.line) &&
+      lineInRanges(coveredRanges(baseSource, rule.name), oldLine)
+    );
+  }
+
   const counts = new Map();
   let total = 0;
-  for (const { message, rule } of violations.values()) {
+  for (const { message, rule, crateRoot } of violations.values()) {
     const primary = places(root, message);
     const candidates = primary.filter(({ file }) => files.has(file));
-    let triggeringPlace = null;
-    for (const place of candidates) {
+    let triggeringPlace = (await isForbidden(rule, crateRoot)) ? (primary[0] ?? null) : null;
+    for (const place of triggeringPlace === null ? candidates : []) {
       if (!rule.tests && (await isTestCode(place))) {
         continue;
       }
@@ -452,7 +478,7 @@ async function main() {
           ? await isNewLabeledFinding(message)
           : rule.scope === "item"
             ? await isNewItemPlace(place)
-            : await isChangedLine(place);
+            : (await isChangedLine(place)) || (rule.denied === true && (await lostItsCover(rule, place)));
       if (changed) {
         triggeringPlace = place;
         break;

@@ -23,7 +23,8 @@ def say(level, code, message, file, line):
     span = {"file_name": file, "line_start": line, "line_end": line, "column_start": 1, "is_primary": True}
     rendered = f"{level}: {message}\\n --> {file}:{line}\\n\\n"
     diagnostic = {"level": level, "code": code and {"code": code}, "message": message, "spans": [span], "rendered": rendered}
-    print(json.dumps({"reason": "compiler-message", "message": diagnostic}))
+    # Without spaces, as cargo writes it.
+    print(json.dumps({"reason": "compiler-message", "message": diagnostic}, separators=(",", ":")))
 
 
 say("warning", None, "only a warning", "src/old.rs", 1)
