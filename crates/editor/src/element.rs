@@ -13,8 +13,10 @@ mod header_parts;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
+mod prepaint;
 mod redactions;
 mod selection_edges;
+mod visible_cursors;
 
 pub use selection_edges::{HighlightedRange, HighlightedRangeLine};
 
@@ -62,7 +64,7 @@ use crate::{
 };
 use buffer_diff::{DiffHunkStatus, DiffHunkStatusKind};
 use collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use cursor_animation::*;
+use cursor_animation::animated_corners_overlap_target;
 use git::{Oid, blame::BlameEntry, commit::ParsedCommitMessage};
 use gpui::{
     Action, Along, AnyElement, App, AppContext, AvailableSpace, Axis as ScrollbarAxis, BorderStyle,
@@ -103,15 +105,14 @@ use std::{
     ops::{Deref, Range},
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use sum_tree::Bias;
 use text::{BufferId, ToPoint as _};
-use theme::{ActiveTheme, Appearance, PlayerColor};
+use theme::{ActiveTheme, PlayerColor};
 use theme_settings::BufferLineHeight;
 use ui::utils::ensure_minimum_contrast;
 use ui::{POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar, separator_color};
-use unicode_segmentation::UnicodeSegmentation;
 use util::{ResultExt, debug_panic};
 use workspace::{
     CollaboratorId, Workspace,
@@ -1119,262 +1120,6 @@ impl EditorElement {
             }
         }
         cursors
-    }
-
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn layout_visible_cursors(
-        &self,
-        snapshot: &EditorSnapshot,
-        selections: &[(PlayerColor, Vec<SelectionLayout>)],
-        row_block_types: &HashMap<DisplayRow, bool>,
-        visible_display_row_range: Range<DisplayRow>,
-        line_layouts: &[LineWithInvisibles],
-        text_hitbox: &Hitbox,
-        content_origin: gpui::Point<Pixels>,
-        scroll_position: gpui::Point<ScrollOffset>,
-        scroll_pixel_position: gpui::Point<ScrollPixelOffset>,
-        line_height: Pixels,
-        em_width: Pixels,
-        em_advance: Pixels,
-        autoscroll_containing_element: bool,
-        redacted_ranges: &[Range<DisplayPoint>],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Vec<CursorLayout> {
-        let mut autoscroll_bounds = None;
-        let cursor_layouts = self.editor.update(cx, |editor, cx| {
-            let mut cursors = Vec::new();
-            let mut handled_animation_cursors = HashSet::default();
-            let mut request_animation_frame = false;
-
-            let show_local_cursors = editor.show_local_cursors(window, cx);
-            let animation_settings = EditorSettings::get_global(cx).cursor_animation;
-            let animation_enabled = animation_settings.enabled && !cx.reduce_motion();
-            let animation_context = animation_enabled.then(|| {
-                (
-                    CursorViewport::from_layout(CursorViewportLayout {
-                        content_origin,
-                        text_bounds: text_hitbox.bounds,
-                        scroll_position,
-                        scroll_pixel_position,
-                        line_height,
-                        em_advance,
-                    }),
-                    Instant::now(),
-                )
-            });
-
-            if animation_enabled {
-                let newest_animation_selection_id = if editor.leader_id.is_none()
-                    && selection_edges::cursor_shape_supports_cursor_animation(editor.cursor_shape)
-                {
-                    Some(editor.selections.newest_anchor().id)
-                } else {
-                    None
-                };
-
-                editor
-                    .cursor_animations
-                    .reconcile_newest_selection(newest_animation_selection_id);
-            } else {
-                editor.cursor_animations.clear();
-            }
-
-            for (player_color, selections) in selections {
-                for selection in selections {
-                    let cursor_position = selection.head;
-
-                    let in_range = visible_display_row_range.contains(&cursor_position.row());
-                    if (selection.is_local && !show_local_cursors)
-                        || !in_range
-                        || row_block_types.get(&cursor_position.row()) == Some(&true)
-                    {
-                        continue;
-                    }
-
-                    let cursor_row_layout = &line_layouts
-                        [cursor_position.row().minus(visible_display_row_range.start) as usize];
-                    let cursor_column = cursor_position.column() as usize;
-
-                    let cursor_character_x = cursor_row_layout.x_for_index(cursor_column)
-                        + cursor_row_layout
-                            .alignment_offset(self.style.text.text_align, text_hitbox.size.width);
-                    let next_column = cursor_row_layout.next_character_boundary(cursor_column);
-                    let cursor_next_x = cursor_row_layout.x_for_index(next_column)
-                        + cursor_row_layout
-                            .alignment_offset(self.style.text.text_align, text_hitbox.size.width);
-                    let mut cell_width = (cursor_next_x - cursor_character_x).abs();
-                    if cell_width == Pixels::ZERO {
-                        cell_width = em_advance;
-                    }
-
-                    let mut block_width = cell_width;
-                    let mut block_text = None;
-
-                    let is_cursor_in_redacted_range = redacted_ranges
-                        .iter()
-                        .any(|range| range.start <= cursor_position && cursor_position < range.end);
-
-                    if selection.cursor_shape == CursorShape::Block && !is_cursor_in_redacted_range
-                    {
-                        if let Some(text) = snapshot.grapheme_at(cursor_position).or_else(|| {
-                            if snapshot.is_empty() {
-                                snapshot.placeholder_text().and_then(|s| {
-                                    s.graphemes(true).next().map(|s| s.to_string().into())
-                                })
-                            } else {
-                                None
-                            }
-                        }) {
-                            let is_ascii_whitespace_only =
-                                text.as_ref().chars().all(|c| c.is_ascii_whitespace());
-                            let len = text.len();
-
-                            let mut font = cursor_row_layout
-                                .font_id_for_index(cursor_column)
-                                .and_then(|cursor_font_id| {
-                                    window.text_system().get_font_for_id(cursor_font_id)
-                                })
-                                .unwrap_or(self.style.text.font());
-                            font.features = self.style.text.font_features.clone();
-
-                            // Invert the text color for the block cursor. Ensure that the text
-                            // color is opaque enough to be visible against the background color.
-                            //
-                            // 0.75 is an arbitrary threshold to determine if the background color is
-                            // opaque enough to use as a text color.
-                            //
-                            // TODO: In the future we should ensure themes have a `text_inverse` color.
-                            let color = if cx.theme().colors().editor_background.a < 0.75 {
-                                match cx.theme().appearance {
-                                    Appearance::Dark => Hsla::black(),
-                                    Appearance::Light => Hsla::white(),
-                                }
-                            } else {
-                                cx.theme().colors().editor_background
-                            };
-
-                            let shaped = window.text_system().shape_line(
-                                text,
-                                cursor_row_layout.font_size,
-                                &[TextRun {
-                                    len,
-                                    font,
-                                    color,
-                                    ..Default::default()
-                                }],
-                                None,
-                            );
-                            if !is_ascii_whitespace_only {
-                                block_width = block_width.max(shaped.width);
-                            }
-                            block_text = Some(shaped);
-                        }
-                    }
-
-                    let x = cursor_character_x.min(cursor_next_x) - scroll_pixel_position.x.into();
-                    let y = ((cursor_position.row().as_f64() - scroll_position.y)
-                        * ScrollPixelOffset::from(line_height))
-                    .into();
-                    if selection.is_newest {
-                        editor.pixel_position_of_newest_cursor = Some(point(
-                            text_hitbox.origin.x + x + block_width / 2.,
-                            text_hitbox.origin.y + y + line_height / 2.,
-                        ));
-
-                        if autoscroll_containing_element {
-                            let top = text_hitbox.origin.y
-                                + ((cursor_position.row().as_f64() - scroll_position.y - 3.)
-                                    .max(0.)
-                                    * ScrollPixelOffset::from(line_height))
-                                .into();
-                            let left = text_hitbox.origin.x
-                                + ((cursor_position.column() as ScrollOffset
-                                    - scroll_position.x
-                                    - 3.)
-                                    .max(0.)
-                                    * ScrollPixelOffset::from(em_width))
-                                .into();
-
-                            let bottom = text_hitbox.origin.y
-                                + ((cursor_position.row().as_f64() - scroll_position.y + 4.)
-                                    * ScrollPixelOffset::from(line_height))
-                                .into();
-                            let right = text_hitbox.origin.x
-                                + ((cursor_position.column() as ScrollOffset - scroll_position.x
-                                    + 4.)
-                                    * ScrollPixelOffset::from(em_width))
-                                .into();
-
-                            autoscroll_bounds =
-                                Some(Bounds::from_corners(point(left, top), point(right, bottom)))
-                        }
-                    }
-
-                    let mut cursor = CursorLayout {
-                        color: player_color.cursor,
-                        block_width,
-                        origin: point(x, y),
-                        line_height,
-                        shape: selection.cursor_shape,
-                        block_text,
-                        cursor_name: None,
-                        animated_corners: None,
-                    };
-                    let cursor_name = selection.user_name.clone().map(|name| CursorName {
-                        string: name,
-                        color: self.style.background,
-                        is_top_row: cursor_position.row().0 == 0,
-                    });
-                    cursor.layout(content_origin, cursor_name, window, cx);
-                    if selection.is_local
-                        && selection_edges::cursor_shape_supports_cursor_animation(
-                            selection.cursor_shape,
-                        )
-                    {
-                        if let Some((cursor_viewport, animation_now)) = animation_context {
-                            handled_animation_cursors.insert(selection.id);
-                            let target_bounds =
-                                window.pixel_snap_bounds(cursor.bounds(content_origin));
-                            cursor.animated_corners = editor.cursor_animations.update_selection(
-                                selection.id,
-                                CursorAnimationFrame {
-                                    logical_position: LogicalCursorPosition {
-                                        row: cursor_position.row().0,
-                                        column: cursor_position.column(),
-                                    },
-                                    target_bounds,
-                                    viewport: cursor_viewport,
-                                },
-                                animation_now,
-                            );
-                            request_animation_frame |= cursor.animated_corners.is_some();
-                        }
-                    } else if animation_enabled && selection.is_local {
-                        editor.cursor_animations.remove(selection.id);
-                    }
-                    cursors.push(cursor);
-                }
-            }
-
-            if animation_enabled {
-                editor.cursor_animations.capture_newest_state();
-                editor
-                    .cursor_animations
-                    .retain(|selection_id| handled_animation_cursors.contains(&selection_id));
-                if request_animation_frame {
-                    window.request_animation_frame();
-                }
-            }
-
-            cursors
-        });
-
-        if let Some(bounds) = autoscroll_bounds {
-            window.request_autoscroll(bounds);
-        }
-
-        cursor_layouts
     }
 
     fn layout_navigation_overlays(
@@ -8191,12 +7936,8 @@ impl Element for EditorElement {
                         let text_width = bounds.size.width - gutter_dimensions.width;
 
                         let settings = EditorSettings::get_global(cx);
-                        let scrollbars_shown = settings.scrollbar.show != ShowScrollbar::Never;
-                        let vertical_scrollbar_width = (scrollbars_shown
-                            && settings.scrollbar.axes.vertical
-                            && self.editor.read(cx).show_scrollbars.vertical)
-                            .then_some(style.scrollbar_width)
-                            .unwrap_or_default();
+                        let vertical_scrollbar_width =
+                            prepaint::prepaint_vertical_scrollbar_width(self, settings, cx);
                         let right_margin = vertical_scrollbar_width;
 
                         let extended_right = 2 * em_width + right_margin;
@@ -8207,32 +7948,20 @@ impl Element for EditorElement {
                             extended_right,
                         };
 
-                        snapshot = self.editor.update(cx, |editor, cx| {
-                            editor.last_bounds = Some(bounds);
-                            editor.gutter_dimensions = gutter_dimensions;
-                            editor.set_visible_line_count(
-                                (bounds.size.height / line_height) as f64,
-                                window,
-                                cx,
-                            );
-                            editor.set_visible_column_count(f64::from(editor_width / em_advance));
-
-                            if matches!(editor.mode, EditorMode::AutoHeight { .. }) {
-                                snapshot
-                            } else {
-                                let wrap_width = calculate_wrap_width(
-                                    editor.soft_wrap_mode(cx),
-                                    editor_width,
-                                    em_layout_width,
-                                );
-
-                                if editor.set_wrap_width(wrap_width, cx) {
-                                    editor.snapshot(window, cx)
-                                } else {
-                                    snapshot
-                                }
-                            }
-                        });
+                        snapshot = prepaint::prepaint_configure_snapshot(
+                            self,
+                            snapshot,
+                            prepaint::SnapshotUpdate {
+                                bounds,
+                                gutter_dimensions: &gutter_dimensions,
+                                line_height,
+                                editor_width,
+                                em_advance,
+                                em_layout_width,
+                            },
+                            window,
+                            cx,
+                        );
 
                         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                         let gutter_hitbox = window.insert_hitbox(
@@ -8267,47 +7996,28 @@ impl Element for EditorElement {
                         let visible_height_in_lines = f64::from(visible_height / line_height);
 
                         // The max scroll position for the top of the window
-                        let scroll_beyond_last_line =
-                            self.editor.read(cx).scroll_beyond_last_line(cx);
-                        let max_scroll_top = match scroll_beyond_last_line {
-                            ScrollBeyondLastLine::OnePage => max_row,
-                            ScrollBeyondLastLine::Off => (max_row - height_in_lines + 1.).max(0.),
-                            ScrollBeyondLastLine::VerticalScrollMargin => {
-                                let settings = EditorSettings::get_global(cx);
-                                (max_row - height_in_lines + 1. + settings.vertical_scroll_margin)
-                                    .max(0.)
-                            }
-                        };
+                        let prepaint::ScrollInfo {
+                            scroll_beyond_last_line,
+                            max_scroll_top,
+                        } = prepaint::prepaint_scroll_info(self, max_row, height_in_lines, cx);
 
-                        let (
+                        let prepaint::AutoscrollOutput {
+                            snapshot: snapshot_after_autoscroll,
                             autoscroll_request,
                             autoscroll_containing_element,
                             needs_horizontal_autoscroll,
-                        ) = self.editor.update(cx, |editor, cx| {
-                            let autoscroll_request =
-                                editor.scroll_manager.take_autoscroll_request();
-
-                            let autoscroll_containing_element =
-                                autoscroll_request.is_some() || editor.has_pending_selection();
-
-                            let (needs_horizontal_autoscroll, was_scrolled) = editor
-                                .autoscroll_vertically(
-                                    bounds,
-                                    line_height,
-                                    max_scroll_top,
-                                    autoscroll_request,
-                                    window,
-                                    cx,
-                                );
-                            if was_scrolled.0 {
-                                snapshot = editor.snapshot(window, cx);
-                            }
-                            (
-                                autoscroll_request,
-                                autoscroll_containing_element,
-                                needs_horizontal_autoscroll,
-                            )
-                        });
+                        } = prepaint::prepaint_autoscroll(
+                            self,
+                            snapshot,
+                            prepaint::AutoscrollInput {
+                                bounds,
+                                line_height,
+                                max_scroll_top,
+                            },
+                            window,
+                            cx,
+                        );
+                        snapshot = snapshot_after_autoscroll;
 
                         let mut scroll_position = snapshot.scroll_position();
                         if !line_height.is_zero() {
@@ -8341,20 +8051,13 @@ impl Element for EditorElement {
                                 .is_none_or(|info| info.buffer_row.is_none())
                         };
 
-                        let start_anchor = if start_row == Default::default() {
-                            Anchor::Min
-                        } else {
-                            snapshot.buffer_snapshot().anchor_before(
-                                DisplayPoint::new(start_row, 0).to_offset(&snapshot, Bias::Left),
-                            )
-                        };
-                        let end_anchor = if end_row > max_row {
-                            Anchor::Max
-                        } else {
-                            snapshot.buffer_snapshot().anchor_before(
-                                DisplayPoint::new(end_row, 0).to_offset(&snapshot, Bias::Right),
-                            )
-                        };
+                        let (start_anchor, end_anchor) =
+                            prepaint::prepaint_anchors(prepaint::AnchorInput {
+                                snapshot: &snapshot,
+                                start_row,
+                                end_row,
+                                max_row,
+                            });
 
                         let mut highlighted_rows =
                             self.editor.read(cx).highlighted_display_rows_in_range(
@@ -8371,65 +8074,15 @@ impl Element for EditorElement {
                                 cx.theme(),
                             );
 
-                        struct DiffHunkHighlightColors {
-                            filled_background: Hsla,
-                            hollow_background: Hsla,
-                            hollow_border: Hsla,
-                        }
-
-                        let colors = cx.theme().colors();
-                        let added_diff_hunk_colors = DiffHunkHighlightColors {
-                            filled_background: colors.editor_diff_hunk_added_background,
-                            hollow_background: colors.editor_diff_hunk_added_hollow_background,
-                            hollow_border: colors.editor_diff_hunk_added_hollow_border,
-                        };
-                        let deleted_diff_hunk_colors = DiffHunkHighlightColors {
-                            filled_background: colors.editor_diff_hunk_deleted_background,
-                            hollow_background: colors.editor_diff_hunk_deleted_hollow_background,
-                            hollow_border: colors.editor_diff_hunk_deleted_hollow_border,
-                        };
-
-                        for (ix, row_info) in row_infos.iter().enumerate() {
-                            let Some(diff_status) = row_info.diff_status else {
-                                continue;
-                            };
-
-                            let diff_hunk_colors = match diff_status.kind {
-                                DiffHunkStatusKind::Added => &added_diff_hunk_colors,
-                                DiffHunkStatusKind::Deleted => &deleted_diff_hunk_colors,
-                                DiffHunkStatusKind::Modified => {
-                                    debug_panic!("modified diff status for row info");
-                                    continue;
-                                }
-                            };
-
-                            let hollow_highlight = LineHighlight {
-                                background: diff_hunk_colors.hollow_background.into(),
-                                border: Some(diff_hunk_colors.hollow_border),
-                                include_gutter: true,
-                                type_id: None,
-                            };
-
-                            let filled_highlight = LineHighlight {
-                                background: solid_background(diff_hunk_colors.filled_background),
-                                border: None,
-                                include_gutter: true,
-                                type_id: None,
-                            };
-
-                            let background = if self.diff_hunk_hollow(diff_status, cx) {
-                                hollow_highlight
-                            } else {
-                                filled_highlight
-                            };
-
-                            let base_display_point =
-                                DisplayPoint::new(start_row + DisplayRow(ix as u32), 0);
-
-                            highlighted_rows
-                                .entry(base_display_point.row())
-                                .or_insert(background);
-                        }
+                        prepaint::prepaint_diff_hunk_highlights(
+                            self,
+                            prepaint::DiffHunkHighlightInput {
+                                start_row,
+                                row_infos: &row_infos,
+                                highlighted_rows: &mut highlighted_rows,
+                            },
+                            cx,
+                        );
 
                         let highlighted_gutter_ranges =
                             self.editor.read(cx).gutter_highlights_in_range(
@@ -8450,81 +8103,19 @@ impl Element for EditorElement {
                             cx,
                         );
 
-                        let (local_selections, selected_buffer_ids, latest_selection_anchors): (
-                            Vec<Selection<Point>>,
-                            Vec<BufferId>,
-                            HashMap<BufferId, Anchor>,
-                        ) = self.editor.update(cx, |editor, cx| {
-                            let is_singleton = editor.buffer_kind(cx) == ItemBufferKind::Singleton;
-
-                            // Singleton buffers only need the newest selection anchor here.
-                            let selected_buffer_ids = if is_singleton {
-                                Vec::new()
-                            } else {
-                                let all_selections =
-                                    editor.selections.all::<Point>(&snapshot.display_snapshot);
-                                let mut selected_buffer_ids =
-                                    Vec::with_capacity(all_selections.len());
-
-                                for selection in all_selections {
-                                    for buffer_id in snapshot
-                                        .buffer_snapshot()
-                                        .buffer_ids_for_range(selection.range())
-                                    {
-                                        if selected_buffer_ids.last() != Some(&buffer_id) {
-                                            selected_buffer_ids.push(buffer_id);
-                                        }
-                                    }
-                                }
-
-                                selected_buffer_ids
-                            };
-
-                            let mut selections = editor.selections.disjoint_in_row_range(
-                                start_anchor..end_anchor,
-                                &snapshot.display_snapshot,
-                            );
-                            selections
-                                .extend(editor.selections.pending(&snapshot.display_snapshot));
-
-                            let latest_selection_anchors: HashMap<BufferId, Anchor> =
-                                if is_singleton {
-                                    let head = editor.selections.newest_anchor().head();
-                                    snapshot
-                                        .buffer_snapshot()
-                                        .anchor_to_buffer_anchor(head)
-                                        .map(|(text_anchor, _)| (text_anchor.buffer_id, head))
-                                        .into_iter()
-                                        .collect()
-                                } else {
-                                    let all_anchor_selections =
-                                        editor.selections.all_anchors(&snapshot.display_snapshot);
-                                    let mut anchors_by_buffer: HashMap<BufferId, (usize, Anchor)> =
-                                        HashMap::default();
-                                    for selection in all_anchor_selections.iter() {
-                                        let head = selection.head();
-                                        if let Some((text_anchor, _)) =
-                                            snapshot.buffer_snapshot().anchor_to_buffer_anchor(head)
-                                        {
-                                            anchors_by_buffer
-                                                .entry(text_anchor.buffer_id)
-                                                .and_modify(|(latest_id, latest_anchor)| {
-                                                    if selection.id > *latest_id {
-                                                        *latest_id = selection.id;
-                                                        *latest_anchor = head;
-                                                    }
-                                                })
-                                                .or_insert((selection.id, head));
-                                        }
-                                    }
-                                    anchors_by_buffer
-                                        .into_iter()
-                                        .map(|(buffer_id, (_, anchor))| (buffer_id, anchor))
-                                        .collect()
-                                };
-
-                            (selections, selected_buffer_ids, latest_selection_anchors)
-                        });
+                        let prepaint::SelectionData {
+                            local_selections,
+                            selected_buffer_ids,
+                            latest_selection_anchors,
+                        } = prepaint::prepaint_selection_data(
+                            self,
+                            prepaint::SelectionInput {
+                                snapshot: &snapshot,
+                                start_anchor,
+                                end_anchor,
+                            },
+                            cx,
+                        );
 
                         let (selections, mut active_rows, newest_selection_head) = self
                             .layout_selections(
@@ -8560,15 +8151,13 @@ impl Element for EditorElement {
                             })
                         });
 
-                        let breakpoint_rows = self.editor.update(cx, |editor, cx| {
-                            editor.active_breakpoints(start_row..end_row, window, cx)
-                        });
-
-                        for (display_row, (_, bp, state)) in &breakpoint_rows {
-                            if bp.is_enabled() && state.is_none_or(|s| s.verified) {
-                                active_rows.entry(*display_row).or_default().breakpoint = true;
-                            }
-                        }
+                        let breakpoint_rows = prepaint::prepaint_breakpoint_rows(
+                            self,
+                            &mut active_rows,
+                            start_row..end_row,
+                            window,
+                            cx,
+                        );
 
                         let gutter = Gutter {
                             line_height,
@@ -8668,21 +8257,12 @@ impl Element for EditorElement {
                             window,
                             cx,
                         );
-                        let new_renderer_widths = line_layouts
-                            .iter()
-                            .flat_map(|layout| &layout.fragments)
-                            .filter_map(|fragment| {
-                                if let LineFragment::Element { id, size, .. } = fragment {
-                                    Some((*id, size.width))
-                                } else {
-                                    None
-                                }
-                            });
-                        let renderer_widths_changed = request_layout.has_remaining_prepaint_depth()
-                            && self.editor.update(cx, |editor, cx| {
-                                editor.update_renderer_widths(new_renderer_widths, cx)
-                            });
-                        if renderer_widths_changed {
+                        if prepaint::prepaint_renderer_widths_changed(
+                            self,
+                            &line_layouts,
+                            request_layout,
+                            cx,
+                        ) {
                             return self.prepaint(
                                 None,
                                 _inspector_id,
@@ -8693,33 +8273,15 @@ impl Element for EditorElement {
                             );
                         }
 
-                        let longest_line_blame_width = self
-                            .editor
-                            .update(cx, |editor, cx| {
-                                if !editor.show_git_blame_inline {
-                                    return None;
-                                }
-                                let blame = editor.blame.as_ref()?;
-                                let (_, blame_entry) = blame
-                                    .update(cx, |blame, cx| {
-                                        let row_infos =
-                                            snapshot.row_infos(snapshot.longest_row()).next()?;
-                                        blame.blame_for_rows(&[row_infos], cx).next()
-                                    })
-                                    .flatten()?;
-                                let mut element =
-                                    render_inline_blame_entry(blame_entry, style, cx)?;
-                                let inline_blame_padding =
-                                    ProjectSettings::get_global(cx).git.inline_blame.padding as f32
-                                        * em_advance;
-                                Some(
-                                    element
-                                        .layout_as_root(AvailableSpace::min_size(), window, cx)
-                                        .width
-                                        + inline_blame_padding,
-                                )
-                            })
-                            .unwrap_or(Pixels::ZERO);
+                        let longest_line_blame_width = prepaint::prepaint_longest_line_blame_width(
+                            self,
+                            prepaint::BlameWidthInput {
+                                snapshot: &snapshot,
+                                em_advance,
+                            },
+                            window,
+                            cx,
+                        );
 
                         let longest_line_width = layout_line(
                             snapshot.longest_row(),
@@ -8805,52 +8367,47 @@ impl Element for EditorElement {
                             row_block_types,
                             resized_blocks,
                         } = blocks;
-                        if let Some(resized_blocks) = resized_blocks {
-                            if request_layout.has_remaining_prepaint_depth() {
-                                self.editor.update(cx, |editor, cx| {
-                                    editor.resize_blocks(
-                                        resized_blocks,
-                                        autoscroll_request.map(|(autoscroll, _)| autoscroll),
-                                        cx,
-                                    )
-                                });
-                                return self.prepaint(
-                                    None,
-                                    _inspector_id,
-                                    bounds,
-                                    request_layout,
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                debug_panic!(
-                                    "dropping block resize because prepaint depth \
-                                 limit was reached"
-                                );
-                            }
+                        if prepaint::prepaint_resize_blocks(
+                            self,
+                            prepaint::ResizeBlocksInput {
+                                resized_blocks,
+                                autoscroll_request,
+                            },
+                            request_layout,
+                            cx,
+                        ) {
+                            return self.prepaint(
+                                None,
+                                _inspector_id,
+                                bounds,
+                                request_layout,
+                                window,
+                                cx,
+                            );
                         }
 
-                        let sticky_buffer_header = if self.should_show_buffer_headers() {
-                            sticky_header_excerpt.map(|sticky_header_excerpt| {
-                                window.with_element_namespace("blocks", |window| {
-                                    self.layout_sticky_buffer_header(
-                                        sticky_header_excerpt,
-                                        scroll_position,
-                                        line_height,
-                                        right_margin,
-                                        &snapshot,
-                                        &hitbox,
-                                        &selected_buffer_ids,
-                                        &blocks,
-                                        &latest_selection_anchors,
-                                        window,
-                                        cx,
-                                    )
+                        let sticky_buffer_header = self
+                            .should_show_buffer_headers()
+                            .then(|| {
+                                sticky_header_excerpt.map(|sticky_header_excerpt| {
+                                    window.with_element_namespace("blocks", |window| {
+                                        self.layout_sticky_buffer_header(
+                                            sticky_header_excerpt,
+                                            scroll_position,
+                                            line_height,
+                                            right_margin,
+                                            &snapshot,
+                                            &hitbox,
+                                            &selected_buffer_ids,
+                                            &blocks,
+                                            &latest_selection_anchors,
+                                            window,
+                                            cx,
+                                        )
+                                    })
                                 })
                             })
-                        } else {
-                            None
-                        };
+                            .flatten();
 
                         let scroll_max: gpui::Point<ScrollPixelOffset> = point(
                             ScrollPixelOffset::from(
@@ -8859,32 +8416,23 @@ impl Element for EditorElement {
                             max_scroll_top,
                         );
 
-                        self.editor.update(cx, |editor, cx| {
-                            if editor.scroll_manager.clamp_scroll_left(scroll_max.x, cx) {
-                                scroll_position.x = scroll_max.x.min(scroll_position.x);
-                            }
-
-                            if needs_horizontal_autoscroll.0
-                                && let Some(new_scroll_position) = editor.autoscroll_horizontally(
-                                    start_row,
-                                    editor_width,
-                                    scroll_width,
-                                    em_advance,
-                                    &line_layouts,
-                                    autoscroll_request,
-                                    window,
-                                    cx,
-                                )
-                            {
-                                scroll_position.x = new_scroll_position.x;
-                            }
-                        });
-
-                        if !em_layout_width.is_zero() {
-                            scroll_position.x = window
-                                .pixel_snap_f64(scroll_position.x * f64::from(em_layout_width))
-                                / f64::from(em_layout_width);
-                        }
+                        scroll_position = prepaint::prepaint_clamp_scroll(
+                            self,
+                            prepaint::ScrollClampInput {
+                                scroll_position,
+                                scroll_max,
+                                editor_width,
+                                start_row,
+                                scroll_width,
+                                em_advance,
+                                line_layouts: &line_layouts,
+                                autoscroll_request,
+                                needs_horizontal_autoscroll,
+                                em_layout_width,
+                            },
+                            window,
+                            cx,
+                        );
 
                         let scroll_pixel_position = point(
                             scroll_position.x * f64::from(em_layout_width),
@@ -8901,43 +8449,39 @@ impl Element for EditorElement {
                             window,
                             cx,
                         );
-                        let sticky_headers = if is_singleton
-                            && EditorSettings::get_global(cx).sticky_scroll.enabled
-                        {
-                            let relative = self.editor.read(cx).relative_line_numbers(cx);
-                            self.layout_sticky_headers(
-                                &snapshot,
+                        let sticky_headers = prepaint::prepaint_sticky_headers(
+                            self,
+                            prepaint::StickyHeadersInput {
+                                snapshot: &snapshot,
+                                is_singleton,
                                 editor_width,
-                                is_row_soft_wrapped,
                                 line_height,
                                 scroll_pixel_position,
                                 content_origin,
-                                &gutter_dimensions,
-                                &gutter_hitbox,
-                                &text_hitbox,
-                                relative,
+                                gutter_dimensions: &gutter_dimensions,
+                                gutter_hitbox: &gutter_hitbox,
+                                text_hitbox: &text_hitbox,
                                 current_selection_head,
-                                window,
-                                cx,
-                            )
-                        } else {
-                            None
-                        };
-                        let indent_guides =
-                            if scroll_pixel_position != preliminary_scroll_pixel_position {
-                                self.layout_indent_guides(
-                                    content_origin,
-                                    text_hitbox.origin,
-                                    start_buffer_row..end_buffer_row,
-                                    scroll_pixel_position,
-                                    line_height,
-                                    &snapshot,
-                                    window,
-                                    cx,
-                                )
-                            } else {
-                                indent_guides
-                            };
+                            },
+                            is_row_soft_wrapped,
+                            window,
+                            cx,
+                        );
+                        let indent_guides = prepaint::prepaint_indent_guides(
+                            self,
+                            prepaint::IndentGuidesInput {
+                                snapshot: &snapshot,
+                                content_origin,
+                                text_origin: text_hitbox.origin,
+                                visible_buffer_range: start_buffer_row..end_buffer_row,
+                                preliminary_scroll_pixel_position,
+                                scroll_pixel_position,
+                                line_height,
+                                indent_guides,
+                            },
+                            window,
+                            cx,
+                        );
 
                         let crease_trailers =
                             window.with_element_namespace("crease_trailers", |window| {
@@ -8999,62 +8543,33 @@ impl Element for EditorElement {
                             cx,
                         );
 
-                        let mut inline_blame_layout = None;
-                        let mut inline_code_actions = None;
-                        if let Some(newest_selection_head) = newest_selection_head {
-                            let display_row = newest_selection_head.row();
-                            if (start_row..end_row).contains(&display_row)
-                                && !row_block_types.contains_key(&display_row)
-                            {
-                                inline_code_actions = self.layout_inline_code_actions(
-                                    newest_selection_head,
-                                    content_origin,
-                                    scroll_position,
-                                    scroll_pixel_position,
-                                    line_height,
-                                    &snapshot,
-                                    window,
-                                    cx,
-                                );
-
-                                let line_ix = display_row.minus(start_row) as usize;
-                                if let (Some(row_info), Some(line_layout), Some(crease_trailer)) = (
-                                    row_infos.get(line_ix),
-                                    line_layouts.get(line_ix),
-                                    crease_trailers.get(line_ix),
-                                ) {
-                                    let crease_trailer_layout = crease_trailer.as_ref();
-                                    if let Some(layout) = self.layout_inline_blame(
-                                        display_row,
-                                        row_info,
-                                        line_layout,
-                                        crease_trailer_layout,
-                                        code_vision.get(&display_row).map(|layout| layout.right),
-                                        em_width,
-                                        content_origin,
-                                        scroll_position,
-                                        scroll_pixel_position,
-                                        line_height,
-                                        window,
-                                        cx,
-                                    ) {
-                                        inline_blame_layout = Some(layout);
-                                        // Blame overrides inline diagnostics
-                                        inline_diagnostics.remove(&display_row);
-                                    }
-                                } else {
-                                    log::error!(
-                                        "bug: line_ix {} is out of bounds - row_infos.len(): {}, \
-                                    line_layouts.len(): {}, \
-                                    crease_trailers.len(): {}",
-                                        line_ix,
-                                        row_infos.len(),
-                                        line_layouts.len(),
-                                        crease_trailers.len(),
-                                    );
-                                }
-                            }
-                        }
+                        let prepaint::InlineLayoutsOutput {
+                            inline_blame_layout,
+                            inline_code_actions,
+                        } = prepaint::prepaint_inline_layouts(
+                            self,
+                            prepaint::InlineLayoutsText {
+                                newest_selection_head,
+                                start_row,
+                                end_row,
+                                row_block_types: &row_block_types,
+                                snapshot: &snapshot,
+                                content_origin,
+                                scroll_position,
+                                scroll_pixel_position,
+                                line_height,
+                                inline_diagnostics: &mut inline_diagnostics,
+                            },
+                            prepaint::InlineLayoutsRows {
+                                row_infos: &row_infos,
+                                line_layouts: &line_layouts,
+                                crease_trailers: &crease_trailers,
+                                code_vision: &code_vision,
+                                em_width,
+                            },
+                            window,
+                            cx,
+                        );
 
                         let blamed_display_rows = self.layout_blame_entries(
                             &row_infos,
@@ -9110,21 +8625,26 @@ impl Element for EditorElement {
                             .iter()
                             .any(|c| !visible_row_range.contains(&c.0.row()));
 
-                        let visible_cursors = self.layout_visible_cursors(
-                            &snapshot,
-                            &selections,
-                            &row_block_types,
-                            start_row..end_row,
-                            &line_layouts,
-                            &text_hitbox,
-                            content_origin,
-                            scroll_position,
-                            scroll_pixel_position,
-                            line_height,
-                            em_width,
-                            em_advance,
-                            autoscroll_containing_element,
-                            &redacted_ranges,
+                        let visible_cursors = visible_cursors::layout_visible_cursors(
+                            &visible_cursors::VisibleCursorsLayoutContext {
+                                element: self,
+                                snapshot: &snapshot,
+                                selections: &selections,
+                                row_block_types: &row_block_types,
+                                visible_display_row_range: &(start_row..end_row),
+                                line_layouts: &line_layouts,
+                                redacted_ranges: &redacted_ranges,
+                                autoscroll_containing_element,
+                                em_width,
+                                viewport_layout: cursor_animation::CursorViewportLayout {
+                                    content_origin,
+                                    text_bounds: text_hitbox.bounds,
+                                    scroll_position,
+                                    scroll_pixel_position,
+                                    line_height,
+                                    em_advance,
+                                },
+                            },
                             window,
                             cx,
                         );
@@ -9141,30 +8661,17 @@ impl Element for EditorElement {
                             cx,
                         );
 
-                        let frozen_scroll_state =
-                            if self.editor.read(cx).search_results_hold.is_some() {
-                                let is_rewrapping =
-                                    self.editor.read(cx).display_map.read(cx).is_rewrapping(cx);
-                                self.editor.update(cx, |editor, _| {
-                                    editor.frozen_scroll_range(
-                                        is_rewrapping,
-                                        scrollbar_layout_information.scroll_range,
-                                        editor_width,
-                                        scrollbar_layout_information.editor_bounds.size,
-                                    )
-                                })
-                            } else {
-                                None
-                            };
-                        let effective_scrollbar_layout_information =
-                            frozen_scroll_state.map_or(scrollbar_layout_information, |settled| {
-                                ScrollbarLayoutInformation {
-                                    scroll_range: settled.range,
-                                    ..scrollbar_layout_information
-                                }
-                            });
-                        let effective_editor_width = frozen_scroll_state
-                            .map_or(editor_width, |settled| settled.editor_width);
+                        let prepaint::EffectiveScroll {
+                            scrollbar_layout_information: effective_scrollbar_layout_information,
+                            editor_width: effective_editor_width,
+                        } = prepaint::prepaint_effective_scroll(
+                            self,
+                            prepaint::EffectiveScrollInput {
+                                scrollbar_layout_information,
+                                editor_width,
+                            },
+                            cx,
+                        );
 
                         let inspection_widget_layout =
                             self.layout_inspection_widget(&text_hitbox, window, cx);
@@ -9187,27 +8694,22 @@ impl Element for EditorElement {
 
                         let gutter_settings = EditorSettings::get_global(cx).gutter;
 
-                        let context_menu_layout =
-                            if let Some(newest_selection_head) = newest_selection_head {
-                                if (start_row..end_row).contains(&newest_selection_head.row()) {
-                                    self.layout_cursor_popovers(
-                                        line_height,
-                                        &text_hitbox,
-                                        content_origin,
-                                        right_margin,
-                                        start_row,
-                                        scroll_pixel_position,
-                                        &line_layouts,
-                                        newest_selection_head,
-                                        window,
-                                        cx,
-                                    )
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
+                        let context_menu_layout = prepaint::prepaint_context_menu_layout(
+                            self,
+                            prepaint::ContextMenuInput {
+                                newest_selection_head,
+                                start_row,
+                                end_row,
+                                line_height,
+                                text_hitbox: &text_hitbox,
+                                content_origin,
+                                right_margin,
+                                scroll_pixel_position,
+                                line_layouts: &line_layouts,
+                            },
+                            window,
+                            cx,
+                        );
 
                         self.layout_gutter_menu(
                             line_height,
@@ -9229,51 +8731,35 @@ impl Element for EditorElement {
                             rows
                         });
 
-                        let bookmarks = if show_bookmarks {
-                            self.layout_bookmarks(&gutter, &bookmark_rows, window, cx)
-                        } else {
-                            Vec::new()
-                        };
+                        let bookmarks = show_bookmarks
+                            .then(|| self.layout_bookmarks(&gutter, &bookmark_rows, window, cx))
+                            .unwrap_or_default();
 
                         let show_breakpoints = snapshot
                             .show_breakpoints
                             .unwrap_or(gutter_settings.breakpoints);
 
-                        let mut breakpoints = if show_breakpoints {
-                            self.layout_breakpoints(&gutter, &breakpoint_rows, window, cx)
-                        } else {
-                            Vec::new()
-                        };
+                        let mut breakpoints = show_breakpoints
+                            .then(|| self.layout_breakpoints(&gutter, &breakpoint_rows, window, cx))
+                            .unwrap_or_default();
 
-                        let gutter_hover_button = self
-                            .editor
-                            .read(cx)
-                            .gutter_hover_button
-                            .0
-                            .filter(|phantom| phantom.is_active)
-                            .map(|phantom| phantom.display_row);
-                        let mut hover_button_line_number_row: Option<MultiBufferRow> = None;
-                        let mut gutter_hover_button_bounds: Option<Bounds<Pixels>> = None;
-
-                        if let Some(row) = gutter_hover_button
-                            && !breakpoint_rows.contains_key(&row)
-                            && !bookmark_rows.contains(&row)
-                            && (show_bookmarks
-                                || show_breakpoints
-                                || self.editor.read(cx).custom_gutter_hover_button.is_some())
-                        {
-                            let position = snapshot
-                                .display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);
-                            if let Some((hover_button, bounds)) =
-                                self.layout_gutter_hover_button(&gutter, position, row, window, cx)
-                            {
-                                breakpoints.push(hover_button);
-                                gutter_hover_button_bounds = bounds;
-                                hover_button_line_number_row = Some(MultiBufferRow(
-                                    DisplayPoint::new(row, 0).to_point(&snapshot).row,
-                                ));
-                            }
-                        }
+                        let prepaint::layout::HoverButtonLayout {
+                            bounds: gutter_hover_button_bounds,
+                            line_number_row: hover_button_line_number_row,
+                        } = prepaint::layout::prepaint_gutter_hover_button(
+                            self,
+                            prepaint::layout::HoverButtonInput {
+                                gutter: &gutter,
+                                snapshot: &snapshot,
+                                breakpoint_rows: &breakpoint_rows,
+                                bookmark_rows: &bookmark_rows,
+                                show_bookmarks,
+                                show_breakpoints,
+                                breakpoints: &mut breakpoints,
+                            },
+                            window,
+                            cx,
+                        );
 
                         self.layout_signature_help(
                             &hitbox,
@@ -9289,23 +8775,23 @@ impl Element for EditorElement {
                             cx,
                         );
 
-                        if !cx.has_active_drag() {
-                            self.layout_hover_popovers(
-                                &snapshot,
-                                &hitbox,
-                                start_row..end_row,
+                        prepaint::prepaint_hover_popovers(
+                            self,
+                            prepaint::HoverPopoversInput {
+                                snapshot: &snapshot,
+                                hitbox: &hitbox,
+                                start_row,
+                                end_row,
                                 content_origin,
                                 scroll_pixel_position,
-                                &line_layouts,
+                                line_layouts: &line_layouts,
                                 line_height,
                                 em_width,
                                 context_menu_layout,
-                                window,
-                                cx,
-                            );
-
-                            self.layout_blame_popover(&snapshot, &hitbox, line_height, window, cx);
-                        }
+                            },
+                            window,
+                            cx,
+                        );
 
                         let mouse_context_menu = self.layout_mouse_context_menu(
                             &snapshot,
@@ -9383,43 +8869,24 @@ impl Element for EditorElement {
 
                         let mode = snapshot.mode.clone();
 
-                        let sticky_scroll_header_height = sticky_headers
-                            .as_ref()
-                            .and_then(|headers| headers.lines.last())
-                            .map_or(Pixels::ZERO, |last| last.offset + line_height);
-
-                        let has_sticky_buffer_header =
-                            sticky_buffer_header.is_some() || sticky_header_excerpt_id.is_some();
-                        let sticky_header_height = if has_sticky_buffer_header {
-                            let full_height = FILE_HEADER_HEIGHT as f32 * line_height;
-                            let display_row = blocks
-                                .iter()
-                                .filter(|block| block.is_buffer_header)
-                                .find_map(|block| {
-                                    block.row.filter(|row| row.0 > scroll_position.y as u32)
-                                });
-                            let offset = match display_row {
-                                Some(display_row) => {
-                                    let max_row = display_row.0.saturating_sub(FILE_HEADER_HEIGHT);
-                                    let offset = (scroll_position.y - max_row as f64).max(0.0);
-                                    let slide_up =
-                                        Pixels::from(offset * ScrollPixelOffset::from(line_height));
-
-                                    (full_height - slide_up).max(Pixels::ZERO)
-                                }
-                                None => full_height,
-                            };
-                            let header_bottom_padding =
-                                BUFFER_HEADER_PADDING.to_pixels(window.rem_size());
-                            sticky_scroll_header_height + offset - header_bottom_padding
-                        } else {
-                            sticky_scroll_header_height
-                        };
+                        let sticky_header_height = prepaint::prepaint_sticky_header_height(
+                            prepaint::StickyHeaderHeightInput {
+                                sticky_headers: sticky_headers.as_ref(),
+                                sticky_buffer_header: sticky_buffer_header.as_ref(),
+                                sticky_header_excerpt_id,
+                                blocks: &blocks,
+                                scroll_position,
+                                line_height,
+                            },
+                            window,
+                        );
 
                         let (diff_hunk_controls, diff_hunk_control_bounds) =
-                            if is_read_only && self.editor.read(cx).diff_hunk_renderer.is_none() {
-                                (vec![], vec![])
-                            } else {
+                            if prepaint::layout::prepaint_diff_hunk_controls_enabled(
+                                self,
+                                is_read_only,
+                                cx,
+                            ) {
                                 self.layout_diff_hunk_controls(
                                     start_row..end_row,
                                     &row_infos,
@@ -9471,9 +8938,9 @@ impl Element for EditorElement {
                         });
 
                         let visible_horizontal_scrollbar =
-                            scrollbars_layout.as_ref().is_some_and(|scrollbars_layout| {
-                                scrollbars_layout.visible && scrollbars_layout.horizontal.is_some()
-                            });
+                            prepaint::layout::prepaint_visible_horizontal_scrollbar(
+                                scrollbars_layout.as_ref(),
+                            );
 
                         self.editor.update(cx, |editor, _| {
                             editor.last_position_map = Some(position_map.clone());
@@ -13175,22 +12642,6 @@ mod tests {
             assert_eq!(out[2].color, text_color);
             assert_eq!(out[3].color, adjusted_bg1);
         }
-    }
-
-    #[test]
-    fn cursor_animation_supports_bar_and_block_shapes() {
-        assert!(selection_edges::cursor_shape_supports_cursor_animation(
-            CursorShape::Bar
-        ));
-        assert!(selection_edges::cursor_shape_supports_cursor_animation(
-            CursorShape::Block
-        ));
-        assert!(!selection_edges::cursor_shape_supports_cursor_animation(
-            CursorShape::Underline
-        ));
-        assert!(!selection_edges::cursor_shape_supports_cursor_animation(
-            CursorShape::Hollow
-        ));
     }
 
     #[test]
