@@ -75,7 +75,7 @@ Each issue gets a machine and a pull request of its own, and its jobs and artifa
 Keep the returned run ID and watch it in the background when the token can read checks. A batch result is not the status of each issue: use the per-task jobs below.
 
 ```sh
-gh run watch <run-id> --repo FeodosiiShus/Flint --exit-status
+gh run watch <run-id> --repo FeodosiiShus/Flint --exit-status --interval 60
 ```
 
 A small task takes about 40 minutes with its checks, and up to 80 when it needs the second round. A crate that most others use, such as `util`, `path` or `language`, takes longer: all of them are tested then.
