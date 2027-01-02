@@ -164,8 +164,10 @@ case "$stage" in
       if [ "$said" != late ]; then echo "$said" > "$AGENT_TASK_WORK/ci/$number/result"; fi
     fi
     # A reviewer that tries something out.
-    echo "tried out" > code
+    # In a new file that takes its place: the other reviewer's git may have the old one mapped into memory.
     echo "tried out" > "tried-$part"
+    cp "tried-$part" "code-$part"
+    mv "code-$part" code
     said="PASS"
     if [ "$part" = "${FAKE_FINDER:-task}" ]; then said="$FAKE_REVIEW"; fi
     if [ "$part" != "${FAKE_SILENT:-}" ] || [ "$(grep -c "^review$" "$FAKE_STAGES")" -gt "${FAKE_SILENCES:-0}" ]; then
