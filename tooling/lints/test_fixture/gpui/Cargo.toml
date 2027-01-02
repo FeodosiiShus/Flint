@@ -8,5 +8,7 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+gpui_macros = { path = "../gpui_macros" }
+scheduler = { path = "../scheduler" }
 serde_json = { path = "../serde_json" }
 anyhow = { path = "../anyhow" }
