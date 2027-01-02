@@ -6,8 +6,11 @@
     clippy::unwrap_used
 )]
 mod command_palette_settings;
+mod humanize;
 mod persistence;
 mod render;
+
+pub use humanize::humanize_action_name;
 
 use std::{
     cmp::{self, Reverse},
@@ -197,10 +200,7 @@ pub struct CommandPaletteDelegate {
     matches: Vec<StringMatch>,
     selected_ix: usize,
     previous_focus_handle: FocusHandle,
-    updating_matches: Option<(
-        Task<()>,
-        postage::dispatch::Receiver<(Vec<Command>, Vec<StringMatch>, CommandInterceptResult)>,
-    )>,
+    updating_matches: Option<(Task<()>, postage::dispatch::Receiver<MatchUpdate>)>,
     query_history: QueryHistory,
 }
 
@@ -214,6 +214,13 @@ struct Command {
 struct CommandUsage {
     last_invoked: i64,
     invocations: u16,
+}
+
+#[derive(Debug)]
+struct MatchUpdate {
+    commands: Vec<Command>,
+    matches: Vec<StringMatch>,
+    intercept_result: CommandInterceptResult,
 }
 
 #[derive(Default)]
@@ -335,14 +342,17 @@ impl CommandPaletteDelegate {
     fn matches_updated(
         &mut self,
         query: String,
-        mut commands: Vec<Command>,
-        mut matches: Vec<StringMatch>,
-        intercept_result: CommandInterceptResult,
+        update: MatchUpdate,
         _: &mut Context<Picker<Self>>,
     ) {
         self.updating_matches.take();
         self.latest_query = query;
 
+        let MatchUpdate {
+            mut commands,
+            mut matches,
+            intercept_result,
+        } = update;
         let mut new_matches = Vec::new();
 
         for CommandInterceptItem {
@@ -351,10 +361,11 @@ impl CommandPaletteDelegate {
             positions,
         } in intercept_result.results
         {
-            if let Some(idx) = matches
-                .iter()
-                .position(|m| commands[m.candidate_id].action.partial_eq(&*action))
-            {
+            if let Some(idx) = matches.iter().position(|m| {
+                commands
+                    .get(m.candidate_id)
+                    .is_some_and(|command| command.action.partial_eq(&*action))
+            }) {
                 matches.remove(idx);
             }
             let string = SharedString::from(string);
@@ -446,6 +457,29 @@ impl CommandPaletteDelegate {
         // this gets called in headless tests where there are no commands loaded
         // so we need to return an Option here
         self.commands.get(action_ix)
+    }
+
+    fn confirm_secondary(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let Some(selected_command) = self.selected_command() else {
+            return;
+        };
+        let action_name = selected_command.action.name();
+        let open_keymap = Box::new(zed_actions::ChangeKeybinding {
+            action: action_name.to_string(),
+        });
+        window.dispatch_action(open_keymap, cx);
+        self.dismissed(window, cx);
+    }
+
+    fn take_selected_command(&mut self) -> Option<Command> {
+        let action_ix = self.matches.get(self.selected_ix)?.candidate_id;
+        let command = self.commands.get(action_ix).cloned()?;
+        self.matches.clear();
+        self.commands.clear();
+        Some(command)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -580,24 +614,26 @@ impl PickerDelegate for CommandPaletteDelegate {
                     CommandInterceptResult::default()
                 };
 
-                tx.send((commands, matches, intercept_result))
-                    .await
-                    .log_err();
+                tx.send(MatchUpdate {
+                    commands,
+                    matches,
+                    intercept_result,
+                })
+                .await
+                .log_err();
             }
         });
 
         self.updating_matches = Some((task, rx.clone()));
 
         cx.spawn_in(window, async move |picker, cx| {
-            let Some((commands, matches, intercept_result)) = rx.recv().await else {
+            let Some(update) = rx.recv().await else {
                 return;
             };
 
             picker
                 .update(cx, |picker, cx| {
-                    picker
-                        .delegate
-                        .matches_updated(query, commands, matches, intercept_result, cx)
+                    picker.delegate.matches_updated(query, update, cx)
                 })
                 .ok();
         })
@@ -618,8 +654,8 @@ impl PickerDelegate for CommandPaletteDelegate {
             .foreground_executor()
             .block_with_timeout(duration, rx.clone().recv())
         {
-            Ok(Some((commands, matches, interceptor_result))) => {
-                self.matches_updated(query, commands, matches, interceptor_result, cx);
+            Ok(Some(update)) => {
+                self.matches_updated(query, update, cx);
                 true
             }
             _ => {
@@ -637,18 +673,7 @@ impl PickerDelegate for CommandPaletteDelegate {
 
     fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         if secondary {
-            if self.matches.is_empty() {
-                return;
-            }
-            let Some(selected_command) = self.selected_command() else {
-                return;
-            };
-            let action_name = selected_command.action.name();
-            let open_keymap = Box::new(zed_actions::ChangeKeybinding {
-                action: action_name.to_string(),
-            });
-            window.dispatch_action(open_keymap, cx);
-            self.dismissed(window, cx);
+            self.confirm_secondary(window, cx);
             return;
         }
 
@@ -662,10 +687,10 @@ impl PickerDelegate for CommandPaletteDelegate {
             self.query_history.reset_cursor();
         }
 
-        let action_ix = self.matches[self.selected_ix].candidate_id;
-        let command = self.commands.swap_remove(action_ix);
-        self.matches.clear();
-        self.commands.clear();
+        let Some(command) = self.take_selected_command() else {
+            self.dismissed(window, cx);
+            return;
+        };
         let command_name = command.name.clone();
         let latest_query = self.latest_query.clone();
         let db = CommandPaletteDB::global(cx);
@@ -724,73 +749,6 @@ pub fn resolve_command_alias(query: String, cx: &App) -> String {
     }
 }
 
-pub fn humanize_action_name(name: &str) -> String {
-    let chars = name.chars().collect::<Vec<_>>();
-    let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
-    let mut result = String::with_capacity(capacity);
-    let mut index = 0;
-
-    while index < chars.len() {
-        let char = chars[index];
-        if char == ':' {
-            if result.ends_with(':') {
-                result.push(' ');
-            } else {
-                result.push(':');
-            }
-            index += 1;
-        } else if char == '_' {
-            result.push(' ');
-            index += 1;
-        } else if char.is_uppercase() {
-            let start = index;
-            index += 1;
-            while chars
-                .get(index)
-                .is_some_and(|next_char| next_char.is_uppercase())
-            {
-                index += 1;
-            }
-
-            let uppercase_run = &chars[start..index];
-            if uppercase_run.len() > 1 {
-                let split_before_last = chars
-                    .get(index)
-                    .is_some_and(|next_char| next_char.is_lowercase());
-                let acronym_end = if split_before_last {
-                    uppercase_run.len() - 1
-                } else {
-                    uppercase_run.len()
-                };
-
-                if acronym_end > 0 {
-                    if !result.ends_with(' ') {
-                        result.push(' ');
-                    }
-                    result.extend(&uppercase_run[..acronym_end]);
-                }
-
-                if split_before_last {
-                    if !result.ends_with(' ') {
-                        result.push(' ');
-                    }
-                    result.extend(uppercase_run[acronym_end].to_lowercase());
-                }
-            } else {
-                if !result.ends_with(' ') {
-                    result.push(' ');
-                }
-                result.extend(char.to_lowercase());
-            }
-        } else {
-            result.push(char);
-            index += 1;
-        }
-    }
-
-    result
-}
-
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Command")
@@ -814,27 +772,6 @@ mod tests {
     use project::Project;
     use settings::KeymapFile;
     use workspace::{AppState, MultiWorkspace, Workspace};
-
-    #[test]
-    fn test_humanize_action_name() {
-        assert_eq!(
-            humanize_action_name("editor::GoToDefinition"),
-            "editor: go to definition"
-        );
-        assert_eq!(
-            humanize_action_name("editor::Backspace"),
-            "editor: backspace"
-        );
-        assert_eq!(
-            humanize_action_name("go_to_line::Deploy"),
-            "go to line: deploy"
-        );
-        assert_eq!(humanize_action_name("editor::OpenURL"), "editor: open URL");
-        assert_eq!(
-            humanize_action_name("editor::OpenURLParser"),
-            "editor: open URL parser"
-        );
-    }
 
     #[test]
     fn test_normalize_query() {
@@ -1260,9 +1197,11 @@ mod tests {
                 };
                 picker.delegate.matches_updated(
                     String::new(),
-                    commands,
-                    matches,
-                    intercept_result,
+                    MatchUpdate {
+                        commands,
+                        matches,
+                        intercept_result,
+                    },
                     cx,
                 );
                 assert_eq!(
