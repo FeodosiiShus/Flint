@@ -30,7 +30,7 @@ const HEADERLESS_DIALOGS = new Map([
 const BUTTON_COMPONENT_ALLOWLIST = new Map([
   ["crates/workspace/src/tool_window_bar.rs", "the search field and the Tool windows button of the sidebar"],
   ["crates/title_bar/src/toolbar_widgets.rs", "the main toolbar widgets and search field"],
-  ["crates/settings_ui/src/components/number_field.rs", "the number field's stepper arrows"],
+  ["crates/settings_controls/src/number_field.rs", "the number field's stepper arrows"],
   ["crates/settings_ui/src/settings_ui.rs", "the focus ring around a standard DialogButton"],
   ["crates/gpui/src/_accessibility.rs", "GPUI's accessibility documentation"],
   ["crates/gpui/examples/a11y.rs", "a GPUI example"],

@@ -1,7 +1,7 @@
 use super::*;
 use crate::AnySettingField;
-use crate::components::input_field::confirmed_value as input_confirmed_value;
 use gpui::{AnyElement, Entity, TestAppContext, VisualTestContext, div};
+use settings_controls::input_field::confirmed_value as input_confirmed_value;
 use std::sync::Arc;
 use util::rel_path::RelPath;
 

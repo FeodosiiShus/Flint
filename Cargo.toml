@@ -107,6 +107,7 @@ members = [
     "crates/session",
     "crates/settings",
     "crates/settings_content",
+    "crates/settings_controls",
     "crates/settings_json",
     "crates/settings_macros",
     "crates/settings_ui",
@@ -263,6 +264,7 @@ search_everywhere = { path = "crates/search_everywhere" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
+settings_controls = { path = "crates/settings_controls" }
 settings_json = { path = "crates/settings_json", default-features = false }
 settings_macros = { path = "crates/settings_macros" }
 settings_ui = { path = "crates/settings_ui" }

@@ -11603,6 +11603,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings_controls"
+version = "0.1.0"
+dependencies = [
+ "component",
+ "editor",
+ "fuzzy",
+ "gpui",
+ "heck 0.5.0",
+ "log",
+ "menu",
+ "picker",
+ "settings",
+ "strum",
+ "theme",
+ "ui",
+ "zed_actions",
+]
+
+[[package]]
 name = "settings_json"
 version = "0.1.0"
 dependencies = [
@@ -11632,19 +11651,16 @@ name = "settings_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "component",
  "editor",
  "fs",
  "futures",
  "fuzzy",
  "gpui",
- "heck 0.5.0",
  "itertools 0.14.0",
  "language",
  "log",
  "menu",
  "paths",
- "picker",
  "platform_title_bar",
  "pretty_assertions",
  "project",
@@ -11654,6 +11670,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "settings_controls",
  "strum",
  "theme",
  "theme_settings",
