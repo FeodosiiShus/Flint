@@ -304,7 +304,7 @@ impl TextFinder {
     fn take_search_task(
         &self,
         cx: &mut App,
-    ) -> Option<Task<Option<project::SearchResults<project::search::SearchResult>>>> {
+    ) -> Option<Task<Option<project::SearchResults<search_query::SearchResult>>>> {
         self.picker
             .read(cx)
             .delegate

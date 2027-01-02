@@ -72,11 +72,11 @@ use project::{
     Event,
     git_store::{GitStoreEvent, Repository, RepositoryEvent, StatusEntry, pending_op},
     project_search::Search,
-    search::{SearchQuery, SearchResult},
     *,
 };
 use rand::{Rng as _, rngs::StdRng};
 use remote_reset::open_real_git_project;
+use search_query::{SearchQuery, SearchResult};
 use serde_json::json;
 use settings::{GlobalLspSettingsContent, SettingsStore, SplicingVec};
 #[cfg(target_os = "linux")]

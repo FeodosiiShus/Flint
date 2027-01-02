@@ -4,10 +4,8 @@ use collections::HashMap;
 use fs::FakeFs;
 use futures::FutureExt as _;
 use language::Buffer;
-use project::{
-    Project,
-    search::{MatchPositionHint, SearchQuery},
-};
+use project::Project;
+use search_query::{MatchPositionHint, SearchQuery};
 use serde_json::json;
 use text::Rope;
 use util::{

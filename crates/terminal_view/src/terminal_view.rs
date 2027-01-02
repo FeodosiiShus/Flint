@@ -27,7 +27,7 @@ use gpui::{
 };
 use menu;
 use persistence::TerminalDb;
-use project::{Project, ProjectEntryId, search::SearchQuery};
+use project::{Project, ProjectEntryId};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
@@ -1324,7 +1324,7 @@ fn subscribe_for_terminal_events(
     vec![terminal_subscription, terminal_events_subscription]
 }
 
-fn regex_search_for_query(query: &SearchQuery) -> Option<Search> {
+fn regex_search_for_query(query: &search_query::SearchQuery) -> Option<Search> {
     let str = query.as_str();
     if query.is_regex() {
         if str == "." {
@@ -2115,7 +2115,7 @@ impl SearchableItem for TerminalView {
     /// Get all of the matches for this query, should be done on the background
     fn find_matches(
         &mut self,
-        query: Arc<SearchQuery>,
+        query: Arc<search_query::SearchQuery>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Vec<Self::Match>> {
@@ -2194,7 +2194,7 @@ impl SearchableItem for TerminalView {
     fn replace(
         &mut self,
         _: &Self::Match,
-        _: &SearchQuery,
+        _: &search_query::SearchQuery,
         _token: SearchToken,
         _window: &mut Window,
         _: &mut Context<Self>,

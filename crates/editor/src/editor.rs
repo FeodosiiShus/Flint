@@ -1714,6 +1714,48 @@ impl Render for GutterButtonTooltip {
     }
 }
 
+struct SelectionOccurrence(MultiBufferSnapshot, String, Range<Anchor>, Range<Point>);
+
+async fn find_selection_occurrence_matches(occurrence: SelectionOccurrence) -> Vec<Range<Anchor>> {
+    let SelectionOccurrence(snapshot, query_text, query_range, range_to_query) = occurrence;
+    let buffer_ranges = snapshot
+        .range_to_buffer_ranges(range_to_query.start..range_to_query.end)
+        .into_iter()
+        .filter(|(_, excerpt_visible_range, _)| !excerpt_visible_range.is_empty());
+    let mut match_ranges = Vec::new();
+    let Ok(regex) = search_query::SearchQuery::text(
+        query_text,
+        false,
+        false,
+        false,
+        Default::default(),
+        Default::default(),
+        false,
+        None,
+    ) else {
+        return Vec::default();
+    };
+    let query_range = query_range.to_anchors(&snapshot);
+    for (buffer, search_range, _) in buffer_ranges {
+        match_ranges.extend(
+            regex
+                .search(&buffer, Some(search_range.start.0..search_range.end.0))
+                .await
+                .into_iter()
+                .filter_map(|range| {
+                    let match_start = buffer.anchor_after(search_range.start + range.start);
+                    let match_end = buffer.anchor_before(search_range.start + range.end);
+                    {
+                        let range = snapshot.anchor_in_buffer(match_start)?
+                            ..snapshot.anchor_in_buffer(match_end)?;
+                        Some(range).filter(|match_anchor_range| match_anchor_range != &query_range)
+                    }
+                }),
+        );
+    }
+    match_ranges
+}
+
 impl Editor {
     pub fn single_line(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let buffer = cx.new(|cx| Buffer::local("", cx));
@@ -3771,10 +3813,7 @@ impl Editor {
     #[ztracing::instrument(skip_all)]
     fn update_selection_occurrence_highlights(
         &mut self,
-        multi_buffer_snapshot: MultiBufferSnapshot,
-        query_text: String,
-        query_range: Range<Anchor>,
-        multi_buffer_range_to_query: Range<Point>,
+        occurrence: SelectionOccurrence,
         use_debounce: bool,
         window: &mut Window,
         cx: &mut Context<Editor>,
@@ -3785,55 +3824,9 @@ impl Editor {
                     .timer(SELECTION_HIGHLIGHT_DEBOUNCE_TIMEOUT)
                     .await;
             }
-            let match_task = cx.background_spawn(async move {
-                let buffer_ranges = multi_buffer_snapshot
-                    .range_to_buffer_ranges(
-                        multi_buffer_range_to_query.start..multi_buffer_range_to_query.end,
-                    )
-                    .into_iter()
-                    .filter(|(_, excerpt_visible_range, _)| !excerpt_visible_range.is_empty());
-                let mut match_ranges = Vec::new();
-                let Ok(regex) = project::search::SearchQuery::text(
-                    query_text,
-                    false,
-                    false,
-                    false,
-                    Default::default(),
-                    Default::default(),
-                    false,
-                    None,
-                ) else {
-                    return Vec::default();
-                };
-                let query_range = query_range.to_anchors(&multi_buffer_snapshot);
-                for (buffer_snapshot, search_range, _) in buffer_ranges {
-                    match_ranges.extend(
-                        regex
-                            .search(
-                                &buffer_snapshot,
-                                Some(search_range.start.0..search_range.end.0),
-                            )
-                            .await
-                            .into_iter()
-                            .filter_map(|match_range| {
-                                let match_start = buffer_snapshot
-                                    .anchor_after(search_range.start + match_range.start);
-                                let match_end = buffer_snapshot
-                                    .anchor_before(search_range.start + match_range.end);
-                                {
-                                    let range = multi_buffer_snapshot
-                                        .anchor_in_buffer(match_start)?
-                                        ..multi_buffer_snapshot.anchor_in_buffer(match_end)?;
-                                    Some(range).filter(|match_anchor_range| {
-                                        match_anchor_range != &query_range
-                                    })
-                                }
-                            }),
-                    );
-                }
-                match_ranges
-            });
-            let match_ranges = match_task.await;
+            let match_ranges = cx
+                .background_spawn(find_selection_occurrence_matches(occurrence))
+                .await;
             editor
                 .update_in(cx, |editor, _, cx| {
                     if use_debounce {
@@ -3916,10 +3909,12 @@ impl Editor {
             self.quick_selection_highlight_task = Some((
                 query_range.clone(),
                 self.update_selection_occurrence_highlights(
-                    snapshot.buffer.clone(),
-                    query_text.clone(),
-                    query_range.clone(),
-                    self.multi_buffer_visible_range(&display_snapshot, cx),
+                    SelectionOccurrence(
+                        snapshot.buffer.clone(),
+                        query_text.clone(),
+                        query_range.clone(),
+                        self.multi_buffer_visible_range(&display_snapshot, cx),
+                    ),
                     false,
                     window,
                     cx,
@@ -3942,10 +3937,12 @@ impl Editor {
             self.debounced_selection_highlight_task = Some((
                 query_range.clone(),
                 self.update_selection_occurrence_highlights(
-                    snapshot.buffer.clone(),
-                    query_text,
-                    query_range,
-                    multi_buffer_full_range,
+                    SelectionOccurrence(
+                        snapshot.buffer.clone(),
+                        query_text,
+                        query_range,
+                        multi_buffer_full_range,
+                    ),
                     true,
                     window,
                     cx,

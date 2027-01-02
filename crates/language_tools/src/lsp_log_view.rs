@@ -19,8 +19,8 @@ use project::{
     lsp_store::log_store::{
         self, Event, LanguageServerKind, LanguageServerLogKey, LogKind, LogStore,
     },
-    search::SearchQuery,
 };
+use search_query::SearchQuery;
 use settings::SeedQuerySetting;
 use std::{any::TypeId, borrow::Cow, sync::Arc};
 use ui::{Checkbox, ContextMenu, PopoverMenu, ToggleState, prelude::*};
@@ -956,7 +956,7 @@ impl SearchableItem for LspLogView {
 
     fn find_matches(
         &mut self,
-        query: Arc<project::search::SearchQuery>,
+        query: Arc<search_query::SearchQuery>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Vec<Self::Match>> {

@@ -1,11 +1,16 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1037 lines")
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
 )]
-pub mod detect;
+mod detect;
+#[cfg(any(test, feature = "test-support"))]
+pub use detect::CLEARED_BLOCKS;
+pub use detect::DetectBuffers;
 #[cfg(test)]
-pub(crate) use detect::CLEARED_BLOCKS;
-pub(crate) use detect::DetectBuffers;
+mod search_query_tests;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use anyhow::Result;
@@ -74,7 +79,7 @@ impl Default for MatchPositionHint {
 }
 
 impl SearchInputs {
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         self.query.as_ref()
     }
     pub fn files_to_include(&self) -> &PathMatcher {
@@ -403,7 +408,7 @@ impl SearchQuery {
     }
 
     /// Like [`Self::detect`], but without allocating and clearing memory again for every file.
-    pub(crate) async fn detect_with_buffers(
+    pub async fn detect_with_buffers(
         &self,
         reader: &mut (dyn Read + Send),
         buffers: &mut DetectBuffers,
@@ -417,38 +422,8 @@ impl SearchQuery {
             Self::Text { search, .. } if !query_str.contains('\n') => {
                 detect::detect_single_line(search, reader, buffers).await
             }
-            Self::Text { search, .. } => {
-                let mut text = detect::read_to_string(reader).await?;
-                text::LineEnding::normalize(&mut text);
-                if search.is_match(&text) {
-                    Ok(Some(MatchPositionHint::default()))
-                } else {
-                    Ok(None)
-                }
-            }
-            Self::Regex {
-                regex,
-                case_sensitive,
-                ..
-            } => {
-                let mut text = detect::read_to_string(reader).await?;
-                text::LineEnding::normalize(&mut text);
-                let found = match regex.find(&text) {
-                    Err(error) if is_backtrack_limit_error(&error) => {
-                        raise_backtrack_limit(regex, *case_sensitive, text.len())?
-                            .find(&text)
-                            .inspect_err(|error| {
-                                self.give_up("Skipped a file in a regex search", error)
-                            })
-                    }
-                    result => result,
-                };
-                if let Some(m) = found? {
-                    Ok(Some(MatchPositionHint::ByteOffset(m.start())))
-                } else {
-                    Ok(None)
-                }
-            }
+            Self::Text { search, .. } => detect_multiline_text(search, reader).await,
+            Self::Regex { regex, .. } => detect_regex(self, regex, reader).await,
         }
     }
     /// Returns the replacement text for this `SearchQuery`.
@@ -763,6 +738,41 @@ impl SearchQuery {
             }
         }
         matches
+    }
+}
+
+async fn detect_multiline_text(
+    search: &AhoCorasick,
+    reader: &mut (dyn Read + Send),
+) -> Result<Option<MatchPositionHint>> {
+    let mut text = detect::read_to_string(reader).await?;
+    text::LineEnding::normalize(&mut text);
+    if search.is_match(&text) {
+        Ok(Some(MatchPositionHint::default()))
+    } else {
+        Ok(None)
+    }
+}
+
+async fn detect_regex(
+    query: &SearchQuery,
+    regex: &Regex,
+    reader: &mut (dyn Read + Send),
+) -> Result<Option<MatchPositionHint>> {
+    let mut text = detect::read_to_string(reader).await?;
+    text::LineEnding::normalize(&mut text);
+    let found = match regex.find(&text) {
+        Err(error) if is_backtrack_limit_error(&error) => {
+            raise_backtrack_limit(regex, query.case_sensitive(), text.len())?
+                .find(&text)
+                .inspect_err(|error| query.give_up("Skipped a file in a regex search", error))
+        }
+        result => result,
+    };
+    if let Some(m) = found? {
+        Ok(Some(MatchPositionHint::ByteOffset(m.start())))
+    } else {
+        Ok(None)
     }
 }
 

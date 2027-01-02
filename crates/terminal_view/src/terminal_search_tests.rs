@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
-use project::{Project, search::SearchQuery};
+use project::Project;
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
 fn range(start_line: i32, start_col: usize, end_line: i32, end_col: usize) -> Range {
@@ -248,7 +248,7 @@ async fn search_keeps_up_with_output_without_restarting_on_every_chunk(cx: &mut 
     let running_search = Rc::new(std::cell::RefCell::new(None));
     cx.update(|window, cx| {
         let query = Arc::new(
-            SearchQuery::text(
+            search_query::SearchQuery::text(
                 "needle",
                 false,
                 false,
