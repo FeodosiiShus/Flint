@@ -167,7 +167,6 @@ struct TabMove {
     index: usize,
     old_path: PathBuf,
     new_path: PathBuf,
-    buffer: Option<Entity<Buffer>>,
 }
 
 fn tab_moves(this: &mut Inspector, from: &Path, to: &Path) -> Vec<TabMove> {
@@ -184,18 +183,10 @@ fn tab_moves(this: &mut Inspector, from: &Path, to: &Path) -> Vec<TabMove> {
         if new_path == tab.path {
             continue;
         }
-        let buffer = match &tab.content {
-            FileContent::Loaded { text_diff, .. } => Some(text_diff.buffer.clone()),
-            FileContent::Loading
-            | FileContent::Image(_)
-            | FileContent::Video(_)
-            | FileContent::Failed(_) => None,
-        };
         moves.push(TabMove {
             index,
             old_path: tab.path.clone(),
             new_path,
-            buffer,
         });
     }
     moves
@@ -206,15 +197,13 @@ fn apply_tab_move(this: &mut Inspector, tab_move: TabMove, cx: &mut Context<Insp
         index,
         old_path,
         new_path,
-        buffer,
     } = tab_move;
+    let language_registry = this.language_registry.clone();
     if let Some(tab) = this.tabs.get_mut(index) {
         tab.path = new_path.clone();
-    }
-    if old_path.extension() != new_path.extension()
-        && let Some(buffer) = buffer
-    {
-        this.color(buffer, new_path.clone(), cx).detach();
+        if old_path.extension() != new_path.extension() {
+            tab.recolor(language_registry, cx).detach();
+        }
     }
     if this.active_file.as_deref() == Some(old_path.as_path()) {
         this.active_file = Some(new_path.clone());
