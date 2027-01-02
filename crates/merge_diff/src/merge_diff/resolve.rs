@@ -214,33 +214,44 @@ impl<'a> GreedyHelper<'a> {
                 break;
             };
             self.append_base(next_start);
-            let (base_offset_end, end1, end2) = self.next_change_end(&fragments1, &fragments2);
-            debug_assert!(self.index1 != end1 || self.index2 != end2);
-            let Some(inserted1) = fragments1
-                .get(self.index1..end1)
-                .and_then(|fragments| inserted_content(fragments, self.left_text))
-            else {
-                return Ok(None);
-            };
-            let Some(inserted2) = fragments2
-                .get(self.index2..end2)
-                .and_then(|fragments| inserted_content(fragments, self.right_text))
-            else {
-                return Ok(None);
-            };
-            self.index1 = end1;
-            self.index2 = end2;
-            self.last_base_offset = base_offset_end;
-            let inserted_input = AppendInsertedInput {
-                inserted1: &inserted1,
-                inserted2: &inserted2,
-                policy,
-            };
-            if !append_inserted(&mut self.new_content, inserted_input) {
+            if !self.apply_change(policy, &fragments1, &fragments2)? {
                 return Ok(None);
             }
         }
         Ok(String::from_utf8(std::mem::take(&mut self.new_content)).ok())
+    }
+
+    fn apply_change(
+        &mut self,
+        policy: ComparisonPolicy,
+        fragments1: &[DiffRange],
+        fragments2: &[DiffRange],
+    ) -> Result<bool, ComparisonError> {
+        let (base_offset_end, end1, end2) = self.next_change_end(fragments1, fragments2);
+        debug_assert!(self.index1 != end1 || self.index2 != end2);
+        let Some(inserted1) = fragments1
+            .get(self.index1..end1)
+            .and_then(|fragments| inserted_content(fragments, self.left_text))
+        else {
+            return Ok(false);
+        };
+        let Some(inserted2) = fragments2
+            .get(self.index2..end2)
+            .and_then(|fragments| inserted_content(fragments, self.right_text))
+        else {
+            return Ok(false);
+        };
+        self.index1 = end1;
+        self.index2 = end2;
+        self.last_base_offset = base_offset_end;
+        Ok(append_inserted(
+            &mut self.new_content,
+            AppendInsertedInput {
+                inserted1: &inserted1,
+                inserted2: &inserted2,
+                policy,
+            },
+        ))
     }
 
     fn append_base(&mut self, end_offset: usize) {

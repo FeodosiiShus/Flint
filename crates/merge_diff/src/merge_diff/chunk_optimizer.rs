@@ -282,6 +282,108 @@ pub(crate) struct LineChunkOptimizeInput<'a> {
     pub(crate) iterable: &'a FairDiff,
 }
 
+struct LineShiftContext<'a> {
+    range1: &'a DiffRange,
+    range2: &'a DiffRange,
+    equal_forward: usize,
+    equal_backward: usize,
+}
+
+struct BoundaryShiftInput<'a> {
+    non_space: &'a [usize],
+    touch_left: bool,
+    threshold: usize,
+}
+
+fn unchanged_boundary_shift(
+    input: &BoundaryShiftInput<'_>,
+    context: &LineShiftContext<'_>,
+) -> Option<i64> {
+    let touch_start = if input.touch_left {
+        context.range2.start1
+    } else {
+        context.range2.start2
+    };
+    let shift_forward = find_next_unimportant_line(
+        input.non_space,
+        touch_start,
+        context.equal_forward + 1,
+        input.threshold,
+    );
+    let shift_backward = find_prev_unimportant_line(
+        input.non_space,
+        touch_start as i64 - 1,
+        context.equal_backward + 1,
+        input.threshold,
+    );
+    shift_from_boundaries(shift_forward, shift_backward)
+}
+
+fn changed_boundary_shift(
+    input: &BoundaryShiftInput<'_>,
+    context: &LineShiftContext<'_>,
+) -> Option<i64> {
+    let change_start = if input.touch_left {
+        context.range1.end2
+    } else {
+        context.range1.end1
+    };
+    let change_end = if input.touch_left {
+        context.range2.start2
+    } else {
+        context.range2.start1
+    };
+    let shift_forward = find_next_unimportant_line(
+        input.non_space,
+        change_start,
+        context.equal_forward + 1,
+        input.threshold,
+    );
+    let shift_backward = find_prev_unimportant_line(
+        input.non_space,
+        change_end as i64 - 1,
+        context.equal_backward + 1,
+        input.threshold,
+    );
+    shift_from_boundaries(shift_forward, shift_backward)
+}
+
+fn line_shift(request: &ShiftRequest<'_>, non_space1: &[usize], non_space2: &[usize]) -> i64 {
+    let touch_lines = if request.touch_left {
+        non_space1
+    } else {
+        non_space2
+    };
+    let non_touch_lines = if request.touch_left {
+        non_space2
+    } else {
+        non_space1
+    };
+    let context = LineShiftContext {
+        range1: request.range1,
+        range2: request.range2,
+        equal_forward: request.equal_forward,
+        equal_backward: request.equal_backward,
+    };
+    let touch = |threshold| BoundaryShiftInput {
+        non_space: touch_lines,
+        touch_left: request.touch_left,
+        threshold,
+    };
+    let non_touch = |threshold| BoundaryShiftInput {
+        non_space: non_touch_lines,
+        touch_left: request.touch_left,
+        threshold,
+    };
+    let attempts = [
+        unchanged_boundary_shift(&touch(0), &context),
+        changed_boundary_shift(&non_touch(0), &context),
+        unchanged_boundary_shift(&touch(UNIMPORTANT_LINE_CHAR_COUNT), &context),
+        changed_boundary_shift(&non_touch(UNIMPORTANT_LINE_CHAR_COUNT), &context),
+    ];
+    attempts.into_iter().flatten().next().unwrap_or(0)
+}
+
 pub(crate) fn optimize_line_chunks(input: LineChunkOptimizeInput<'_>) -> FairDiff {
     let LineChunkOptimizeInput {
         keys1,
@@ -290,85 +392,7 @@ pub(crate) fn optimize_line_chunks(input: LineChunkOptimizeInput<'_>) -> FairDif
         non_space2,
         iterable,
     } = input;
-    let unchanged_boundary_shift = |touch_left: bool,
-                                    equal_forward: usize,
-                                    equal_backward: usize,
-                                    range2: &DiffRange,
-                                    threshold: usize| {
-        let touch_lines = if touch_left { non_space1 } else { non_space2 };
-        let touch_start = if touch_left {
-            range2.start1
-        } else {
-            range2.start2
-        };
-        let shift_forward =
-            find_next_unimportant_line(touch_lines, touch_start, equal_forward + 1, threshold);
-        let shift_backward = find_prev_unimportant_line(
-            touch_lines,
-            touch_start as i64 - 1,
-            equal_backward + 1,
-            threshold,
-        );
-        shift_from_boundaries(shift_forward, shift_backward)
-    };
-    let changed_boundary_shift = |touch_left: bool,
-                                  equal_forward: usize,
-                                  equal_backward: usize,
-                                  range1: &DiffRange,
-                                  range2: &DiffRange,
-                                  threshold: usize| {
-        let non_touch_lines = if touch_left { non_space2 } else { non_space1 };
-        let change_start = if touch_left { range1.end2 } else { range1.end1 };
-        let change_end = if touch_left {
-            range2.start2
-        } else {
-            range2.start1
-        };
-        let shift_forward =
-            find_next_unimportant_line(non_touch_lines, change_start, equal_forward + 1, threshold);
-        let shift_backward = find_prev_unimportant_line(
-            non_touch_lines,
-            change_end as i64 - 1,
-            equal_backward + 1,
-            threshold,
-        );
-        shift_from_boundaries(shift_forward, shift_backward)
-    };
-    let get_shift = |request: ShiftRequest<'_>| {
-        let attempts = [
-            unchanged_boundary_shift(
-                request.touch_left,
-                request.equal_forward,
-                request.equal_backward,
-                request.range2,
-                0,
-            ),
-            changed_boundary_shift(
-                request.touch_left,
-                request.equal_forward,
-                request.equal_backward,
-                request.range1,
-                request.range2,
-                0,
-            ),
-            unchanged_boundary_shift(
-                request.touch_left,
-                request.equal_forward,
-                request.equal_backward,
-                request.range2,
-                UNIMPORTANT_LINE_CHAR_COUNT,
-            ),
-            changed_boundary_shift(
-                request.touch_left,
-                request.equal_forward,
-                request.equal_backward,
-                request.range1,
-                request.range2,
-                UNIMPORTANT_LINE_CHAR_COUNT,
-            ),
-        ];
-        attempts.into_iter().flatten().next().unwrap_or(0)
-    };
+    let get_shift = |request: ShiftRequest<'_>| line_shift(&request, non_space1, non_space2);
     optimize_chunks(
         OptimizeChunksInput {
             data1: keys1,

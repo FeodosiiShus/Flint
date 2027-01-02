@@ -205,32 +205,27 @@ fn create_inner_fragments(
     else {
         return Ok(vec![fragment.clone()]);
     };
-    if fragment.start_line1 == fragment.end_line1 || fragment.start_line2 == fragment.end_line2 {
-        if is_equal_texts(
-            sub_sequence1.as_bytes(),
-            sub_sequence2.as_bytes(),
-            input.policy,
-        ) {
-            return Ok(vec![fragment.with_inner(Vec::new())]);
-        }
-        return Ok(vec![fragment.clone()]);
-    }
-    if !input.try_compute_differences {
-        return Ok(vec![fragment.clone()]);
+    if !input.try_compute_differences
+        || fragment.start_line1 == fragment.end_line1
+        || fragment.start_line2 == fragment.end_line2
+    {
+        return Ok(vec![single_line_fragment(SingleLineFragmentInput {
+            fragment,
+            sub_sequence1,
+            sub_sequence2,
+            policy: input.policy,
+        })]);
     }
     match input.fragments_policy {
-        InnerFragmentsPolicy::Words => {
-            let options = WordComparison {
+        InnerFragmentsPolicy::Words => create_inner_word_fragments(WordFragmentsInput {
+            fragment,
+            sub_sequence1,
+            sub_sequence2,
+            options: WordComparison {
                 policy: input.policy,
                 cancel: input.cancel,
-            };
-            create_inner_word_fragments(WordFragmentsInput {
-                fragment,
-                sub_sequence1,
-                sub_sequence2,
-                options,
-            })
-        }
+            },
+        }),
         InnerFragmentsPolicy::Chars => {
             let inner =
                 compare_char_ranges(sub_sequence1, sub_sequence2, input.policy, input.cancel)?;
@@ -239,6 +234,28 @@ fn create_inner_fragments(
             )])
         }
     }
+}
+
+struct SingleLineFragmentInput<'a> {
+    fragment: &'a LineFragment,
+    sub_sequence1: &'a str,
+    sub_sequence2: &'a str,
+    policy: ComparisonPolicy,
+}
+
+fn single_line_fragment(input: SingleLineFragmentInput<'_>) -> LineFragment {
+    let fragment = input.fragment;
+    if fragment.start_line1 == fragment.end_line1 || fragment.start_line2 == fragment.end_line2 {
+        if is_equal_texts(
+            input.sub_sequence1.as_bytes(),
+            input.sub_sequence2.as_bytes(),
+            input.policy,
+        ) {
+            return fragment.with_inner(Vec::new());
+        }
+        return fragment.clone();
+    }
+    fragment.clone()
 }
 
 struct WordFragmentsInput<'a> {

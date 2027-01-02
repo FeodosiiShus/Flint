@@ -163,77 +163,63 @@ struct ReindexInput<'a> {
     original_length2: usize,
 }
 
+fn mark_reindexed_prefix(discarded: &[u32], old_indices: &[usize], mark: &mut RangeMark<'_>) {
+    if discarded.is_empty() {
+        mark.changes.set_range(0, mark.length, true);
+    } else if let Some(&index) = old_indices.first() {
+        mark.changes.set_range(0, index, true);
+    }
+}
+
+fn reindex_step(
+    positions: &mut [usize; 2],
+    input: &ReindexInput<'_>,
+    marks: &mut [RangeMark<'_>; 2],
+) -> bool {
+    let [x, y] = *positions;
+    let left_changed = x < input.discarded1.len() && input.changes1.get(x);
+    let right_changed = y < input.discarded2.len() && input.changes2.get(y);
+    match (left_changed, right_changed) {
+        (false, false) if x < input.discarded1.len() && y < input.discarded2.len() => {
+            positions[0] = increment_changed_range(&mut marks[0], x);
+            positions[1] = increment_changed_range(&mut marks[1], y);
+            true
+        }
+        (true, _) => {
+            positions[0] = mark_reindexed_change(&mut marks[0], input.old_indices1, x);
+            true
+        }
+        (_, true) => {
+            positions[1] = mark_reindexed_change(&mut marks[1], input.old_indices2, y);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn reindex_changes(input: ReindexInput<'_>) -> (Bits, Bits) {
-    let discarded1 = input.discarded1;
-    let discarded2 = input.discarded2;
-    let changes1 = input.changes1;
-    let changes2 = input.changes2;
-    let old_indices1 = input.old_indices1;
-    let old_indices2 = input.old_indices2;
-    let original_length1 = input.original_length1;
-    let original_length2 = input.original_length2;
     let mut reindexed1 = Bits::default();
     let mut reindexed2 = Bits::default();
-    let mut x = 0;
-    let mut y = 0;
-    while x < discarded1.len() || y < discarded2.len() {
-        let left_changed = x < discarded1.len() && changes1.get(x);
-        let right_changed = y < discarded2.len() && changes2.get(y);
-        if x < discarded1.len() && y < discarded2.len() && !left_changed && !right_changed {
-            x = increment_changed_range(
-                &mut RangeMark {
-                    indices: old_indices1,
-                    changes: &mut reindexed1,
-                    length: original_length1,
-                },
-                x,
-            );
-            y = increment_changed_range(
-                &mut RangeMark {
-                    indices: old_indices2,
-                    changes: &mut reindexed2,
-                    length: original_length2,
-                },
-                y,
-            );
-            continue;
+    let mut positions = [0_usize, 0_usize];
+    let mut marks = [
+        RangeMark {
+            indices: input.old_indices1,
+            changes: &mut reindexed1,
+            length: input.original_length1,
+        },
+        RangeMark {
+            indices: input.old_indices2,
+            changes: &mut reindexed2,
+            length: input.original_length2,
+        },
+    ];
+    while positions[0] < input.discarded1.len() || positions[1] < input.discarded2.len() {
+        if !reindex_step(&mut positions, &input, &mut marks) {
+            break;
         }
-        if left_changed {
-            x = mark_reindexed_change(
-                &mut RangeMark {
-                    indices: old_indices1,
-                    changes: &mut reindexed1,
-                    length: original_length1,
-                },
-                old_indices1,
-                x,
-            );
-            continue;
-        }
-        if right_changed {
-            y = mark_reindexed_change(
-                &mut RangeMark {
-                    indices: old_indices2,
-                    changes: &mut reindexed2,
-                    length: original_length2,
-                },
-                old_indices2,
-                y,
-            );
-            continue;
-        }
-        break;
     }
-    if discarded1.is_empty() {
-        reindexed1.set_range(0, original_length1, true);
-    } else if let Some(&index) = old_indices1.first() {
-        reindexed1.set_range(0, index, true);
-    }
-    if discarded2.is_empty() {
-        reindexed2.set_range(0, original_length2, true);
-    } else if let Some(&index) = old_indices2.first() {
-        reindexed2.set_range(0, index, true);
-    }
+    mark_reindexed_prefix(input.discarded1, input.old_indices1, &mut marks[0]);
+    mark_reindexed_prefix(input.discarded2, input.old_indices2, &mut marks[1]);
     (reindexed1, reindexed2)
 }
 
@@ -351,32 +337,73 @@ fn collect_result(input: CollectResultInput<'_>) -> Vec<DiffRange> {
     result
 }
 
+fn trimmed_slice(
+    objects: &[u32],
+    range: std::ops::Range<usize>,
+) -> Result<&[u32], ComparisonError> {
+    objects
+        .get(range)
+        .ok_or_else(|| ComparisonError::DiffTooBig)
+}
+
+fn single_trimmed_change(start: usize, trimmed: (usize, usize)) -> Option<Vec<DiffRange>> {
+    let (trimmed1, trimmed2) = trimmed;
+    if trimmed1 == 0 && trimmed2 == 0 {
+        return Some(Vec::new());
+    }
+    if trimmed1 == 0 || trimmed2 == 0 {
+        return Some(vec![DiffRange::new(
+            start,
+            start + trimmed1,
+            start,
+            start + trimmed2,
+        )]);
+    }
+    None
+}
+
+struct ReindexState<'a> {
+    discarded1: &'a [u32],
+    discarded2: &'a [u32],
+    old_indices1: &'a [usize],
+    old_indices2: &'a [usize],
+    original_length1: usize,
+    original_length2: usize,
+}
+
+fn reindexed_or_same(state: ReindexState<'_>, changes: (Bits, Bits)) -> (Bits, Bits) {
+    let (changes1, changes2) = changes;
+    if state.discarded1.len() == state.original_length1
+        && state.discarded2.len() == state.original_length2
+    {
+        return (changes1, changes2);
+    }
+    reindex_changes(ReindexInput {
+        discarded1: state.discarded1,
+        discarded2: state.discarded2,
+        changes1: &changes1,
+        changes2: &changes2,
+        old_indices1: state.old_indices1,
+        old_indices2: state.old_indices2,
+        original_length1: state.original_length1,
+        original_length2: state.original_length2,
+    })
+}
+
 pub(crate) fn build_changes(
     objects1: &[u32],
     objects2: &[u32],
 ) -> Result<Vec<DiffRange>, ComparisonError> {
     let start = common_prefix(objects1, objects2);
     let end = common_suffix(objects1, objects2, start);
-    let trimmed1 = objects1.len() - start - end;
-    let trimmed2 = objects2.len() - start - end;
-    if trimmed1 == 0 || trimmed2 == 0 {
-        if trimmed1 != 0 || trimmed2 != 0 {
-            return Ok(vec![DiffRange::new(
-                start,
-                start + trimmed1,
-                start,
-                start + trimmed2,
-            )]);
-        }
-        return Ok(Vec::new());
+    let trimmed1 = objects1.len().saturating_sub(start).saturating_sub(end);
+    let trimmed2 = objects2.len().saturating_sub(start).saturating_sub(end);
+    if let Some(result) = single_trimmed_change(start, (trimmed1, trimmed2)) {
+        return Ok(result);
     }
+    let slice1 = trimmed_slice(objects1, start..objects1.len().saturating_sub(end))?;
+    let slice2 = trimmed_slice(objects2, start..objects2.len().saturating_sub(end))?;
     let mut enumerator = HashMap::new();
-    let Some(slice1) = objects1.get(start..objects1.len() - end) else {
-        return Err(ComparisonError::DiffTooBig);
-    };
-    let Some(slice2) = objects2.get(start..objects2.len() - end) else {
-        return Err(ComparisonError::DiffTooBig);
-    };
     let ints1 = enumerate_values(slice1, &mut enumerator);
     let ints2 = enumerate_values(slice2, &mut enumerator);
     let (discarded1, old_indices1) = discard(&ints2, &ints1);
@@ -389,28 +416,23 @@ pub(crate) fn build_changes(
             start + ints2.len(),
         )]);
     }
-    let (changes1, changes2) = compute_diff_changes(&discarded1, &discarded2)?;
-    let original_length1 = ints1.len();
-    let original_length2 = ints2.len();
-    let (reindexed1, reindexed2) =
-        if discarded1.len() == original_length1 && discarded2.len() == original_length2 {
-            (changes1, changes2)
-        } else {
-            reindex_changes(ReindexInput {
-                discarded1: &discarded1,
-                discarded2: &discarded2,
-                changes1: &changes1,
-                changes2: &changes2,
-                old_indices1: &old_indices1,
-                old_indices2: &old_indices2,
-                original_length1,
-                original_length2,
-            })
-        };
+    let changes = compute_diff_changes(&discarded1, &discarded2)?;
+    let original_lengths = (ints1.len(), ints2.len());
+    let (reindexed1, reindexed2) = reindexed_or_same(
+        ReindexState {
+            discarded1: &discarded1,
+            discarded2: &discarded2,
+            old_indices1: &old_indices1,
+            old_indices2: &old_indices2,
+            original_length1: original_lengths.0,
+            original_length2: original_lengths.1,
+        },
+        changes,
+    );
     Ok(collect_result(CollectResultInput {
         start,
-        original_length1,
-        original_length2,
+        original_length1: original_lengths.0,
+        original_length2: original_lengths.1,
         reindexed1: &reindexed1,
         reindexed2: &reindexed2,
     }))

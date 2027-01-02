@@ -1,5 +1,5 @@
 use crate::diff::FairDiff;
-use crate::range::{DiffRange, MergeRange};
+use crate::range::MergeRange;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrueEquality<'a> {
@@ -94,13 +94,11 @@ impl MergeBuilder<'_> {
     }
 }
 
-fn advance_positions(ranges: (DiffRange, DiffRange), positions: (&mut usize, &mut usize)) {
-    let (range1, range2) = ranges;
-    let (position1, position2) = positions;
-    if range1.end1 <= range2.end1 {
-        *position1 += 1;
+fn advance_positions(positions: &mut [usize; 2], range1_end1: usize, range2_end1: usize) {
+    if range1_end1 <= range2_end1 {
+        positions[0] += 1;
     } else {
-        *position2 += 1;
+        positions[1] += 1;
     }
 }
 
@@ -117,19 +115,19 @@ pub(crate) fn build_merge(
         index: [0, 0, 0],
         changes: Vec::new(),
     };
-    let mut position1 = 0;
-    let mut position2 = 0;
-    while position1 < unchanged1.len() && position2 < unchanged2.len() {
-        let (Some(&range1), Some(&range2)) = (unchanged1.get(position1), unchanged2.get(position2))
+    let mut positions = [0_usize, 0_usize];
+    while positions[0] < unchanged1.len() && positions[1] < unchanged2.len() {
+        let (Some(&range1), Some(&range2)) =
+            (unchanged1.get(positions[0]), unchanged2.get(positions[1]))
         else {
             break;
         };
         if range1.end1 <= range2.start1 {
-            position1 += 1;
+            positions[0] += 1;
             continue;
         }
         if range2.end1 <= range1.start1 {
-            position2 += 1;
+            positions[1] += 1;
             continue;
         }
         let start_base = range1.start1.max(range2.start1);
@@ -141,7 +139,7 @@ pub(crate) fn build_merge(
             [start_left, start_base, start_right],
             [start_left + count, end_base, start_right + count],
         );
-        advance_positions((range1, range2), (&mut position1, &mut position2));
+        advance_positions(&mut positions, range1.end1, range2.end1);
     }
     builder.process_change(
         builder.index,
