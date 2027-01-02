@@ -87,7 +87,8 @@ impl Writer {
         // Words are capped far below this by the prose gates' line limit.
         let end = text.floor_char_boundary(usize::from(u16::MAX));
         self.u16(end as u16);
-        self.put(&text.as_bytes()[..end]);
+        let bytes = text.as_bytes().get(..end).unwrap_or(&[]);
+        self.put(bytes);
     }
 }
 
@@ -105,7 +106,9 @@ impl<'a> Reader<'a> {
         else {
             bail!("snapshot truncated");
         };
-        let out = &self.bytes[self.at..end];
+        let Some(out) = self.bytes.get(self.at..end) else {
+            bail!("snapshot truncated");
+        };
         self.at = end;
         Ok(out)
     }
@@ -312,7 +315,7 @@ impl EncodeCtx<'_> {
         w.len(contexts.len());
         for (id, list) in contexts {
             w.u32(index.get(id).copied().unwrap_or(NONE));
-            w.len(list.ids.len());
+            w.len(list.ids.iter().zip(&list.counts).count());
             for (&follower, &count) in list.ids.iter().zip(&list.counts) {
                 w.u32(index.get(follower as usize).copied().unwrap_or(NONE));
                 w.f32(count);
@@ -446,14 +449,16 @@ fn restored_model(
 /// Magic and version of the snapshot frame.
 fn check_header(bytes: &[u8]) -> anyhow::Result<()> {
     ensure!(
-        bytes.len() >= 12 && &bytes[..8] == MAGIC,
+        bytes.get(..8) == Some(MAGIC.as_slice()),
         "not an n-gram snapshot"
     );
-    let version_bytes: [u8; 4] = bytes
-        .get(8..12)
-        .and_then(|slice| slice.try_into().ok())
-        .unwrap_or_default();
-    let version = u32::from_le_bytes(version_bytes);
+    let Some(version_bytes) = bytes.get(8..12) else {
+        bail!("not an n-gram snapshot");
+    };
+    let version = u32::from_le_bytes(match version_bytes.as_array() {
+        Some(array) => *array,
+        None => bail!("unsupported n-gram snapshot version"),
+    });
     ensure!(
         version == VERSION,
         "unsupported n-gram snapshot version {version} (expected {VERSION})"
