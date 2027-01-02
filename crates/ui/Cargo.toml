@@ -14,7 +14,6 @@ path = "src/ui.rs"
 
 [dependencies]
 background_image.workspace = true
-chrono.workspace = true
 component.workspace = true
 dify = { workspace = true, optional = true }
 documented.workspace = true
