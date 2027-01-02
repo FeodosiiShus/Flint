@@ -119,20 +119,6 @@ impl Deref for VisibleEntries {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static FULL_PASSES_OVER_VISIBLE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-impl VisibleEntries {
-    /// Takes the place of the slice's `iter` in tests, to count the passes that drawing makes.
-    fn iter(&self) -> std::slice::Iter<'_, GitEntry> {
-        FULL_PASSES_OVER_VISIBLE_ENTRIES.set(FULL_PASSES_OVER_VISIBLE_ENTRIES.get() + 1);
-        self.0.iter()
-    }
-}
-
 /// Where each visible entry is, so that drawing a frame doesn't search an expanded tree of a
 /// large project. Built together with the entries, off the main thread.
 struct VisibleEntriesIndex {
@@ -2181,25 +2167,8 @@ impl ProjectPanel {
             return;
         }
         if let Some(selection) = self.selection {
-            let (mut worktree_ix, mut entry_ix, _) =
-                self.index_for_selection(selection).unwrap_or_default();
-            if entry_ix > 0 {
-                entry_ix -= 1;
-            } else if worktree_ix > 0 {
-                worktree_ix -= 1;
-                entry_ix = self.state.visible_entries[worktree_ix].entries.len() - 1;
-            } else {
+            let Some(selection) = previous_selection(self, selection) else {
                 return;
-            }
-
-            let VisibleEntriesForWorktree {
-                worktree_id,
-                entries,
-                ..
-            } = &self.state.visible_entries[worktree_ix];
-            let selection = SelectedEntry {
-                worktree_id: *worktree_id,
-                entry_id: entries[entry_ix].id,
             };
             self.selection = Some(selection);
             if window.modifiers().shift {
@@ -3451,71 +3420,42 @@ impl ProjectPanel {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn create_paste_path(
+    fn create_paste_path<'a>(
         &self,
         source: &SelectedEntry,
-        (worktree, target_entry): (Entity<Worktree>, &Entry),
+        target: impl Into<PasteTarget<'a>>,
         claimed_paths: &HashSet<Arc<RelPath>>,
         cx: &App,
     ) -> Option<(Arc<RelPath>, Option<Range<usize>>)> {
+        let PasteTarget {
+            worktree,
+            entry: target_entry,
+        } = target.into();
         let mut new_path = target_entry.path.to_rel_path_buf();
         // If we're pasting into a file, or a directory into itself, go up one level.
-        if target_entry.is_file() || (target_entry.is_dir() && target_entry.id == source.entry_id) {
+        if paste_target_needs_parent(source, target_entry) {
             new_path.pop();
         }
 
-        let source_worktree = self
-            .project
-            .read(cx)
-            .worktree_for_entry(source.entry_id, cx)?;
-        let source_entry = source_worktree.read(cx).entry_for_id(source.entry_id)?;
+        let source_entry = paste_source_entry(self, source.entry_id, cx)?;
 
-        let clipboard_entry_file_name = source_entry.path.file_name()?.to_string();
-        new_path.push(RelPath::from_unix_str(&clipboard_entry_file_name).unwrap());
+        let clipboard_entry_file_name = source_entry.path.file_name()?;
+        new_path
+            .push_component(clipboard_entry_file_name)
+            .log_err()?;
 
-        let (extension, file_name_without_extension) = if source_entry.is_file() {
-            (
-                new_path.extension().map(|s| s.to_string()),
-                new_path.file_stem()?.to_string(),
-            )
-        } else {
-            (None, clipboard_entry_file_name.clone())
-        };
+        let (extension, file_name_without_extension) =
+            paste_name_parts(source_entry, &new_path, clipboard_entry_file_name)?;
 
-        let file_name_len = file_name_without_extension.len();
-        let mut disambiguation_range = None;
-        let mut ix = 0;
-        {
-            let worktree = worktree.read(cx);
-            while worktree.entry_for_path(&new_path).is_some()
-                || claimed_paths.contains(new_path.as_rel_path())
-            {
-                new_path.pop();
-
-                let mut new_file_name = file_name_without_extension.to_string();
-
-                let disambiguation = " copy";
-                let mut disambiguation_len = disambiguation.len();
-
-                new_file_name.push_str(disambiguation);
-
-                if ix > 0 {
-                    let extra_disambiguation = format!(" {}", ix);
-                    disambiguation_len += extra_disambiguation.len();
-                    new_file_name.push_str(&extra_disambiguation);
-                }
-                if let Some(extension) = extension.as_ref() {
-                    new_file_name.push_str(".");
-                    new_file_name.push_str(extension);
-                }
-
-                new_path.push(RelPath::from_unix_str(&new_file_name).unwrap());
-
-                disambiguation_range = Some(0..(file_name_len + disambiguation_len));
-                ix += 1;
-            }
-        }
+        let (new_path, disambiguation_range) = unique_paste_path(
+            &worktree.read(cx),
+            claimed_paths,
+            PasteName {
+                path: new_path,
+                stem: file_name_without_extension,
+                extension,
+            },
+        )?;
         Some((new_path.as_rel_path().into(), disambiguation_range))
     }
 
@@ -4206,7 +4146,6 @@ impl ProjectPanel {
         Some(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_new_git_entry(
         parent_entry: &Entry,
         git_summary: GitSummary,
@@ -4218,7 +4157,10 @@ impl ProjectPanel {
                 kind: new_entry_kind,
                 path: parent_entry
                     .path
-                    .join(RelPath::from_unix_str("\0").unwrap())
+                    .join(
+                        RelPath::from_unix_str("\0")
+                            .expect("NUL is a valid relative path component"),
+                    )
                     .into(),
                 inode: 0,
                 mtime: parent_entry.mtime,
@@ -4337,8 +4279,6 @@ impl ProjectPanel {
             });
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -4347,322 +4287,16 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = ProjectPanelSettings::get_global(cx);
-        let auto_collapse_dirs = settings.auto_fold_dirs;
-        let hide_gitignore = settings.hide_gitignore;
-        let sort_mode = settings.sort_mode;
-        let sort_order = settings.sort_order;
-        let project = self.project.read(cx);
-        let repo_snapshots = project.git_store().read(cx).repo_snapshots(cx);
-
-        let old_ancestors = self.state.ancestors.clone();
-        let temporary_unfolded_pending_state = self.state.temporarily_unfolded_pending_state.take();
-        let mut new_state = State::derive(&self.state);
-        new_state.last_worktree_root_id = project
-            .visible_worktrees(cx)
-            .next_back()
-            .and_then(|worktree| worktree.read(cx).root_entry())
-            .map(|entry| entry.id);
-        let mut max_width_item = None;
-
-        let visible_worktrees: Vec<_> = project
-            .visible_worktrees(cx)
-            .map(|worktree| worktree.read(cx).snapshot())
-            .collect();
-        let hide_root = settings.hide_root && visible_worktrees.len() == 1;
-        let hide_hidden = settings.hide_hidden;
-
-        let started_at = cx.background_executor().now();
-        let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
-            let (new_state, old_ancestors) = cx
-                .background_spawn(async move {
-                    for worktree_snapshot in visible_worktrees {
-                        let worktree_id = worktree_snapshot.id();
-
-                        let mut new_entry_parent_id = None;
-                        let mut new_entry_kind = EntryKind::Dir;
-                        if let Some(edit_state) = &new_state.edit_state
-                            && edit_state.worktree_id == worktree_id
-                            && edit_state.is_new_entry()
-                        {
-                            new_entry_parent_id = Some(edit_state.entry_id);
-                            new_entry_kind = if edit_state.is_dir {
-                                EntryKind::Dir
-                            } else {
-                                EntryKind::File
-                            };
-                        }
-
-                        let mut visible_worktree_entries = Vec::new();
-                        let mut entry_iter =
-                            GitTraversal::new(&repo_snapshots, worktree_snapshot.entries(true, 0));
-                        let mut auto_folded_ancestors = vec![];
-                        let worktree_abs_path = worktree_snapshot.abs_path();
-                        while let Some(entry) = entry_iter.entry() {
-                            if hide_root && Some(entry.entry) == worktree_snapshot.root_entry() {
-                                if new_entry_parent_id == Some(entry.id) {
-                                    visible_worktree_entries.push(Self::create_new_git_entry(
-                                        entry.entry,
-                                        entry.git_summary,
-                                        new_entry_kind,
-                                    ));
-                                    new_entry_parent_id = None;
-                                }
-                                entry_iter.advance();
-                                continue;
-                            }
-                            if auto_collapse_dirs && entry.kind.is_dir() {
-                                auto_folded_ancestors.push(entry.id);
-                                if !new_state.is_unfolded(&entry.id)
-                                    && let Some(root_path) = worktree_snapshot.root_entry()
-                                {
-                                    let mut child_entries =
-                                        worktree_snapshot.child_entries(&entry.path);
-                                    if let Some(child) = child_entries.next()
-                                        && entry.path != root_path.path
-                                        && child_entries.next().is_none()
-                                        && child.kind.is_dir()
-                                    {
-                                        entry_iter.advance();
-
-                                        continue;
-                                    }
-                                }
-                                let depth = temporary_unfolded_pending_state
-                                    .as_ref()
-                                    .and_then(|state| {
-                                        if state.previously_focused_leaf_entry.worktree_id
-                                            == worktree_id
-                                            && state.previously_focused_leaf_entry.entry_id
-                                                == entry.id
-                                        {
-                                            auto_folded_ancestors.iter().rev().position(|id| {
-                                                *id == state.temporarily_unfolded_active_entry_id
-                                            })
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .unwrap_or_else(|| {
-                                        old_ancestors
-                                            .get(&entry.id)
-                                            .map(|ancestor| ancestor.current_ancestor_depth)
-                                            .unwrap_or_default()
-                                    })
-                                    .min(auto_folded_ancestors.len());
-                                if let Some(edit_state) = &mut new_state.edit_state
-                                    && edit_state.entry_id == entry.id
-                                {
-                                    edit_state.depth = depth;
-                                }
-                                let mut ancestors = std::mem::take(&mut auto_folded_ancestors);
-                                if ancestors.len() > 1 {
-                                    ancestors.reverse();
-                                    new_state.ancestors.insert(
-                                        entry.id,
-                                        FoldedAncestors {
-                                            current_ancestor_depth: depth,
-                                            ancestors,
-                                        },
-                                    );
-                                }
-                            }
-                            auto_folded_ancestors.clear();
-                            if (!hide_gitignore || !entry.is_ignored)
-                                && (!hide_hidden || !entry.is_hidden)
-                            {
-                                visible_worktree_entries.push(entry.to_owned());
-                            }
-                            let precedes_new_entry = if let Some(new_entry_id) = new_entry_parent_id
-                            {
-                                entry.id == new_entry_id || {
-                                    new_state.ancestors.get(&entry.id).is_some_and(|entries| {
-                                        entries.ancestors.contains(&new_entry_id)
-                                    })
-                                }
-                            } else {
-                                false
-                            };
-                            if precedes_new_entry
-                                && (!hide_gitignore || !entry.is_ignored)
-                                && (!hide_hidden || !entry.is_hidden)
-                            {
-                                visible_worktree_entries.push(Self::create_new_git_entry(
-                                    entry.entry,
-                                    entry.git_summary,
-                                    new_entry_kind,
-                                ));
-                            }
-
-                            let (depth, chars) = if Some(entry.entry)
-                                == worktree_snapshot.root_entry()
-                            {
-                                let Some(path_name) = worktree_abs_path.file_name() else {
-                                    entry_iter.advance();
-                                    continue;
-                                };
-                                let depth = 0;
-                                (depth, path_name.to_string_lossy().chars().count())
-                            } else if entry.is_file() {
-                                let Some(path_name) = entry
-                                    .path
-                                    .file_name()
-                                    .with_context(|| {
-                                        format!("Non-root entry has no file name: {entry:?}")
-                                    })
-                                    .log_err()
-                                else {
-                                    continue;
-                                };
-                                let depth = entry.path.ancestors().count() - 1;
-                                (depth, path_name.chars().count())
-                            } else {
-                                let path = new_state
-                                    .ancestors
-                                    .get(&entry.id)
-                                    .and_then(|ancestors| {
-                                        let outermost_ancestor = ancestors.ancestors.last()?;
-                                        let root_folded_entry = worktree_snapshot
-                                            .entry_for_id(*outermost_ancestor)?
-                                            .path
-                                            .as_ref();
-                                        entry.path.strip_prefix(root_folded_entry).ok().and_then(
-                                            |suffix| {
-                                                Some(
-                                                    RelPath::from_unix_str(
-                                                        root_folded_entry.file_name()?,
-                                                    )
-                                                    .unwrap()
-                                                    .join(suffix),
-                                                )
-                                            },
-                                        )
-                                    })
-                                    .or_else(|| {
-                                        entry.path.file_name().map(|file_name| {
-                                            RelPath::from_unix_str(file_name).unwrap().to_owned()
-                                        })
-                                    })
-                                    .unwrap_or_else(|| entry.path.to_rel_path_buf());
-                                let depth = path.components().count();
-                                (depth, path.as_unix_str().chars().count())
-                            };
-                            let width_estimate =
-                                item_width_estimate(depth, chars, entry.canonical_path.is_some());
-
-                            match max_width_item.as_mut() {
-                                Some((id, worktree_id, width)) => {
-                                    if *width < width_estimate {
-                                        *id = entry.id;
-                                        *worktree_id = worktree_snapshot.id();
-                                        *width = width_estimate;
-                                    }
-                                }
-                                None => {
-                                    max_width_item =
-                                        Some((entry.id, worktree_snapshot.id(), width_estimate))
-                                }
-                            }
-
-                            let expanded_dir_ids =
-                                match new_state.expanded_dir_ids.entry(worktree_id) {
-                                    hash_map::Entry::Occupied(e) => e.into_mut(),
-                                    hash_map::Entry::Vacant(e) => {
-                                        // The first time a worktree's root entry becomes available,
-                                        // mark that root entry as expanded.
-                                        if let Some(entry) = worktree_snapshot.root_entry() {
-                                            e.insert(vec![entry.id]).as_slice()
-                                        } else {
-                                            &[]
-                                        }
-                                    }
-                                };
-
-                            if expanded_dir_ids.binary_search(&entry.id).is_err()
-                                && entry_iter.advance_to_sibling()
-                            {
-                                continue;
-                            }
-                            entry_iter.advance();
-                        }
-
-                        par_sort_worktree_entries(
-                            &mut visible_worktree_entries,
-                            sort_mode,
-                            sort_order,
-                        );
-                        new_state
-                            .visible_entries
-                            .push(VisibleEntriesForWorktree::new(
-                                worktree_id,
-                                visible_worktree_entries,
-                            ))
-                    }
-                    if let Some((project_entry_id, worktree_id, _)) = max_width_item {
-                        let mut visited_worktrees_length = 0;
-                        let index = new_state
-                            .visible_entries
-                            .iter()
-                            .find_map(|visible_entries| {
-                                if worktree_id == visible_entries.worktree_id {
-                                    visible_entries.index.by_id.get(&project_entry_id).copied()
-                                } else {
-                                    visited_worktrees_length += visible_entries.entries.len();
-                                    None
-                                }
-                            });
-                        if let Some(index) = index {
-                            new_state.max_width_item_index = Some(visited_worktrees_length + index);
-                        }
-                    }
-                    (new_state, old_ancestors)
-                })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                this.update_visible_entries_task.is_running = false;
-                let mut old_state = std::mem::replace(&mut this.state, new_state);
-                this.state
-                    .keep_changes_made_during_update(&mut old_state, &old_ancestors);
-                // Freeing the entries of a large expanded tree takes longer than a frame.
-                cx.background_spawn(async move { drop(old_state) }).detach();
-                if let Some((worktree_id, entry_id)) = new_selected_entry {
-                    this.selection = Some(SelectedEntry {
-                        worktree_id,
-                        entry_id,
-                    });
-                }
-                if this.update_visible_entries_task.focus_filename_editor {
-                    this.update_visible_entries_task.focus_filename_editor = false;
-                    this.filename_editor.update(cx, |editor, cx| {
-                        window.focus(&editor.focus_handle(cx), cx);
-                    });
-                }
-                if this.update_visible_entries_task.autoscroll {
-                    this.update_visible_entries_task.autoscroll = false;
-                    this.autoscroll(cx);
-                }
-                this.refresh_scanning(cx);
-                cx.notify();
-                if this.update_visible_entries_task.needs_refresh {
-                    let update_duration = cx.background_executor().now() - started_at;
-                    this.update_visible_entries_after(
-                        update_duration.min(MAX_REFRESH_DELAY),
-                        window,
-                        cx,
-                    );
-                }
-            })
-            .ok();
-        });
-
-        self.update_visible_entries_task = UpdateVisibleEntriesTask {
-            _visible_entries_task: visible_entries_task,
-            is_running: true,
-            needs_refresh: false,
-            focus_filename_editor: focus_filename_editor
-                || self.update_visible_entries_task.focus_filename_editor,
-            autoscroll: autoscroll || self.update_visible_entries_task.autoscroll,
-        };
+        visible_entries_update::update_visible_entries(
+            self,
+            visible_entries_update::VisibleEntriesUpdateRequest {
+                new_selected_entry,
+                focus_filename_editor,
+                autoscroll,
+            },
+            window,
+            cx,
+        );
     }
 
     fn expand_entry(
@@ -4707,155 +4341,7 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut paths: Vec<Arc<Path>> = paths.iter().map(|path| Arc::from(path.clone())).collect();
-        let open_file_path = (paths.len() == 1).then(|| paths[0].clone());
-
-        let Some((target_directory, worktree, fs)) = maybe!({
-            let project = self.project.read(cx);
-            let fs = project.fs().clone();
-            let worktree = project.worktree_for_entry(entry_id, cx)?;
-            let entry = worktree.read(cx).entry_for_id(entry_id)?;
-            let path = entry.path.clone();
-            let target_directory = if entry.is_dir() {
-                path
-            } else {
-                path.parent()?.into()
-            };
-            Some((target_directory, worktree, fs))
-        }) else {
-            return;
-        };
-
-        let workspace = self.workspace.clone();
-
-        cx.spawn_in(window, async move |this, cx| {
-            let open_file_after_drop = match open_file_path {
-                Some(path) => cx.background_spawn(async move { path.is_file() }).await,
-                None => false,
-            };
-            let result = async {
-                let local_target_directory = worktree.read_with(cx, |worktree, _| {
-                    worktree
-                        .is_local()
-                        .then(|| worktree.absolutize(&target_directory))
-                });
-
-                let mut paths_to_replace = Vec::new();
-                for path in &paths {
-                    let Some(file_name) = path.file_name() else {
-                        continue;
-                    };
-                    let destination_exists = match &local_target_directory {
-                        Some(local_target_directory) => {
-                            let destination = local_target_directory.join(file_name);
-                            exists_on_disk(fs.as_ref(), &destination)
-                                .await
-                                .with_context(|| format!("failed to check {destination:?}"))?
-                        }
-                        None => file_name
-                            .to_str()
-                            .and_then(|name| RelPath::from_unix_str(name).ok())
-                            .is_some_and(|name| {
-                                worktree.read_with(cx, |worktree, _| {
-                                    worktree
-                                        .entry_for_path(&target_directory.join(name))
-                                        .is_some()
-                                })
-                            }),
-                    };
-                    if destination_exists {
-                        paths_to_replace
-                            .push((file_name.to_string_lossy().into_owned(), path.clone()));
-                    }
-                }
-
-                let mut paths_to_overwrite = collections::HashSet::default();
-                for (filename, original_path) in &paths_to_replace {
-                    let prompt_detail = format!(
-                        "A file or folder with name “{filename}” already exists in the \
-                         destination folder."
-                    );
-                    let answer = cx
-                        .update(|window, cx| {
-                            window.prompt(
-                                PromptLevel::Warning,
-                                "Do you want to replace it?",
-                                Some(&prompt_detail),
-                                &["Replace", "Cancel"],
-                                cx,
-                            )
-                        })?
-                        .await?;
-
-                    if answer == 0 {
-                        paths_to_overwrite.insert(original_path.clone());
-                    } else if let Some(item_index) =
-                        paths.iter().position(|path| path == original_path)
-                    {
-                        paths.remove(item_index);
-                    }
-                }
-
-                if paths.is_empty() {
-                    return Ok(());
-                }
-
-                let (worktree_id, task) = worktree.update(cx, |worktree, cx| {
-                    (
-                        worktree.id(),
-                        worktree.copy_external_entries(
-                            target_directory,
-                            paths,
-                            paths_to_overwrite,
-                            fs,
-                            cx,
-                        ),
-                    )
-                });
-
-                let opened_entries: Vec<_> = task.await?;
-                this.update_in(cx, |this, window, cx| {
-                    let mut did_open = false;
-                    if open_file_after_drop && !opened_entries.is_empty() {
-                        let settings = ProjectPanelSettings::get_global(cx);
-                        if settings.auto_open.should_open_on_drop() {
-                            this.open_entry(opened_entries[0], true, false, cx);
-                            did_open = true;
-                        }
-                    }
-
-                    if !did_open {
-                        let new_selection = opened_entries
-                            .last()
-                            .map(|&entry_id| (worktree_id, entry_id));
-                        for &entry_id in &opened_entries {
-                            this.expand_entry(worktree_id, entry_id, cx);
-                        }
-                        this.clear_marks();
-                        this.update_visible_entries(new_selection, false, false, window, cx);
-                    }
-
-                    let changes: Vec<Change> = opened_entries
-                        .iter()
-                        .filter_map(|entry_id| {
-                            worktree.read(cx).entry_for_id(*entry_id).map(|entry| {
-                                Change::Created(ProjectPath {
-                                    worktree_id,
-                                    path: entry.path.clone(),
-                                })
-                            })
-                        })
-                        .collect();
-
-                    this.undo_manager.record(changes).log_err();
-                })
-            }
-            .await;
-            result
-                .map_err(|error| format!("{error:#}"))
-                .notify_workspace_async_err(workspace, cx);
-        })
-        .detach();
+        external_drop::drop_external_files(self, paths, entry_id, window, cx);
     }
 
     fn refresh_drag_cursor_style(
@@ -5266,12 +4752,15 @@ impl ProjectPanel {
             }
 
             let end_ix = range.end.min(ix + visible.entries.len());
-            let entry_range = range.start.saturating_sub(ix)..end_ix - ix;
+            let start_ix = range.start.saturating_sub(ix);
+            let entry_end = end_ix - ix;
             let entries = &visible.index.by_path;
-            let base_index = ix + entry_range.start;
-            for (i, entry) in visible.entries[entry_range].iter().enumerate() {
-                let global_index = base_index + i;
-                callback(entry, global_index, entries, window, cx);
+            let base_index = ix + start_ix;
+            if let Some(shown_entries) = visible.entries.get(start_ix..entry_end) {
+                for (i, entry) in shown_entries.iter().enumerate() {
+                    let global_index = base_index + i;
+                    callback(entry, global_index, entries, window, cx);
+                }
             }
             ix = end_ix;
         }
@@ -5301,97 +4790,17 @@ impl ProjectPanel {
             }
 
             let end_ix = range.end.min(ix + visible.entries.len());
-            let git_status_setting = {
-                let settings = ProjectPanelSettings::get_global(cx);
-                settings.git_status
-            };
-            if let Some(worktree) = self
-                .project
-                .read(cx)
-                .worktree_for_id(visible.worktree_id, cx)
-            {
-                let snapshot = worktree.read(cx).snapshot();
-                let root_name = snapshot.root_name();
-
-                let shown_entries = &visible.entries[range.start.saturating_sub(ix)..end_ix - ix];
-                #[cfg(test)]
-                marks::record_details_built(shown_entries.len());
-                for entry in shown_entries {
-                    let status = git_status_setting
-                        .then_some(entry.git_summary)
-                        .unwrap_or_default();
-
-                    let mut details = self.details_for_entry(
-                        entry,
-                        visible.worktree_id,
-                        root_name,
-                        &visible.index.by_path,
-                        status,
-                        None,
-                        window,
-                        cx,
-                    );
-
-                    if let Some(edit_state) = &self.state.edit_state {
-                        let is_edited_entry = if edit_state.is_new_entry() {
-                            entry.id == NEW_ENTRY_ID
-                        } else {
-                            entry.id == edit_state.entry_id
-                                || self.state.ancestors.get(&entry.id).is_some_and(
-                                    |auto_folded_dirs| {
-                                        auto_folded_dirs.ancestors.contains(&edit_state.entry_id)
-                                    },
-                                )
-                        };
-
-                        if is_edited_entry {
-                            if let Some(processing_filename) = &edit_state.processing_filename {
-                                details.is_processing = true;
-                                if let Some(ancestors) = edit_state
-                                    .leaf_entry_id
-                                    .and_then(|entry| self.state.ancestors.get(&entry))
-                                {
-                                    let position = ancestors.ancestors.iter().position(|entry_id| *entry_id == edit_state.entry_id).expect("Edited sub-entry should be an ancestor of selected leaf entry") + 1;
-                                    let all_components = ancestors.ancestors.len();
-
-                                    let prefix_components = all_components - position;
-                                    let suffix_components = position.checked_sub(1);
-                                    let mut previous_components =
-                                        Path::new(&details.filename).components();
-                                    let mut new_path = previous_components
-                                        .by_ref()
-                                        .take(prefix_components)
-                                        .collect::<PathBuf>();
-                                    if let Some(last_component) =
-                                        processing_filename.components().next_back()
-                                    {
-                                        new_path.push(last_component);
-                                        previous_components.next();
-                                    }
-
-                                    if suffix_components.is_some() {
-                                        new_path.push(previous_components);
-                                    }
-                                    if let Some(str) = new_path.to_str() {
-                                        details.filename.clear();
-                                        details.filename.push_str(str);
-                                    }
-                                } else {
-                                    details.filename.clear();
-                                    details.filename.push_str(processing_filename.as_unix_str());
-                                }
-                            } else {
-                                if edit_state.is_new_entry() {
-                                    details.filename.clear();
-                                }
-                                details.is_editing = true;
-                            }
-                        }
-                    }
-
-                    callback(entry.id, details, window, cx);
-                }
-            }
+            let entry_range = range.start.saturating_sub(ix)..end_ix - ix;
+            for_each_visible_entry_in_worktree(
+                self,
+                VisibleEntriesRange {
+                    visible,
+                    entry_range,
+                },
+                window,
+                cx,
+                callback,
+            );
             ix = end_ix;
         }
     }
@@ -7098,46 +6507,8 @@ impl ProjectPanel {
         cx: &App,
     ) -> Option<usize> {
         let (worktree, entry) = self.selected_entry(cx)?;
-
-        // Find the parent entry of the indent guide, this will either be the
-        // expanded folder we have selected, or the parent of the currently
-        // selected file/collapsed directory
-        let mut entry = entry;
-        loop {
-            let is_expanded_dir = entry.is_dir()
-                && self
-                    .state
-                    .expanded_dir_ids
-                    .get(&worktree.id())
-                    .map(|ids| ids.binary_search(&entry.id).is_ok())
-                    .unwrap_or(false);
-            if is_expanded_dir {
-                break;
-            }
-            entry = worktree.entry_for_path(&entry.path.parent()?)?;
-        }
-
-        let (active_indent_range, depth) = {
-            let (worktree_ix, child_offset, ix) = self.index_for_entry(entry.id, worktree.id())?;
-            let child_paths = &self.state.visible_entries[worktree_ix].entries;
-            // The descendants of an entry directly follow it.
-            let child_count = child_paths.get(child_offset + 1..).map_or(0, |following| {
-                following.partition_point(|child| child.path.starts_with(&entry.path))
-            });
-
-            let start = ix + 1;
-            let end = start + child_count;
-
-            let visible_worktree_entries = &self.state.visible_entries[worktree_ix].index.by_path;
-
-            // Calculate the actual depth of the entry, taking into account that directories can be auto-folded.
-            let (depth, _) = Self::calculate_depth_and_difference(entry, visible_worktree_entries);
-            // A root's header has no guide of its own.
-            if depth == 0 && self.has_root_header(worktree.id(), cx) {
-                return None;
-            }
-            (start..end, self.tree_level(worktree.id(), depth, cx))
-        };
+        let entry = expanded_indent_entry(self, worktree, entry)?;
+        let (active_indent_range, depth) = active_indent_range(self, worktree, entry, cx)?;
 
         let candidates = indent_guides
             .iter()
@@ -7247,6 +6618,291 @@ impl ProjectPanel {
             })
             .collect()
     }
+}
+
+fn previous_selection(panel: &ProjectPanel, selection: SelectedEntry) -> Option<SelectedEntry> {
+    let (mut worktree_ix, mut entry_ix, _) = panel.index_for_selection(selection)?;
+    if entry_ix > 0 {
+        entry_ix -= 1;
+    } else {
+        worktree_ix = worktree_ix.checked_sub(1)?;
+        let visible = panel.state.visible_entries.get(worktree_ix)?;
+        entry_ix = visible.entries.len().checked_sub(1)?;
+    }
+    let visible = panel.state.visible_entries.get(worktree_ix)?;
+    Some(SelectedEntry {
+        worktree_id: visible.worktree_id,
+        entry_id: visible.entries.get(entry_ix)?.id,
+    })
+}
+
+struct PasteTarget<'a> {
+    worktree: Entity<Worktree>,
+    entry: &'a Entry,
+}
+impl<'a> From<(Entity<Worktree>, &'a Entry)> for PasteTarget<'a> {
+    fn from((worktree, entry): (Entity<Worktree>, &'a Entry)) -> Self {
+        Self { worktree, entry }
+    }
+}
+
+struct PasteName {
+    path: RelPathBuf,
+    stem: String,
+    extension: Option<String>,
+}
+
+fn paste_source_entry<'a>(
+    panel: &ProjectPanel,
+    entry_id: ProjectEntryId,
+    cx: &'a App,
+) -> Option<&'a Entry> {
+    let worktree = panel.project.read(cx).worktree_for_entry(entry_id, cx)?;
+    worktree.read(cx).entry_for_id(entry_id)
+}
+
+fn paste_target_needs_parent(source: &SelectedEntry, target_entry: &Entry) -> bool {
+    target_entry.is_file() || (target_entry.is_dir() && target_entry.id == source.entry_id)
+}
+
+fn paste_name_parts(
+    source_entry: &Entry,
+    new_path: &RelPathBuf,
+    clipboard_name: &str,
+) -> Option<(Option<String>, String)> {
+    if source_entry.is_file() {
+        Some((
+            new_path.extension().map(|s| s.to_string()),
+            new_path.file_stem()?.to_string(),
+        ))
+    } else {
+        Some((None, clipboard_name.to_string()))
+    }
+}
+
+fn unique_paste_path(
+    worktree: &Worktree,
+    claimed_paths: &HashSet<Arc<RelPath>>,
+    mut name: PasteName,
+) -> Option<(RelPathBuf, Option<Range<usize>>)> {
+    let file_name_len = name.stem.len();
+    let mut disambiguation_range = None;
+    let mut ix = 0;
+    while worktree.entry_for_path(&name.path).is_some()
+        || claimed_paths.contains(name.path.as_rel_path())
+    {
+        name.path.pop();
+
+        let (new_file_name, disambiguation_len) =
+            disambiguated_file_name(&name.stem, name.extension.as_deref(), ix);
+
+        name.path.push_component(&new_file_name).log_err()?;
+
+        disambiguation_range = Some(0..(file_name_len + disambiguation_len));
+        ix += 1;
+    }
+    Some((name.path, disambiguation_range))
+}
+
+fn disambiguated_file_name(stem: &str, extension: Option<&str>, ix: usize) -> (String, usize) {
+    let mut new_file_name = stem.to_string();
+
+    let disambiguation = " copy";
+    let mut disambiguation_len = disambiguation.len();
+
+    new_file_name.push_str(disambiguation);
+
+    if ix > 0 {
+        let extra_disambiguation = format!(" {ix}");
+        disambiguation_len += extra_disambiguation.len();
+        new_file_name.push_str(&extra_disambiguation);
+    }
+    if let Some(extension) = extension {
+        new_file_name.push('.');
+        new_file_name.push_str(extension);
+    }
+
+    (new_file_name, disambiguation_len)
+}
+
+struct VisibleEntriesRange<'a> {
+    visible: &'a VisibleEntriesForWorktree,
+    entry_range: Range<usize>,
+}
+
+fn for_each_visible_entry_in_worktree(
+    panel: &ProjectPanel,
+    range: VisibleEntriesRange<'_>,
+    window: &mut Window,
+    cx: &mut Context<ProjectPanel>,
+    callback: &mut dyn FnMut(ProjectEntryId, EntryDetails, &mut Window, &mut Context<ProjectPanel>),
+) {
+    let VisibleEntriesRange {
+        visible,
+        entry_range,
+    } = range;
+    let git_status_setting = ProjectPanelSettings::get_global(cx).git_status;
+    let Some(worktree) = panel
+        .project
+        .read(cx)
+        .worktree_for_id(visible.worktree_id, cx)
+    else {
+        return;
+    };
+    let snapshot = worktree.read(cx).snapshot();
+    let root_name = snapshot.root_name();
+
+    let Some(shown_entries) = visible.entries.get(entry_range) else {
+        return;
+    };
+    #[cfg(test)]
+    marks::record_details_built(shown_entries.len());
+    for entry in shown_entries {
+        let status = git_status_setting
+            .then_some(entry.git_summary)
+            .unwrap_or_default();
+
+        let mut details = panel.details_for_entry(
+            entry,
+            visible.worktree_id,
+            root_name,
+            &visible.index.by_path,
+            status,
+            None,
+            window,
+            cx,
+        );
+
+        apply_edit_state(panel, entry.id, &mut details);
+
+        callback(entry.id, details, window, cx);
+    }
+}
+
+fn apply_edit_state(panel: &ProjectPanel, entry_id: ProjectEntryId, details: &mut EntryDetails) {
+    let Some(edit_state) = &panel.state.edit_state else {
+        return;
+    };
+    let is_edited_entry = if edit_state.is_new_entry() {
+        entry_id == NEW_ENTRY_ID
+    } else {
+        entry_id == edit_state.entry_id
+            || panel
+                .state
+                .ancestors
+                .get(&entry_id)
+                .is_some_and(|dirs| dirs.ancestors.contains(&edit_state.entry_id))
+    };
+    if !is_edited_entry {
+        return;
+    }
+    if edit_state.processing_filename.is_some() {
+        details.is_processing = true;
+        apply_processing_filename(panel, edit_state, details);
+    } else {
+        if edit_state.is_new_entry() {
+            details.filename.clear();
+        }
+        details.is_editing = true;
+    }
+}
+
+fn apply_processing_filename(
+    panel: &ProjectPanel,
+    edit_state: &EditState,
+    details: &mut EntryDetails,
+) {
+    let Some(processing_filename) = &edit_state.processing_filename else {
+        return;
+    };
+    let Some(ancestors) = edit_state
+        .leaf_entry_id
+        .and_then(|entry| panel.state.ancestors.get(&entry))
+    else {
+        details.filename.clear();
+        details.filename.push_str(processing_filename.as_unix_str());
+        return;
+    };
+    let Some(position) = ancestors
+        .ancestors
+        .iter()
+        .position(|entry_id| *entry_id == edit_state.entry_id)
+    else {
+        details.filename.clear();
+        details.filename.push_str(processing_filename.as_unix_str());
+        return;
+    };
+    let position = position + 1;
+    let prefix_components = ancestors.ancestors.len().saturating_sub(position);
+    let suffix_components = position.checked_sub(1);
+    let mut previous_components = Path::new(&details.filename).components();
+    let mut new_path = previous_components
+        .by_ref()
+        .take(prefix_components)
+        .collect::<PathBuf>();
+    if let Some(last_component) = processing_filename.components().next_back() {
+        new_path.push(last_component);
+        previous_components.next();
+    }
+
+    if suffix_components.is_some() {
+        new_path.push(previous_components);
+    }
+    if let Some(text) = new_path.to_str() {
+        details.filename.clear();
+        details.filename.push_str(text);
+    }
+}
+
+fn expanded_indent_entry<'a>(
+    panel: &ProjectPanel,
+    worktree: &'a Worktree,
+    mut entry: &'a Entry,
+) -> Option<&'a Entry> {
+    // Find the parent entry of the indent guide, this will either be the
+    // expanded folder we have selected, or the parent of the currently
+    // selected file/collapsed directory
+    loop {
+        let is_expanded_dir = entry.is_dir()
+            && panel
+                .state
+                .expanded_dir_ids
+                .get(&worktree.id())
+                .is_some_and(|ids| ids.binary_search(&entry.id).is_ok());
+        if is_expanded_dir {
+            break;
+        }
+        entry = worktree.entry_for_path(&entry.path.parent()?)?;
+    }
+    Some(entry)
+}
+
+fn active_indent_range(
+    panel: &ProjectPanel,
+    worktree: &Worktree,
+    entry: &Entry,
+    cx: &App,
+) -> Option<(Range<usize>, usize)> {
+    let (worktree_ix, child_offset, ix) = panel.index_for_entry(entry.id, worktree.id())?;
+    let visible = panel.state.visible_entries.get(worktree_ix)?;
+    // The descendants of an entry directly follow it.
+    let child_count = visible
+        .entries
+        .get(child_offset + 1..)
+        .map_or(0, |following| {
+            following.partition_point(|child| child.path.starts_with(&entry.path))
+        });
+
+    let start = ix + 1;
+    let end = start + child_count;
+
+    // Calculate the actual depth of the entry, taking into account that directories can be auto-folded.
+    let (depth, _) = ProjectPanel::calculate_depth_and_difference(entry, &visible.index.by_path);
+    // A root's header has no guide of its own.
+    if depth == 0 && panel.has_root_header(worktree.id(), cx) {
+        return None;
+    }
+    Some((start..end, panel.tree_level(worktree.id(), depth, cx)))
 }
 
 #[derive(Clone)]
@@ -8209,6 +7865,9 @@ pub fn par_sort_worktree_entries(
     entries.par_sort_by(|lhs, rhs| cmp_worktree_entries(lhs, rhs, &mode, &order));
 }
 
+mod external_drop;
+mod visible_entries_update;
+
 #[cfg(test)]
 mod project_panel_behavior_tests;
 #[cfg(test)]
@@ -8217,28 +7876,5 @@ mod project_panel_display_tests;
 mod project_panel_restore_tests;
 #[cfg(test)]
 mod project_panel_tests;
-mod tests;
-
 #[cfg(test)]
-mod panel_chrome_tests {
-    use super::*;
-
-    #[test]
-    fn project_panel_rows_keep_right_inset_at_every_density() {
-        for density in [
-            UiDensity::Compact,
-            UiDensity::Default,
-            UiDensity::Comfortable,
-        ] {
-            let metrics = TreeRowMetrics::for_density(density);
-            assert!(
-                metrics.end_slot_padding() >= ui::SIDEBAR_INSET + px(4.),
-                "an end slot stays inside the selection fill at {density:?}"
-            );
-            assert!(
-                metrics.control_left(px(16.), 0) >= ui::SIDEBAR_INSET,
-                "a row starts inside the selection fill at {density:?}"
-            );
-        }
-    }
-}
+mod tests;
