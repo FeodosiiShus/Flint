@@ -314,7 +314,14 @@ pub(crate) fn text_field_a11y_state(
 
     let text_runs = move |builder: &mut A11ySubtreeBuilder| {
         if let Some((text, selection_head, selection_tail)) = run_data {
-            push_a11y_text_runs(builder, &text, selection_tail, selection_head);
+            push_a11y_text_runs(
+                builder,
+                &text,
+                A11yTextSelection {
+                    tail: selection_tail,
+                    head: selection_head,
+                },
+            );
         }
     };
 
@@ -327,6 +334,12 @@ const MAX_CHARS_PER_TEXT_RUN: usize = 255;
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+#[derive(Clone, Copy)]
+struct A11yTextSelection {
+    tail: usize,
+    head: usize,
 }
 
 fn char_index_for_byte(text: &str, byte_offset: usize) -> usize {
@@ -358,6 +371,19 @@ fn a11y_text_position(
     }
 }
 
+fn a11y_word_starts(chars: &[char]) -> Vec<usize> {
+    let mut word_starts = Vec::new();
+    let mut was_word_char = false;
+    for (ix, c) in chars.iter().enumerate() {
+        let is_word = is_word_char(*c);
+        if is_word && !was_word_char {
+            word_starts.push(ix);
+        }
+        was_word_char = is_word;
+    }
+    word_starts
+}
+
 /// Split `text` into AccessKit text runs (chunked small enough that per-run
 /// character indices fit AccessKit's `u8`-indexed `word_starts`), and compute
 /// the text selection for the given byte offsets.
@@ -367,11 +393,10 @@ fn a11y_text_position(
 /// this keeps the logic free of [`A11ySubtreeBuilder`] so it can be
 /// property-tested against arbitrary strings.
 ///
-/// `selection_tail` and `selection_head` are byte offsets into `text`.
+/// `selection.tail` and `selection.head` are byte offsets into `text`.
 fn build_a11y_text_runs(
     text: &str,
-    selection_tail: usize,
-    selection_head: usize,
+    selection: A11yTextSelection,
     synthetic_node_id: impl Fn(u64) -> accesskit::NodeId,
 ) -> (
     Vec<(accesskit::NodeId, accesskit::Node)>,
@@ -382,22 +407,15 @@ fn build_a11y_text_runs(
     // Build at least one (possibly empty) run so the text pattern remains
     // supported when the field is empty.
     let num_chunks = total_chars.div_ceil(MAX_CHARS_PER_TEXT_RUN).max(1);
-
-    let mut word_starts = Vec::new();
-    let mut was_word_char = false;
-    for (ix, c) in chars.iter().enumerate() {
-        let is_word = is_word_char(*c);
-        if is_word && !was_word_char {
-            word_starts.push(ix);
-        }
-        was_word_char = is_word;
-    }
+    let word_starts = a11y_word_starts(&chars);
 
     let mut runs = Vec::with_capacity(num_chunks);
     for chunk_index in 0..num_chunks {
         let char_start = chunk_index * MAX_CHARS_PER_TEXT_RUN;
         let char_end = (char_start + MAX_CHARS_PER_TEXT_RUN).min(total_chars);
-        let chunk_chars = &chars[char_start..char_end];
+        let Some(chunk_chars) = chars.get(char_start..char_end) else {
+            continue;
+        };
 
         let mut node = accesskit::Node::new(accesskit::Role::TextRun);
         node.set_text_direction(accesskit::TextDirection::LeftToRight);
@@ -426,11 +444,11 @@ fn build_a11y_text_runs(
     }
 
     let anchor = a11y_text_position(
-        char_index_for_byte(text, selection_tail),
+        char_index_for_byte(text, selection.tail),
         &synthetic_node_id,
     );
     let focus = a11y_text_position(
-        char_index_for_byte(text, selection_head),
+        char_index_for_byte(text, selection.head),
         &synthetic_node_id,
     );
     (runs, accesskit::TextSelection { anchor, focus })
@@ -442,24 +460,18 @@ fn build_a11y_text_runs(
 /// text, and handle typed-character echo natively.
 ///
 /// `selection_tail` and `selection_head` are byte offsets into `text`.
-fn push_a11y_text_runs(
-    builder: &mut A11ySubtreeBuilder,
-    text: &str,
-    selection_tail: usize,
-    selection_head: usize,
-) {
-    let (runs, selection) = build_a11y_text_runs(text, selection_tail, selection_head, |chunk| {
-        builder.synthetic_node_id(chunk)
-    });
+fn push_a11y_text_runs(builder: &mut A11ySubtreeBuilder, text: &str, selection: A11yTextSelection) {
+    let (runs, text_selection) =
+        build_a11y_text_runs(text, selection, |chunk| builder.synthetic_node_id(chunk));
     for (id, node) in runs {
         builder.push_child(id, node);
     }
-    builder.parent_node().set_text_selection(selection);
+    builder.parent_node().set_text_selection(text_selection);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::build_a11y_text_runs;
+    use super::{A11yTextSelection, build_a11y_text_runs};
     use gpui::accesskit::NodeId;
     use gpui::proptest::strategy::Strategy;
 
@@ -491,6 +503,13 @@ mod tests {
         selection_tail: usize,
         selection_head: usize,
     ) {
-        let _ = build_a11y_text_runs(&text, selection_tail, selection_head, NodeId);
+        let _ = build_a11y_text_runs(
+            &text,
+            A11yTextSelection {
+                tail: selection_tail,
+                head: selection_head,
+            },
+            NodeId,
+        );
     }
 }
