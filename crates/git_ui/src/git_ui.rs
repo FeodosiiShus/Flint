@@ -97,7 +97,6 @@ mod git_panel_settings;
 mod git_runtime_diagnostics;
 mod git_tool_window;
 pub mod merge_tool;
-pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
 pub(crate) mod remote_output;
@@ -105,7 +104,6 @@ pub mod repository_selector;
 pub mod solo_diff_view;
 pub mod staged_diff;
 pub mod stash_picker;
-pub mod text_diff_view;
 pub mod unstaged_diff;
 
 pub fn init(cx: &mut App) {

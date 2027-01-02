@@ -7,8 +7,9 @@ use async_trait::async_trait;
 use futures::AsyncReadExt;
 use git::{
     BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    PullRequest, RemoteUrl,
+    PullRequest,
 };
+use git_remote_url::RemoteUrl;
 use gpui::SharedString;
 use http_client::{AsyncBody, HttpClient, HttpRequestExt, Request};
 use regex::Regex;

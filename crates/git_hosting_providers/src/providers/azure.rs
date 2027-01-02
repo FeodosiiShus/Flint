@@ -8,8 +8,9 @@ use url::Url;
 use crate::join_path;
 use git::{
     BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    PullRequest, RemoteUrl,
+    PullRequest,
 };
+use git_remote_url::RemoteUrl;
 
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_REGEX: LazyLock<Regex> =

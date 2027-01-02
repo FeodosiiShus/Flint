@@ -24,7 +24,6 @@ pub mod link_opener;
 mod list_marker;
 mod math_spans;
 pub mod parser;
-mod path_range;
 mod reading;
 mod reading_layout;
 mod scripts;
@@ -41,7 +40,6 @@ pub use reading::{ReadingBlockQuote, ReadingStyle, ReadingTable};
 use table::{TableState, finish_table, push_table, push_table_cell, push_table_head};
 
 use log::Level;
-pub use path_range::{LineCol, PathWithRange};
 use smallvec::SmallVec;
 use util::maybe;
 

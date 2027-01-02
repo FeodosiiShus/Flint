@@ -9,10 +9,8 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::join_path;
-use git::{
-    BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    RemoteUrl,
-};
+use git::{BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote};
+use git_remote_url::RemoteUrl;
 
 pub struct Gitee;
 

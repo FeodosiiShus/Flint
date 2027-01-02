@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use gpui::SharedString;
+use path_range::PathWithRange;
 use pulldown_cmark::{Alignment, HeadingLevel, LinkType, MetadataBlockKind};
 
 use super::MarkdownTagEnd;
-use crate::path_range::PathWithRange;
 
 /// A static-lifetime equivalent of pulldown_cmark::Event so we can cache the
 /// parse result for rendering without resorting to unsafe lifetime coercion.

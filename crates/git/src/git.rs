@@ -6,14 +6,12 @@
 pub mod blame;
 pub mod commit;
 mod hosting_provider;
-mod remote;
 pub mod remote_progress;
 pub mod repository;
 pub mod stash;
 pub mod status;
 
 pub use crate::hosting_provider::*;
-pub use crate::remote::*;
 use anyhow::Result;
 use gpui::{Action, actions};
 pub use repository::RemoteCommandOutput;

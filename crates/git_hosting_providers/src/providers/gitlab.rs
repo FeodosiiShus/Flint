@@ -13,8 +13,9 @@ use urlencoding::encode;
 
 use git::{
     BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
-    PullRequest, RemoteUrl,
+    PullRequest,
 };
+use git_remote_url::RemoteUrl;
 
 fn merge_request_number_regex() -> &'static Regex {
     static MERGE_REQUEST_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
