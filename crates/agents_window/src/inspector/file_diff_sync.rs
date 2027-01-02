@@ -30,7 +30,10 @@ impl FileSync {
         match self {
             Self::Nothing => {}
             Self::Replace(content) => inspector.set_content(path, content, cx),
-            Self::ReadAgain => inspector.read_file_again(path, window, cx),
+            Self::ReadAgain => {
+                let (disk_sync, _disk_refresh, mut parts) = disk_parts!(inspector);
+                disk_sync.read_file_again(&mut parts, path, window, cx);
+            }
         }
     }
 }

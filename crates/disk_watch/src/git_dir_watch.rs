@@ -22,7 +22,7 @@ const PACKED_REFS: &str = "packed-refs";
 const WORKTREES_DIR: &str = "worktrees";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GitChanges {
+pub struct GitChanges {
     /// The commit or the branch that is checked out, or the index. Git writes the index for a
     /// stash, its pop, a checkout of files, a reset or a commit, and only the file of the branch
     /// for `git reset --soft` and `git update-ref`. Our own reads pass `--no-optional-locks`, so
@@ -114,7 +114,7 @@ fn is_worktree_change(path_in_common_dir: &Path, kind: Option<PathEventKind>) ->
     }
 }
 
-pub(crate) struct GitDirWatch {
+pub struct GitDirWatch {
     fs: Arc<dyn Fs>,
     dirs: GitDirs,
     events: Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>,
@@ -122,7 +122,7 @@ pub(crate) struct GitDirWatch {
 }
 
 impl GitDirWatch {
-    pub(crate) async fn open(fs: Arc<dyn Fs>, repository: &dyn GitRepository) -> Self {
+    pub async fn open(fs: Arc<dyn Fs>, repository: &dyn GitRepository) -> Self {
         let own = resolved(fs.as_ref(), repository.path()).await;
         let common = resolved(fs.as_ref(), repository.main_repository_path()).await;
         let (events, watcher) = fs.watch(&own, WATCH_LATENCY).await;
@@ -149,21 +149,10 @@ impl GitDirWatch {
     }
 
     /// Waits for the next change. `None` when the directory is no longer watched.
-    pub(crate) async fn next(&mut self) -> Option<GitChanges> {
+    pub async fn next(&mut self) -> Option<GitChanges> {
         loop {
             let events = self.events.next().await?;
-            let mut changes = GitChanges::default();
-            for event in &events {
-                changes = changes.and(self.dirs.changes(event));
-                // Where the system watches single directories, a new one needs its own watch.
-                if matches!(event.kind, Some(PathEventKind::Created))
-                    && let Ok(path) = event.path.strip_prefix(&self.dirs.common)
-                    && is_in_watched_tree(path)
-                {
-                    watch_dir_tree(event.path.clone(), self.fs.as_ref(), self.watcher.as_ref())
-                        .await;
-                }
-            }
+            let changes = self.apply_events(&events).await;
             if changes.checkout {
                 self.read_branch().await;
             }
@@ -171,6 +160,21 @@ impl GitDirWatch {
                 return Some(changes);
             }
         }
+    }
+
+    async fn apply_events(&self, events: &[PathEvent]) -> GitChanges {
+        let mut changes = GitChanges::default();
+        for event in events {
+            changes = changes.and(self.dirs.changes(event));
+            // Where the system watches single directories, a new one needs its own watch.
+            if matches!(event.kind, Some(PathEventKind::Created))
+                && let Ok(path) = event.path.strip_prefix(&self.dirs.common)
+                && is_in_watched_tree(path)
+            {
+                watch_dir_tree(event.path.clone(), self.fs.as_ref(), self.watcher.as_ref()).await;
+            }
+        }
+        changes
     }
 
     async fn read_branch(&mut self) {

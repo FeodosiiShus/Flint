@@ -1,4 +1,13 @@
 //! Watches the folders whose files the panel shows, and collects what changed in them.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+pub mod git_dir_watch;
 
 use std::{
     path::{Path, PathBuf},
@@ -17,7 +26,7 @@ const WATCH_LATENCY: Duration = Duration::from_millis(100);
 
 /// What the panel has to read again.
 #[derive(Default)]
-pub(super) struct Changes {
+pub struct Changes {
     pub files: HashSet<PathBuf>,
     /// Folders with other entries than before.
     pub listings: HashSet<PathBuf>,
@@ -29,7 +38,7 @@ pub(super) struct Changes {
 
 /// Collects changes until the panel takes them, so that a burst costs one reading.
 #[derive(Clone)]
-pub(super) struct ChangeCollector {
+pub struct ChangeCollector {
     changes: Arc<Mutex<Changes>>,
     wake: Sender<()>,
 }
@@ -49,6 +58,39 @@ impl ChangeCollector {
 
     pub fn take(&self) -> Changes {
         std::mem::take(&mut self.changes.lock())
+    }
+
+    /// Watches the folders received last from `wanted`, not the folders in them, until its sender is
+    /// dropped.
+    pub async fn watch_folders(
+        self,
+        fs: Arc<dyn Fs>,
+        session_folder: PathBuf,
+        wanted: Receiver<HashSet<PathBuf>>,
+    ) {
+        let Some(resolved) = fs.canonicalize(&session_folder).await.log_err() else {
+            return;
+        };
+        let (events, watcher) = fs.watch(&resolved, WATCH_LATENCY).await;
+        let mut events = events.fuse();
+        let mut wanted = std::pin::pin!(wanted.fuse());
+        let mut folders = WatchedFolders {
+            fs,
+            watcher,
+            resolved: HashMap::default(),
+        };
+        loop {
+            futures::select_biased! {
+                folders_wanted = wanted.next() => match folders_wanted {
+                    Some(folders_wanted) => folders.follow(folders_wanted, &self).await,
+                    None => return,
+                },
+                events = events.next() => match events {
+                    Some(events) => folders.collect(events, &self).await,
+                    None => return,
+                },
+            }
+        }
     }
 }
 
@@ -125,39 +167,6 @@ impl WatchedFolders {
     async fn watch_again(&self, folder: &Path) {
         if matches!(self.fs.metadata(folder).await, Ok(Some(_))) {
             self.watcher.add(folder).log_err();
-        }
-    }
-}
-
-/// Watches the folders received last from `wanted`, not the folders in them, until its sender is
-/// dropped.
-pub(super) async fn watch_folders(
-    fs: Arc<dyn Fs>,
-    session_folder: PathBuf,
-    wanted: Receiver<HashSet<PathBuf>>,
-    changes: ChangeCollector,
-) {
-    let Some(resolved) = fs.canonicalize(&session_folder).await.log_err() else {
-        return;
-    };
-    let (events, watcher) = fs.watch(&resolved, WATCH_LATENCY).await;
-    let mut events = events.fuse();
-    let mut wanted = std::pin::pin!(wanted.fuse());
-    let mut folders = WatchedFolders {
-        fs,
-        watcher,
-        resolved: HashMap::default(),
-    };
-    loop {
-        futures::select_biased! {
-            folders_wanted = wanted.next() => match folders_wanted {
-                Some(folders_wanted) => folders.follow(folders_wanted, &changes).await,
-                None => return,
-            },
-            events = events.next() => match events {
-                Some(events) => folders.collect(events, &changes).await,
-                None => return,
-            },
         }
     }
 }

@@ -149,6 +149,7 @@ dependencies = [
  "collections",
  "commit_button_widget",
  "db",
+ "disk_watch",
  "editor",
  "file_diff",
  "file_icons",
@@ -3204,6 +3205,20 @@ dependencies = [
  "option-ext",
  "redox_users",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "disk_watch"
+version = "0.1.0"
+dependencies = [
+ "collections",
+ "fs",
+ "futures",
+ "git",
+ "parking_lot",
+ "project",
+ "smol",
+ "util",
 ]
 
 [[package]]

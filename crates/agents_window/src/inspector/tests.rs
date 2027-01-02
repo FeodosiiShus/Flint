@@ -39,6 +39,7 @@ mod change_stats;
 mod changes_search_bar;
 mod changes_view;
 mod disk;
+mod disk_helpers;
 mod file_actions;
 mod file_tree;
 mod file_view;
@@ -222,7 +223,7 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
                     .load(inspector.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        disk_helpers::sync_disk_watch(inspector, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -244,7 +245,7 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
                     .load(inspector.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        disk_helpers::sync_disk_watch(inspector, cx);
         cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
     });
@@ -1214,7 +1215,7 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
                     .load(inspector.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        disk_helpers::sync_disk_watch(inspector, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -1234,7 +1235,7 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
                     .load(inspector.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        disk_helpers::sync_disk_watch(inspector, cx);
         cx.notify();
         assert!(!inspector.file_tree.listings.is_expanded(&path("src")));
         if let Some(to_load) = crate::inspector::file_tree::selection::toggle_directory(
@@ -1252,7 +1253,7 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
                     .load(inspector.fs.clone(), directory, cx);
             }
         }
-        inspector.sync_disk_watch(cx);
+        disk_helpers::sync_disk_watch(inspector, cx);
         cx.notify();
         assert!(inspector.file_tree.listings.is_expanded(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
