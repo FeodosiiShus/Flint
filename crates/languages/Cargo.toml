@@ -55,6 +55,7 @@ serde_json.workspace = true
 settings.workspace = true
 smallvec.workspace = true
 semver.workspace = true
+server_activation.workspace = true
 smol.workspace = true
 snippet.workspace = true
 sysinfo.workspace = true

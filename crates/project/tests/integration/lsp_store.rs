@@ -9,13 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use collections::HashMap;
+use ::language::{
+    Buffer, CodeLabel, DiagnosticSourceKind, FakeLspAdapter, HighlightId, LocalFile, rust_lang,
+};
 use fs::{FakeFs, Fs};
 use futures::{FutureExt, StreamExt};
 use gpui::{Entity, TestAppContext, UpdateGlobal as _};
-use language::{
-    Buffer, CodeLabel, DiagnosticSourceKind, FakeLspAdapter, HighlightId, LocalFile, rust_lang,
-};
 use lsp::{LanguageServerId, LanguageServerName, Uri};
 use parking_lot::Mutex;
 use project::{
@@ -29,6 +28,7 @@ use serde_json::json;
 use settings::{ScanSymlinksSetting, SettingsStore};
 use unindent::Unindent;
 use util::{path, rel_path::rel_path};
+use {collections::HashMap, server_activation as language};
 
 use crate::init_test;
 
@@ -1264,7 +1264,7 @@ struct CheckerFileFit {
 }
 
 #[async_trait::async_trait]
-impl language::ServerProjectFit for CheckerFileFit {
+impl server_activation::ServerProjectFit for CheckerFileFit {
     fn reads(&self, path: &util::rel_path::RelPath) -> bool {
         path.file_name() == Some("checker.json")
     }
@@ -1274,12 +1274,12 @@ impl language::ServerProjectFit for CheckerFileFit {
         _: &Path,
         worktree_files: &[PathBuf],
         fs: &dyn Fs,
-    ) -> language::ProjectFit {
+    ) -> server_activation::ProjectFit {
         let mut serves = false;
         for file in worktree_files {
             serves |= fs.load(file).await.ok().as_deref() == Some(self.checker);
         }
-        language::ProjectFit {
+        server_activation::ProjectFit {
             serves,
             installation: None,
         }
@@ -1293,21 +1293,21 @@ struct InstalledPackageFit {
 }
 
 #[async_trait::async_trait]
-impl language::ServerProjectFit for InstalledPackageFit {
+impl server_activation::ServerProjectFit for InstalledPackageFit {
     async fn probe(
         &self,
         worktree_root: &Path,
         _: &[PathBuf],
         fs: &dyn Fs,
-    ) -> language::ProjectFit {
+    ) -> server_activation::ProjectFit {
         self.probes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match language::find_installed_package(fs, worktree_root, self.package).await {
-            Some(installed) => language::ProjectFit {
+        match server_activation::find_installed_package(fs, worktree_root, self.package).await {
+            Some(installed) => server_activation::ProjectFit {
                 serves: true,
                 installation: self.pins_version.then(|| installed.installation()),
             },
-            None => language::ProjectFit {
+            None => server_activation::ProjectFit {
                 serves: false,
                 installation: None,
             },

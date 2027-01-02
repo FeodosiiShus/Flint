@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use ::server_activation::{ProjectFit, ServerActivationRule, ServerProjectFit};
 use async_trait::async_trait;
-use language::{
-    LanguageRegistry, LanguageServerName, ProjectFit, ServerActivationRule, ServerProjectFit,
-};
+use language::{LanguageRegistry, LanguageServerName};
 use project::Fs;
 
 struct ServerActivation {
@@ -136,7 +135,7 @@ impl InstalledToolFit {
 #[async_trait]
 impl ServerProjectFit for InstalledToolFit {
     async fn probe(&self, worktree_root: &Path, _: &[PathBuf], fs: &dyn Fs) -> ProjectFit {
-        match language::find_installed_package(fs, worktree_root, self.package).await {
+        match ::server_activation::find_installed_package(fs, worktree_root, self.package).await {
             Some(installed) => ProjectFit {
                 serves: true,
                 installation: Some(match self.sharing {
@@ -160,6 +159,7 @@ impl ServerProjectFit for InstalledToolFit {
 #[cfg(test)]
 mod server_activation_tests {
     use super::*;
+    use server_activation as language;
 
     fn rule_for(server: &str) -> ServerActivationRule {
         SERVER_ACTIVATIONS

@@ -7,17 +7,17 @@ use std::{
     time::Duration,
 };
 
-use super::*;
-use crate::multi_workspace::MemoryShortageForTest;
 use crate::{AgentActivity, AppState, item::test::TestItem};
 use fs::{FakeFs, Fs};
 use gpui::{
     AnyWindowHandle, TestActivation, TestAppContext, UpdateGlobal as _, VisualTestContext,
     WindowHandle,
 };
-use serde_json::json;
-use settings::SettingsStore;
-use util::path;
+use {super::*, crate::multi_workspace::MemoryShortageForTest, serde_json::json};
+use {settings::SettingsStore, util::path};
+mod language {
+    pub use {::language::*, server_activation::ServerActivationRule};
+}
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -1649,13 +1649,13 @@ async fn test_next_and_previous_project_cycle_the_project_tabs(cx: &mut TestAppC
 
 struct OxlintFit;
 
-impl language::ServerProjectFit for OxlintFit {
+impl server_activation::ServerProjectFit for OxlintFit {
     fn probe<'life0, 'life1, 'life2, 'life3, 'async_trait>(
         &'life0 self,
         worktree_root: &'life1 Path,
         _: &'life2 [PathBuf],
         fs: &'life3 dyn Fs,
-    ) -> std::pin::Pin<Box<dyn Future<Output = language::ProjectFit> + Send + 'async_trait>>
+    ) -> std::pin::Pin<Box<dyn Future<Output = server_activation::ProjectFit> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
@@ -1664,12 +1664,12 @@ impl language::ServerProjectFit for OxlintFit {
         Self: 'async_trait,
     {
         Box::pin(async move {
-            match language::find_installed_package(fs, worktree_root, "oxlint").await {
-                Some(installed) => language::ProjectFit {
+            match server_activation::find_installed_package(fs, worktree_root, "oxlint").await {
+                Some(installed) => server_activation::ProjectFit {
                     serves: true,
                     installation: Some(installed.installation()),
                 },
-                None => language::ProjectFit {
+                None => server_activation::ProjectFit {
                     serves: false,
                     installation: None,
                 },
