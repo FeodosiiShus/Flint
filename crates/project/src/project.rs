@@ -29,7 +29,6 @@ pub use environment::ProjectEnvironmentEvent;
 use git_store::{Repository, RepositoryId};
 #[cfg(all(test, feature = "test-support"))]
 mod git_store_tests;
-pub mod path_matching;
 #[cfg(test)]
 mod project_path_tests;
 #[cfg(all(test, feature = "test-support"))]
@@ -58,7 +57,6 @@ pub use git_store::{
     repo_identity_path_if_local, worktrees_directory_for_repo,
 };
 pub use manifest_tree::ManifestTree;
-pub use path_matching::{Candidates, PathMatchCandidateSet};
 pub use project_search::{Search, SearchResults};
 pub use worktree_store::WorktreePaths;
 

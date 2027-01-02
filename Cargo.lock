@@ -4085,6 +4085,7 @@ dependencies = [
  "language",
  "menu",
  "open_path_prompt",
+ "path_matching",
  "picker",
  "picker_preview",
  "pretty_assertions",
@@ -9073,6 +9074,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "path_matching"
+version = "0.1.0"
+dependencies = [
+ "fuzzy",
+ "fuzzy_nucleo",
+ "util",
+ "worktree",
+]
+
+[[package]]
 name = "path_range"
 version = "0.1.0"
 
@@ -10174,8 +10185,6 @@ dependencies = [
  "file_content",
  "fs",
  "futures",
- "fuzzy",
- "fuzzy_nucleo",
  "git",
  "git_console",
  "git_hosting_providers",
@@ -11484,6 +11493,7 @@ dependencies = [
  "language",
  "lsp",
  "menu",
+ "path_matching",
  "picker",
  "picker_preview",
  "project",
