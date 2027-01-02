@@ -88,6 +88,34 @@ async fn a_linter_serves_linked_worktrees_using_repository_or_local_installation
     cx: &mut gpui::TestAppContext,
 ) {
     let fs = ::fs::FakeFs::new(cx.executor());
+    insert_linked_worktree_folders(fs.as_ref()).await;
+    assert_eq!(
+        probe_oxlint(fs.as_ref(), util::path!("/worktrees/feature")).await,
+        ProjectFit {
+            serves: true,
+            installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
+        },
+        "a linked worktree lints with the repository's oxlint"
+    );
+    assert_eq!(
+        probe_oxlint(fs.as_ref(), util::path!("/worktrees/feature/packages/web")).await,
+        ProjectFit {
+            serves: true,
+            installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
+        },
+        "a folder inside a linked worktree lints with the repository's oxlint"
+    );
+    assert_eq!(
+        probe_oxlint(fs.as_ref(), util::path!("/worktrees/local")).await,
+        ProjectFit {
+            serves: true,
+            installation: Some(gpui::SharedString::new_static("oxlint@1.21.0")),
+        },
+        "the worktree's own oxlint overrides the repository's"
+    );
+}
+
+async fn insert_linked_worktree_folders(fs: &::fs::FakeFs) {
     fs.insert_tree(
         util::path!("/repo"),
         serde_json::json!({
@@ -119,39 +147,12 @@ async fn a_linter_serves_linked_worktrees_using_repository_or_local_installation
         }),
     )
     .await;
+}
 
-    let probe = |root: &'static str| {
-        let fs = fs.clone();
-        async move {
-            InstalledToolFit::new("oxlint", ServerSharing::SameVersion)
-                .probe(Path::new(root), &[], fs.as_ref())
-                .await
-        }
-    };
-    assert_eq!(
-        probe(util::path!("/worktrees/feature")).await,
-        ProjectFit {
-            serves: true,
-            installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
-        },
-        "a linked worktree lints with the repository's oxlint"
-    );
-    assert_eq!(
-        probe(util::path!("/worktrees/feature/packages/web")).await,
-        ProjectFit {
-            serves: true,
-            installation: Some(gpui::SharedString::new_static("oxlint@1.20.0")),
-        },
-        "a folder inside a linked worktree lints with the repository's oxlint"
-    );
-    assert_eq!(
-        probe(util::path!("/worktrees/local")).await,
-        ProjectFit {
-            serves: true,
-            installation: Some(gpui::SharedString::new_static("oxlint@1.21.0")),
-        },
-        "the worktree's own oxlint overrides the repository's"
-    );
+async fn probe_oxlint(fs: &::fs::FakeFs, root: &str) -> ProjectFit {
+    InstalledToolFit::new("oxlint", ServerSharing::SameVersion)
+        .probe(Path::new(root), &[], fs)
+        .await
 }
 
 #[gpui::test]
