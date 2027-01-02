@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/agents_window",
+    "crates/apca_contrast",
     "crates/askpass",
     "crates/assets",
     "crates/background_image",
@@ -168,6 +169,7 @@ edition = "2024"
 #
 
 agents_window = { path = "crates/agents_window" }
+apca_contrast = { path = "crates/apca_contrast" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 background_image = { path = "crates/background_image" }
