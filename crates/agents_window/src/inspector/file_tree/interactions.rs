@@ -389,10 +389,12 @@ pub(super) fn toggle_directory(this: &mut Inspector, path: PathBuf, cx: &mut Con
         for directory in to_load {
             this.file_tree.listings.load(this.fs.clone(), directory, cx);
         }
-        this.sync_disk_watch(cx);
+        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+        disk_sync.sync_disk_watch(&mut parts, cx);
         cx.notify();
     } else {
-        this.sync_disk_watch(cx);
+        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+        disk_sync.sync_disk_watch(&mut parts, cx);
         cx.notify();
     }
 }
@@ -416,7 +418,8 @@ pub(super) fn collapse_selected(
         &rows,
     ) {
         CollapseOutcome::Collapse => {
-            this.sync_disk_watch(cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+            disk_sync.sync_disk_watch(&mut parts, cx);
             cx.notify();
         }
         CollapseOutcome::FocusParent(_) => cx.notify(),
@@ -445,7 +448,8 @@ pub(super) fn expand_selected(
         ExpandOutcome::Expand => {
             if let Some(path) = this.file_tree.selection.focused().map(Path::to_path_buf) {
                 this.file_tree.listings.load(this.fs.clone(), path, cx);
-                this.sync_disk_watch(cx);
+                let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                disk_sync.sync_disk_watch(&mut parts, cx);
             }
             cx.notify();
         }
@@ -462,7 +466,8 @@ pub(super) fn expand_selected(
 pub(super) fn collapse_all(this: &mut Inspector, cx: &mut Context<Inspector>) {
     this.file_tree.listings.collapse_all();
     this.file_tree.display.invalidate_rows();
-    this.sync_disk_watch(cx);
+    let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+    disk_sync.sync_disk_watch(&mut parts, cx);
     cx.notify();
 }
 

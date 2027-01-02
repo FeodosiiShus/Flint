@@ -236,7 +236,9 @@ async fn a_renamed_file_takes_the_colors_of_its_new_name(cx: &mut TestAppContext
     let language_registry = Arc::new(LanguageRegistry::test(cx.executor()));
     language_registry.add(language::rust_lang());
     let (inspector, cx) = open_inspector(fs.clone(), Some(language_registry), cx);
-    inspector.update(cx, |inspector, cx| inspector.set_on_screen(true, cx));
+    inspector.update(cx, |inspector, cx| {
+        super::disk_helpers::set_on_screen(inspector, true, cx);
+    });
     cx.run_until_parked();
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("b.txt"), window, cx);

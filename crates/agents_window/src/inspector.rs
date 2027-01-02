@@ -65,7 +65,8 @@ mod toolbar;
 mod working_folder_sync;
 
 use changes_view::{ChangesView, ChangesViewEvent};
-use disk_sync::DiskSync;
+pub(crate) use disk_sync::DiskSync;
+use disk_sync::{DiskParts, disk_parts};
 use file_actions::FileActions;
 pub(crate) use file_actions::{
     DraggedFiles, PathMenuAction, PathMenuActions, path_menu, reveal_in_file_manager,
@@ -264,10 +265,18 @@ impl Inspector {
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)
             }),
-            cx.subscribe_in(&thread, window, Self::handle_thread_event),
+            cx.subscribe_in(&thread, window, |this, thread, event, window, cx| {
+                let Inspector {
+                    disk_sync,
+                    disk_refresh,
+                    ..
+                } = this;
+                disk_sync.handle_thread_event(thread, event, disk_refresh, window, cx);
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.read_disk_again(window, cx);
+                    let (disk_sync, disk_refresh, mut parts) = disk_parts!(this);
+                    disk_sync.read_disk(&mut parts, disk_refresh, window, cx);
                 }
             }),
         ];
@@ -411,7 +420,8 @@ impl Inspector {
             }
             self.active_file = Some(path.clone());
             tab.apply_file_place(&self.changes, window, cx);
-            self.read_file_again(&path, window, cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.read_file_again(&mut parts, &path, window, cx);
         } else {
             self.tabs.push(FileTab::new(path.clone()));
             if let Some(tab) = self.tabs.last_mut() {
@@ -420,8 +430,10 @@ impl Inspector {
                     None => FileTabPlace::FirstChange,
                 });
             }
-            self.start_load(&path, window, cx);
-            self.sync_disk_watch(cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.start_load(&mut parts, &path, window, cx);
+            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+            disk_sync.sync_disk_watch(&mut parts, cx);
             if self.shown_before.is_none() {
                 self.shown_before = Some(self.active_file.clone());
             }
@@ -438,7 +450,8 @@ impl Inspector {
             return;
         };
         let closed = self.tabs.remove(index);
-        self.sync_disk_watch(cx);
+        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
+        disk_sync.sync_disk_watch(&mut parts, cx);
         self.shown_before = None;
         self.keep_focus_of_content(&closed.content, window, cx);
         if self.active_file.as_deref() == Some(path) {

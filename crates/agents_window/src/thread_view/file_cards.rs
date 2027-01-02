@@ -790,7 +790,7 @@ impl ThreadView {
     /// Stops what would go on being heard although the session or its panel is out of sight.
     pub(crate) fn pause_media(&mut self, cx: &mut Context<Self>) {
         if let Some(inspector) = &self.inspector {
-            inspector.update(cx, |inspector, cx| inspector.set_on_screen(false, cx));
+            crate::inspector::DiskSync::set_on_screen(inspector, false, cx);
         }
     }
 }

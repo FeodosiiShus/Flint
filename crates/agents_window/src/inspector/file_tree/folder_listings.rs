@@ -71,6 +71,14 @@ impl FolderListings {
         self.expanded.contains(path)
     }
 
+    pub(in crate::inspector) fn is_in_open_folders(&self, folder: &Path, directory: &Path) -> bool {
+        folder
+            .ancestors()
+            .skip(1)
+            .take_while(|ancestor| *ancestor != directory)
+            .all(|ancestor| self.is_expanded(ancestor))
+    }
+
     pub(in crate::inspector) fn expand(&mut self, path: &Path) {
         self.expanded.insert(path.to_path_buf());
     }
@@ -164,7 +172,8 @@ impl FolderListings {
                     let pending_rows = this.file_tree.tree_rows(&this.changes, __edit.as_ref());
                     this.file_tree.display.finish_pending_reveal(&pending_rows);
                     if holds_one_folder {
-                        this.sync_disk_watch(cx);
+                        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
+                        disk_sync.sync_disk_watch(&mut parts, cx);
                     }
                     cx.notify();
                 })
