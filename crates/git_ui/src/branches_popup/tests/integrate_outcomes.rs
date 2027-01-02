@@ -429,6 +429,23 @@ async fn answer_abort_prompt(fixture: &mut super::checkout_outcomes::PopupFixtur
     fixture.fixture.cx.run_until_parked();
 }
 
+async fn assert_branch_restored(root: &Path, work: &str) {
+    assert_eq!(current_branch(root).await, "work");
+    assert_eq!(tip(root, "HEAD").await, work);
+}
+
+fn assert_rebase_still_stopped(root: &Path) {
+    assert!(
+        root.join(".git/rebase-merge").exists(),
+        "closing the dialog must not continue the rebase behind the user"
+    );
+}
+
+async fn assert_work_rebased_onto_topic(root: &Path) {
+    assert_eq!(current_branch(root).await, "work");
+    assert_eq!(tip(root, "HEAD~1").await, tip(root, "topic").await);
+}
+
 #[gpui::test]
 async fn aborting_a_conflicted_rebase_from_the_popup_restores_the_branch(cx: &mut TestAppContext) {
     let (mut fixture, root, work) = conflicted_rebase_from_the_popup(cx).await;
@@ -442,8 +459,7 @@ async fn aborting_a_conflicted_rebase_from_the_popup_restores_the_branch(cx: &mu
     fixture.wait_for_notice("Abort rebase succeeded").await;
     fixture.assert_popup_closed();
 
-    assert_eq!(current_branch(&root).await, "work");
-    assert_eq!(tip(&root, "HEAD").await, work);
+    assert_branch_restored(&root, &work).await;
     assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
 }
 
@@ -521,15 +537,11 @@ async fn resolving_outside_while_closing_the_conflicts_dialog_does_not_continue_
     add_file_synchronously(&root, "file.txt");
     fixture.fixture.cx.run_until_parked();
     settle_repository(&mut fixture).await;
-    assert!(
-        root.join(".git/rebase-merge").exists(),
-        "closing the dialog must not continue the rebase behind the user"
-    );
+    assert_rebase_still_stopped(&root);
 
     continue_rebase_from_popup(&mut fixture).await;
 
-    assert_eq!(current_branch(&root).await, "work");
-    assert_eq!(tip(&root, "HEAD~1").await, tip(&root, "topic").await);
+    assert_work_rebased_onto_topic(&root).await;
     assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
 }
 

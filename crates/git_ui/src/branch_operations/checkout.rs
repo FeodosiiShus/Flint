@@ -1070,6 +1070,36 @@ async fn save_changes_for_retry(
     }
 }
 
+async fn forget_stale_stash(
+    context: &BranchContext,
+    run: &StepRun,
+    stash: Option<Oid>,
+    cx: &mut AsyncWindowContext,
+) {
+    if stash.is_none() && matches!(run.step, CheckoutStep::RebaseOnto { .. }) {
+        forget_stash_of_previous_operation(context, cx).await;
+    }
+}
+
+async fn execute_after_stash(
+    context: &BranchContext,
+    run: &StepRun,
+    stopped_rebase: StoppedRebase,
+    cx: &mut AsyncWindowContext,
+) -> Option<StepOutcome> {
+    match execute_step(&context.repository, &run.step, cx).await {
+        Ok(StepOutcome::Completed) => Some(StepOutcome::Completed),
+        Ok(stopped @ (StepOutcome::RebaseStopped | StepOutcome::RebaseHalted { .. })) => {
+            keep_stash_for_operation(context, stopped_rebase.stash, cx).await;
+            Some(run.announce(context, stopped, stopped_rebase, cx).await)
+        }
+        Err(error) => {
+            report_failure(context, run, &error, cx);
+            None
+        }
+    }
+}
+
 async fn stash_and_retry(
     context: &BranchContext,
     run: &StepRun,
@@ -1083,24 +1113,12 @@ async fn stash_and_retry(
         .log_err()
         .flatten()
         .map(|name| name.to_string());
-    if stash.is_none() && matches!(run.step, CheckoutStep::RebaseOnto { .. }) {
-        forget_stash_of_previous_operation(context, cx).await;
-    }
-    let outcome = match execute_step(&context.repository, &run.step, cx).await {
-        Ok(StepOutcome::Completed) => Some(StepOutcome::Completed),
-        Ok(stopped @ (StepOutcome::RebaseStopped | StepOutcome::RebaseHalted { .. })) => {
-            keep_stash_for_operation(context, stash, cx).await;
-            let stopped_rebase = StoppedRebase {
-                initial_branch,
-                stash,
-            };
-            Some(run.announce(context, stopped, stopped_rebase, cx).await)
-        }
-        Err(error) => {
-            report_failure(context, run, &error, cx);
-            None
-        }
+    forget_stale_stash(context, run, stash, cx).await;
+    let stopped_rebase = StoppedRebase {
+        initial_branch,
+        stash,
     };
+    let outcome = execute_after_stash(context, run, stopped_rebase, cx).await;
     if outcome == Some(StepOutcome::RebaseStopped) {
         return outcome;
     }

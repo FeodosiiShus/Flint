@@ -733,7 +733,7 @@ async fn abort_rebase_flow(
     Ok(())
 }
 
-pub(super) fn rebase_stopped_notice() -> BranchNotice {
+pub(crate) fn rebase_stopped_notice() -> BranchNotice {
     BranchNotice::info("The rebase was stopped. Continue it from the branches popup.")
         .title("Rebase stopped")
 }
