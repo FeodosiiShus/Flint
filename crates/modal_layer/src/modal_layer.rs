@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
 use gpui::{
     AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, ManagedView,
     MouseButton, Point, Subscription, WeakFocusHandle, anchored,
@@ -153,7 +161,7 @@ pub struct ModalLayer {
     dismiss_on_focus_lost: bool,
 }
 
-pub(crate) struct ModalOpenedEvent;
+pub struct ModalOpenedEvent;
 
 impl EventEmitter<ModalOpenedEvent> for ModalLayer {}
 
@@ -354,7 +362,7 @@ impl ModalLayer {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn forget_last_picker(&mut self) {
+    pub fn forget_last_picker(&mut self) {
         self.stashed_modal = None;
     }
 }

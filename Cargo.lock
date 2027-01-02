@@ -7775,6 +7775,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "modal_layer"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "ui",
+]
+
+[[package]]
 name = "moka"
 version = "0.12.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15640,6 +15648,7 @@ dependencies = [
  "lsp",
  "markdown",
  "menu",
+ "modal_layer",
  "node_runtime",
  "parking_lot",
  "paths",
