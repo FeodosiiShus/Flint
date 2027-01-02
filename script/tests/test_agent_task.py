@@ -1569,6 +1569,13 @@ echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
         self.assertNotIn("session ended with code", result.stdout)
         self.assertNotIn('The part "task" is reviewed again', result.stdout)
 
+    def test_what_a_reviewer_tries_out_leaves_the_file_that_the_other_one_reads(self):
+        # Git maps a file of the project into memory while it reads it. The other reviewer cut it short, and
+        # git ended with SIGBUS, so that reviewer was asked again.
+        writes = 'echo "меню 🙂" > code; ln code "$AGENT_TASK_WORK/read-by-git"'
+        result, _, _ = self.run_task(FAKE_WRITES=writes)
+        self.assertEqual(self.left["read-by-git"], "меню 🙂\n", result.stderr[-2000:])
+
     def test_only_an_exact_verdict_counts_and_who_gives_another_hears_why(self):
         finding = "\n\n- editor.rs:1 loses the text 🙂"
         unclear = "Its first line is not exactly PASS or FAIL"
