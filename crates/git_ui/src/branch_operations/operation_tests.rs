@@ -158,7 +158,7 @@ impl Fixture {
             .collect()
     }
 
-    pub(super) fn notice_texts(&mut self) -> Vec<(Option<String>, String)> {
+    pub(crate) fn notice_texts(&mut self) -> Vec<(Option<String>, String)> {
         self.notices()
             .into_iter()
             .map(|notice| {

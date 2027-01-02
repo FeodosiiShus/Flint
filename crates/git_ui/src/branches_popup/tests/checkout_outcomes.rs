@@ -13,6 +13,7 @@ use gpui::{AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext};
 use picker::Picker;
 use serde_json::json;
 
+use crate::branch_operations::branch_notification::BranchNotification;
 use crate::branch_operations::operation_tests::{
     GitFixture, commit_file, configure_identity, git, initialize_repository, read_file,
     real_git_directory,
@@ -26,6 +27,23 @@ const BASE: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 const FIRST_LINE_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 const LAST_LINE_CHANGED: &str = "one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
 const BOTH_ENDS_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
+
+fn notices_on_screen(fixture: &mut GitFixture) -> Vec<(Option<String>, String)> {
+    fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace
+            .notification_views()
+            .into_iter()
+            .filter_map(|view| view.downcast::<BranchNotification>().ok())
+            .map(|notification| {
+                let notice = notification.read(cx).notice();
+                (
+                    notice.title.as_ref().map(|title| title.to_string()),
+                    notice.message.to_string(),
+                )
+            })
+            .collect()
+    })
+}
 
 pub(super) struct PopupFixture {
     pub(super) fixture: GitFixture,
@@ -547,10 +565,23 @@ impl PopupFixture {
     }
 
     pub(super) async fn wait_for_notice(&mut self, text: &str) {
-        let text = text.to_string();
-        self.fixture
-            .wait_for("the notice", |fixture| fixture.reported(&text))
-            .await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            self.fixture.cx.run_until_parked();
+            if self.fixture.reported(text) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the notice {text:?}; notices on screen: {:?}",
+                notices_on_screen(&mut self.fixture)
+            );
+            self.fixture
+                .cx
+                .executor()
+                .timer(std::time::Duration::from_millis(20))
+                .await;
+        }
     }
 
     pub(super) async fn wait_for_smart_dialog(&mut self) -> Entity<SmartOperationDialog> {

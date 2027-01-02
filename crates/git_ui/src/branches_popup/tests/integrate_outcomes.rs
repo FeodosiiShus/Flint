@@ -17,7 +17,9 @@ use super::checkout_outcomes::{
 };
 use crate::branch_operations::operation_tests::{GitFixture, commit_file, git, read_file};
 use crate::branch_operations::update_dialog::UpdateOptionsDialog;
-use crate::merge_tool::conflicts_dialog::test_driver::{OpenConflictsDialog, find_open_dialog};
+use crate::merge_tool::conflicts_dialog::test_driver::{
+    OpenConflictsDialog, close_without_settling, find_open_dialog,
+};
 
 const FIRST_LINE_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 const FIRST_LINE_OTHER: &str = "uno\ntwo\nthree\nfour\nfive\nsix\nseven\n";
@@ -406,15 +408,7 @@ async fn resolving_a_conflicted_rebase_from_the_popup_continues_it(cx: &mut Test
     assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
 }
 
-#[gpui::test]
-async fn aborting_a_conflicted_rebase_from_the_popup_restores_the_branch(cx: &mut TestAppContext) {
-    let (mut fixture, root, work) = conflicted_rebase_from_the_popup(cx).await;
-
-    fixture.open_in_modal_layer();
-    fixture.wait_for_row("action:Abort Rebase").await;
-    fixture.select_row("action:Abort Rebase");
-    fixture.press_enter();
-    fixture.fixture.cx.run_until_parked();
+async fn answer_abort_prompt(fixture: &mut super::checkout_outcomes::PopupFixture) {
     for _ in 0..40 {
         fixture.fixture.cx.run_until_parked();
         if fixture.fixture.cx.has_pending_prompt()
@@ -433,11 +427,121 @@ async fn aborting_a_conflicted_rebase_from_the_popup_restores_the_branch(cx: &mu
         fixture.fixture.cx.simulate_prompt_answer("Abort");
     }
     fixture.fixture.cx.run_until_parked();
+}
+
+async fn assert_branch_restored(root: &Path, work: &str) {
+    assert_eq!(current_branch(root).await, "work");
+    assert_eq!(tip(root, "HEAD").await, work);
+}
+
+fn assert_rebase_still_stopped(root: &Path) {
+    assert!(
+        root.join(".git/rebase-merge").exists(),
+        "closing the dialog must not continue the rebase behind the user"
+    );
+}
+
+async fn assert_work_rebased_onto_topic(root: &Path) {
+    assert_eq!(current_branch(root).await, "work");
+    assert_eq!(tip(root, "HEAD~1").await, tip(root, "topic").await);
+}
+
+#[gpui::test]
+async fn aborting_a_conflicted_rebase_from_the_popup_restores_the_branch(cx: &mut TestAppContext) {
+    let (mut fixture, root, work) = conflicted_rebase_from_the_popup(cx).await;
+
+    fixture.open_in_modal_layer();
+    fixture.wait_for_row("action:Abort Rebase").await;
+    fixture.select_row("action:Abort Rebase");
+    fixture.press_enter();
+    fixture.fixture.cx.run_until_parked();
+    answer_abort_prompt(&mut fixture).await;
     fixture.wait_for_notice("Abort rebase succeeded").await;
     fixture.assert_popup_closed();
 
-    assert_eq!(current_branch(&root).await, "work");
-    assert_eq!(tip(&root, "HEAD").await, work);
+    assert_branch_restored(&root, &work).await;
+    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
+}
+
+fn add_file_synchronously(directory: &Path, name: &str) {
+    let mut command = util::command::new_command("git");
+    command.args(["add", name]).current_dir(directory);
+    let output = futures::executor::block_on(command.output()).expect("git runs");
+    assert!(
+        output.status.success(),
+        "git add {name:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+async fn conflicted_rebase_with_dialog_open(
+    cx: &mut TestAppContext,
+) -> (super::checkout_outcomes::PopupFixture, PathBuf) {
+    let (mut fixture, root) = popup_with_base(cx).await;
+    git(&root, &["switch", "-q", "-c", "topic"]).await;
+    commit_file_content(&root, FIRST_LINE_CHANGED).await;
+    git(&root, &["switch", "-q", "-c", "work", "main"]).await;
+    commit_file_content(&root, FIRST_LINE_OTHER).await;
+    fixture.reload().await;
+
+    open_menu_via_keyboard(&mut fixture, "topic").await;
+    fixture.click_menu_item_settled("Rebase 'work' onto 'topic'");
+    (fixture, root)
+}
+
+async fn open_conflicts_dialog(
+    fixture: &mut super::checkout_outcomes::PopupFixture,
+) -> OpenConflictsDialog {
+    let mut dialog = None;
+    fixture
+        .fixture
+        .wait_for("the conflicts dialog", |fixture| {
+            dialog = open_conflicts(fixture);
+            dialog.is_some()
+        })
+        .await;
+    dialog.expect("the conflicts dialog is open")
+}
+
+async fn settle_repository(fixture: &mut super::checkout_outcomes::PopupFixture) {
+    let repository = fixture.fixture.context.repository.clone();
+    for _ in 0..6 {
+        let barrier = repository.update(&mut fixture.fixture.cx, |repository, _| {
+            repository.barrier()
+        });
+        barrier.await.expect("the repository is open");
+        fixture.fixture.cx.run_until_parked();
+    }
+}
+
+async fn continue_rebase_from_popup(fixture: &mut super::checkout_outcomes::PopupFixture) {
+    fixture.open_in_modal_layer();
+    fixture.wait_for_row("action:Continue Rebase").await;
+    fixture.select_row("action:Continue Rebase");
+    fixture.press_enter();
+    fixture.fixture.cx.run_until_parked();
+    fixture.wait_for_notice("Rebase completed").await;
+    fixture.assert_popup_closed();
+}
+
+#[gpui::test]
+async fn resolving_outside_while_closing_the_conflicts_dialog_does_not_continue_the_rebase(
+    cx: &mut TestAppContext,
+) {
+    let (mut fixture, root) = conflicted_rebase_with_dialog_open(cx).await;
+    let mut dialog = open_conflicts_dialog(&mut fixture).await;
+    // The user dismisses the dialog, then resolves and stages the file outside
+    // before the dialog's continuation gets to check the working tree.
+    close_without_settling(&mut dialog);
+    std::fs::write(root.join("file.txt"), FIRST_LINE_OTHER).expect("resolved file");
+    add_file_synchronously(&root, "file.txt");
+    fixture.fixture.cx.run_until_parked();
+    settle_repository(&mut fixture).await;
+    assert_rebase_still_stopped(&root);
+
+    continue_rebase_from_popup(&mut fixture).await;
+
+    assert_work_rebased_onto_topic(&root).await;
     assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
 }
 

@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use git::repository::repo_path;
+use git::repository::{RepositoryOperation, repo_path};
 use gpui::{
     Action, AnyWindowHandle, Entity, Focusable as _, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -22,6 +22,7 @@ use super::merge_viewer::actions::{
 };
 use super::resolve_conflicts_after_pull;
 use crate::branch_operations::BranchContext;
+use crate::branch_operations::branch_notification::BranchNotification;
 use crate::branch_operations::integrate::{merge_into_current, rebase_current_onto};
 use crate::branch_refs::RefTarget;
 
@@ -289,6 +290,18 @@ impl Harness {
             })
     }
 
+    fn stopped_rebase_reported(&self) -> bool {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace
+                .notification_views()
+                .into_iter()
+                .filter_map(|view| view.downcast::<BranchNotification>().ok())
+                .any(|notification| {
+                    notification.read(cx).notice().title.as_deref() == Some("Rebase stopped")
+                })
+        })
+    }
+
     fn merge_window(&self, dialog: &OpenConflictsDialog) -> AnyWindowHandle {
         let dialog_window = AnyWindowHandle::from(dialog.window);
         self.cx
@@ -505,6 +518,38 @@ async fn merge_tool_accept_and_finish_commits_the_merge_while_merging(cx: &mut T
         Some(CONFLICT_THEIRS)
     );
     assert_eq!(harness.dialog_windows(), 0);
+}
+
+#[gpui::test]
+async fn merge_tool_pull_rebase_reports_a_stopped_rebase_when_resolved_outside_and_dismissed(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = Harness::open(cx, |fs| {
+        plan_existing_conflicts(fs, &[TEXT_CONFLICT]);
+        fs.set_operation_in_progress_for_repo(dot_git(), Some(RepositoryOperation::Rebase));
+    })
+    .await;
+    let context = harness.conflict_context();
+    harness.cx.update(|_, cx| {
+        resolve_conflicts_after_pull(context, true, cx);
+    });
+    harness.cx.run_until_parked();
+    let mut dialog = harness.dialog();
+
+    harness
+        .fs
+        .with_git_state(dot_git(), true, |state| {
+            state.unmerged_paths.clear();
+            state
+                .index_contents
+                .insert(repo_path("a.txt"), CONFLICT_THEIRS.as_bytes().to_vec());
+        })
+        .expect("the fake repository exists");
+    dialog.close();
+    harness.cx.run_until_parked();
+
+    assert!(harness.stopped_rebase_reported());
+    assert!(rebase_in_progress(&harness.fs));
 }
 
 #[gpui::test]

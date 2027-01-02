@@ -21,9 +21,11 @@ use project::{Project, git_store::Repository};
 use workspace::Workspace;
 
 use self::conflict_resolution::{
-    ConflictContext, ConflictParams, ResolveMode, ResolverBehavior, resolve_conflicts,
-    unmerged_files_on_disk,
+    ConflictContext, ConflictParams, ResolveMode, ResolveOutcome, ResolverBehavior,
+    resolve_conflicts, unmerged_files_on_disk,
 };
+use crate::branch_operations::BranchContext;
+use crate::branch_operations::ongoing::rebase_stopped_notice;
 
 actions!(merge_tool, [ResolveConflicts]);
 
@@ -125,11 +127,27 @@ pub(crate) fn resolve_conflicts_after_pull(context: ConflictContext, rebase: boo
                 ResolverBehavior::CommitMergeAlways,
             )
         };
+        let notify_context = context.clone();
         let resolution = cx
             .update(|app| resolve_conflicts(context, params, behavior, ResolveMode::Initial, app));
-        resolution.await;
+        let resolution = resolution.await;
+        report_stopped_rebase(notify_context, rebase, resolution, cx);
     })
     .detach();
+}
+
+fn report_stopped_rebase(
+    context: ConflictContext,
+    rebase: bool,
+    resolution: ResolveOutcome,
+    cx: &mut AsyncApp,
+) {
+    if rebase && !resolution.proceed && resolution.all_resolved {
+        cx.update(|app| {
+            BranchContext::new(context.workspace, context.repository)
+                .notify(rebase_stopped_notice(), app);
+        });
+    }
 }
 
 pub(crate) fn resolve_unstash_conflicts(
