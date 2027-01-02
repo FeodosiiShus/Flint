@@ -21,6 +21,10 @@ inputs:
     description: Folder to put the build of the job "Clippy" into, next to the one of cache-key. For script/agent-clippy.
     default: ""
 
+  dylint-build:
+    description: Folder to put the build of the job "Dylint" into, next to the one of cache-key. For script/agent-dylint.
+    default: ""
+
 outputs:
   cache-hit:
     description: Whether the Rust cache of macOS matched its key exactly.
@@ -94,6 +98,7 @@ runs:
         PREFIX="build-${CACHE_KEY}-${ARCHITECTURE_AND_TOOLCHAINS}"
         {
           echo "clippy=build-linux-check-${ARCHITECTURE_AND_TOOLCHAINS}"
+          echo "dylint=build-linux-dylint-${ARCHITECTURE_AND_TOOLCHAINS}"
           echo "prefix=${PREFIX}"
           echo "key=${PREFIX}${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "paths<<END"
@@ -104,6 +109,26 @@ runs:
             target tooling/lints/target
           echo "END"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the build for our lints
+      id: dylint
+      if: runner.os == 'Linux' && inputs.dylint-build != ''
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.names.outputs.paths }}
+        key: ${{ steps.names.outputs.dylint }}
+        restore-keys: ${{ steps.names.outputs.dylint }}
+
+    - name: Put it where our lints work
+      if: runner.os == 'Linux' && inputs.dylint-build != '' && steps.dylint.outputs.cache-matched-key != ''
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.dylint-build }}
+      run: |
+        mkdir -p "$FOLDER"
+        if [ -d target ]; then mv target "${FOLDER}/target"; fi
+        if [ -d tooling/lints/target ]; then mv tooling/lints/target "${FOLDER}/lints-target"; fi
 
     # A new build of main replaces the earlier one, also while somebody downloads that. The second try
     # finds the new one. Without it a job compiled 845 crates.

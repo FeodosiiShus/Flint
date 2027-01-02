@@ -19,6 +19,7 @@
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
 # findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
+# DYLINT_BUILD is a folder with a build for script/agent-dylint. Without it only CI runs our own lints.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take, CI_LIMIT how long the
 # last one waits for CI. What a stage has written until then goes on to the next one, after MORE_TIME more if tests are red. A fix that ends with
@@ -807,6 +808,17 @@ red_beyond_linters() {
 whole_review="Reviewed whole: $({ cat "$task"; echo "$AGENT_TASK_SINCE"; } | sha256sum | cut -c 1-16)"
 reviewed_whole() { grep -qsxF "$whole_review" "$history"; }
 
+# What our own lints find, before CI gets the code. Without them the notes say so: silence is no finding.
+lint_findings() {
+    if [ -z "${DYLINT_BUILD:-}" ]; then return; fi
+    if [ ! -d "$DYLINT_BUILD" ] || ! "${pipeline}/agent-dylint" "$DYLINT_BUILD" "$AGENT_TASK_WORK"; then
+        echo "Our lints could not run, so only CI checks them." >&2
+        # The log has the time before each line, so the workflow turns this into its warning.
+        touch "${AGENT_TASK_WORK}/lints-not-run"
+        printf '\n### Our lints could not run\n\nOnly CI checked them for this change.\n' >> "$history"
+    fi
+}
+
 # The functions that the writer has heard of as far over the limits before the change.
 warned=""
 # The writer hears both ways out before the task ends for such a function.
@@ -845,6 +857,8 @@ check() {
     far_over > "${AGENT_TASK_WORK}/far-over"
     far="$(cat "${AGENT_TASK_WORK}/far-over")"
     if [ -n "$far" ]; then found="$(printf '%s\n%s' "$found" "$far")"; fi
+    # Only for code that the fast checks accept: they take a minute or two.
+    if [ -z "${found//[[:space:]]/}" ]; then found="$(lint_findings)"; fi
     # A fix has to follow, and its candidate would cancel the checks of this one: on one day 52 runs of CI ended so.
     if [ -n "$found" ]; then
         echo "=== The fast checks reject this code, so it isn't offered to CI" >&2

@@ -449,6 +449,14 @@ class AgentTaskTest(unittest.TestCase):
         if "WITNESS_GIT" in settings:
             (tools / "git").write_text(WITNESS + f'exec {shutil.which("git")} "$@"\n')
             (tools / "git").chmod(0o755)
+        if settings.get("DYLINT_BUILD") == "no folder":
+            settings["DYLINT_BUILD"] = str(root / "dylint")
+        elif "DYLINT_BUILD" in settings:
+            (root / "dylint/target").mkdir(parents=True)
+            settings["DYLINT_BUILD"] = str(root / "dylint")
+            for tool in ("cargo-dylint", "dylint-link"):
+                (tools / tool).write_text("#!/bin/sh\n")
+                (tools / tool).chmod(0o755)
         if "CLIPPY_BUILD" in settings:
             (root / "clippy/target").mkdir(parents=True)
             settings["CLIPPY_BUILD"] = str(root / "clippy")
@@ -470,6 +478,8 @@ class AgentTaskTest(unittest.TestCase):
         for name, text in (start or {}).items():
             (repository / name).parent.mkdir(parents=True, exist_ok=True)
             (repository / name).write_text(text)
+            if text.startswith("#!"):
+                (repository / name).chmod(0o755)
         git("init", "--quiet")
         git("add", ".")
         git("commit", "--quiet", "--message", "Start")
@@ -482,7 +492,7 @@ class AgentTaskTest(unittest.TestCase):
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
         # A session of the pipeline runs this test with the settings of its own job.
-        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
+        its_own = ("CLIPPY_BUILD", "DYLINT_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
         # The loop is the same with both programs, so its tests take the one that needs nothing beside it.
         settings.setdefault("HARNESS", "claude")
         settings.setdefault("ANTHROPIC_AUTH_TOKEN", "the key")
@@ -867,6 +877,44 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(stages, f"write {WHOLE} fix fix review fix fix review fix fix review".split(), result.stderr)
         self.assertEqual(self.left["verdict"], "FAIL\n")
         self.assertEqual(len(self.candidates), 1, "the same code isn't a new candidate")
+
+    def test_what_our_lints_find_goes_back_to_the_writer_before_ci_gets_the_code(self):
+        # Stands in for the script of the job "Dylint", as the repository has it.
+        lints = """#!/usr/bin/env bash
+if [ -n "${LINTS_BROKEN:-}" ]; then echo "the driver does not load" >&2; exit 1; fi
+if [ -n "${LINTS_SLOW:-}" ]; then sleep 30; fi
+if [ -n "${LINTS_LOUD:-}" ] && grep -q lost crates/editor/save.rs; then
+    for number in {1..4000}; do printf 'error: lost_error: слово 🔥 %s\\n\\n' "$number"; done
+    exit 1
+fi
+test "$*" = "--all-targets -p editor" || { echo "error: asked for $*"; exit 1; }
+if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs:1: lost_error: thrown away 🙂\\n\\n'; exit 1; fi
+"""
+        start = {"script/lint-own-rules": lints, "crates/editor/save.rs": "fn save() {}\n"}
+        writes = "echo 'fn save() { lost }' > crates/editor/save.rs; echo done > code"
+        fix = "echo 'fn save() { kept }' > crates/editor/save.rs"
+        arguments = {"start": start, "FAKE_WRITES": writes, "FAKE_FIXES": 'echo "$prompt" >> "$FAKE_STAGES.message"\n' + fix,
+                     "FAKE_CI": "success success", "DYLINT_BUILD": "a build"}
+        result, stages, _ = self.run_task(**arguments)
+        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+        self.assertIn("lost_error: thrown away 🙂", self.received)
+        self.assertEqual(["lost }" in patch for patch in self.candidates], [False], "CI never got the code with the finding")
+        # Far more findings than a pipe holds are findings too.
+        result, stages, _ = self.run_task(**arguments, LINTS_LOUD="yes")
+        self.assertIn("lost_error: слово 🔥 1\n", self.received, result.stderr[-2000:])
+        self.assertNotIn("could not run", self.left["history.md"])
+        # If they take too long they are stopped, which is said as for broken ones.
+        result, stages, _ = self.run_task(**arguments, LINTS_SLOW="yes", DYLINT_LIMIT="1", AT_MOST="timeout 25")
+        self.assertIn("Our lints could not run", self.left["history.md"], result.stderr[-2000:])
+        # If they are broken CI gets the code, and the notes say that nothing was looked at here.
+        result, stages, _ = self.run_task(**arguments, LINTS_BROKEN="yes")
+        self.assertIn("lost }", self.candidates[0], result.stderr)
+        self.assertIn("Our lints could not run", self.left["history.md"])
+        # So does a job that got no build for them. The marker makes the workflow say it as a warning.
+        result, stages, _ = self.run_task(**arguments | {"DYLINT_BUILD": "no folder"})
+        self.assertIn("lost }", self.candidates[0], result.stderr)
+        self.assertIn("Our lints could not run", self.left["history.md"], result.stderr)
+        self.assertIn("lints-not-run", self.left)
 
     def test_a_fix_that_leaves_an_old_function_far_over_the_limits_ends_the_task(self):
         seven = " ".join(f"p{number}:u8" for number in range(7))

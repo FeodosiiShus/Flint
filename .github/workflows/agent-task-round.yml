@@ -154,6 +154,13 @@ jobs:
           cache-key: linux-tests
           test-environment: "true"
           clippy-build: ${{ runner.temp }}/clippy
+          dylint-build: ${{ runner.temp }}/dylint
+          lint-toolchain: "true"
+
+      # Without them script/agent-dylint says so, and only CI runs our lints.
+      - name: Install dylint
+        continue-on-error: true
+        run: script/install-dylint
 
       # What belongs to this workflow, not what an older branch in ref still has.
       - name: Fetch the scripts and the instructions of the worker
@@ -290,6 +297,7 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "480000"
           BASH_MAX_TIMEOUT_MS: "900000"
           CLIPPY_BUILD: ${{ runner.temp }}/clippy
+          DYLINT_BUILD: ${{ runner.temp }}/dylint
           MOST_FIXES: ${{ inputs.round == '1' && '3' || '2' }}
           MODEL: ${{ inputs.model }}
           # A weak model that reviews its own change lets through what it wrote wrong.
@@ -304,6 +312,9 @@ jobs:
           # more. A refusal is a limit that is reached, a wrong key or a model that isn't there: the next round
           # would be refused too, so it stops the task, and nobody takes this for a failure of the model.
           trap 'code=$?; touch "${RUNNER_TEMP}/done"
+            if [ -e "${RUNNER_TEMP}/agent-task/lints-not-run" ]; then
+              echo "::warning::Our lints could not run, so only CI checks them in this round."
+            fi
             if [ "$code" != 0 ] && [ -e "${RUNNER_TEMP}/agent-task/service-failed" ]; then
               echo "::error::The model'\''s service answered with an error, also when asked again."
             fi
