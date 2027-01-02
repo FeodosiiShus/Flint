@@ -4,7 +4,7 @@ use gpui::AsyncWindowContext;
 use util::ResultExt as _;
 
 use super::{
-    StepOutcome, StepRun, announce, execute_step, git_failure, receive, report_failure,
+    StepOutcome, StepRun, StoppedRebase, execute_step, git_failure, receive, report_failure,
     stash_and_retry,
 };
 use crate::branch_operations::smart_operation::{
@@ -85,7 +85,10 @@ async fn force_step(
                 .update(cx, |repository, _| repository.forget_discarded(discarded));
             // A stash that stays behind loses nothing.
             receive(forgetting).await.log_err();
-            Some(announce(&context, &run, outcome, None, None, cx).await)
+            Some(
+                run.announce(&context, outcome, StoppedRebase::default(), cx)
+                    .await,
+            )
         }
         Err(error) => {
             let restoring = context.repository.update(cx, |repository, _| {

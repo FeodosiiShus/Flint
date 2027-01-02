@@ -2005,15 +2005,8 @@ struct DialogCall {
     reversed: bool,
 }
 
-#[derive(Clone, Copy)]
-enum DialogBehavior {
-    CloseUnresolved { should_finish_merge: bool },
-    ResolveThenClose { should_finish_merge: bool },
-    DropWithoutResult,
-}
-
 mod probe;
-use probe::Probe;
+use probe::{DialogBehavior, Probe};
 
 async fn run(
     harness: &Harness,
