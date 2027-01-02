@@ -34,7 +34,8 @@ on:
       harness:
         type: string
     secrets:
-      OPENCODE_API_KEY:
+      MODEL_KEY:
+        description: The key of the provider of the model
         required: true
 
 permissions:
@@ -96,7 +97,7 @@ jobs:
       review_effort: ${{ inputs.review_effort }}
       harness: ${{ inputs.harness }}
     secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      MODEL_KEY: ${{ secrets.MODEL_KEY }}
 
   first_again:
     name: Round 1b
@@ -120,7 +121,7 @@ jobs:
       review_effort: ${{ inputs.review_effort }}
       harness: ${{ inputs.harness }}
     secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      MODEL_KEY: ${{ secrets.MODEL_KEY }}
 
   second:
     name: Round 2
@@ -143,7 +144,7 @@ jobs:
       review_effort: ${{ inputs.review_effort }}
       harness: ${{ inputs.harness }}
     secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      MODEL_KEY: ${{ secrets.MODEL_KEY }}
 
   second_again:
     name: Round 2b
@@ -168,7 +169,7 @@ jobs:
       review_effort: ${{ inputs.review_effort }}
       harness: ${{ inputs.harness }}
     secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      MODEL_KEY: ${{ secrets.MODEL_KEY }}
 
   merge:
     name: Merge

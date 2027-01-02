@@ -158,6 +158,9 @@ The default is `muse-ember-1.1`, at `medium` for writing and at `high` for the r
 | Another model writes and reviews           | `-f 'inputs[model]=<name>'`                                        |
 | Another model writes, the default reviews  | that, and `-f 'inputs[review_model]=muse-ember-1.1'`               |
 | Claude Code runs the sessions, not omp     | `-f 'inputs[harness]=claude'`                                      |
+| DeepSeek V4.1 Flash 1214 of Command Code   | `-f 'inputs[model]=commandcode/deepseek/deepseek-v4.1-flash'`      |
+
+A name that begins with `commandcode/` is a model of [Command Code](https://commandcode.ai/docs/plans/goat), whose key is the repository secret `COMMAND_CODE_KEY`. Such a run needs omp, and its reviews need a model of Command Code too. `deepseek/deepseek-v4.1-flash` is always the latest version there, 1214 in January 2027. The plan GOAT allows $20 of use in 5 hours, $50 in a week and $100 in a month, and the model costs twice as much from 01 to 04 and from 06 to 10 UTC, Monday to Friday.
 
 To find out which model is good enough, see [models.md](models.md).
 

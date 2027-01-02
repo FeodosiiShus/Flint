@@ -55,9 +55,15 @@ bash:
 # The token is the name of a variable, so that no file has it:
 # https://github.com/can1357/oh-my-pi/blob/v19.9.2/docs/models.md
 MODELS = """providers:
-  opencode-go:
+  {provider}:
     baseUrl: {url}
     apiKey: AGENT_OMP_TOKEN
+"""
+
+# Command Code refuses a request that doesn't name its conversation: https://commandcode.ai/docs/provider
+# Don't add "api" here: with it omp 19.9.2 asks the real address of Command Code instead of the adapter.
+COMMAND_CODE = """    compat:
+      sessionHeader: CommandCode-Session-Id
 """
 
 # What omp does differently from what the rules of a stage assume.
@@ -78,18 +84,25 @@ def write(path, text):
     partial.replace(path)
 
 
-def prepare(home, rules):
+def full_name(model):
+    """The model with its provider in front, as omp names it. script/agent-task picks the provider the same way."""
+    return model if model.startswith("commandcode/") else f"opencode-go/{model}"
+
+
+def prepare(home, rules, model):
     home.mkdir(parents=True, exist_ok=True)
     denied = "\n".join(f'    - match: "{command}*"\n      approval: deny' for command in DENIED)
     write(home / "config.yml", SETTINGS.format(denied=denied))
-    write(home / "models.yml", MODELS.format(url=os.environ["AGENT_OMP_URL"]))
+    provider = full_name(model).partition("/")[0]
+    models = MODELS.format(provider=provider, url=os.environ["AGENT_OMP_URL"])
+    write(home / "models.yml", models + (COMMAND_CODE if provider == "commandcode" else ""))
     told = home / f"rules-{os.getpid()}.md"
     told.write_text(Path(rules).read_text() + TOOLS)
     return told
 
 
 def command_of(arguments, home, told):
-    model = f"opencode-go/{arguments.model}"
+    model = full_name(arguments.model)
     omp = ["omp", "--mode", "rpc", "--yolo", "--model", model, "--smol", model, "--slow", model, "--plan", model,
            "--thinking", arguments.effort, "--append-system-prompt", str(told),
            "--no-tools", "--tools", REVIEWS if arguments.stage == "review" else WRITES,
@@ -202,7 +215,7 @@ def main():
     arguments = parser.parse_args()
 
     home = Path(os.environ["AGENT_OMP_HOME"])
-    told = prepare(home, arguments.rules)
+    told = prepare(home, arguments.rules, arguments.model)
     environment = os.environ | {"PI_CODING_AGENT_DIR": str(home)}
     omp = subprocess.Popen(command_of(arguments, home, told), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            text=True, encoding="utf-8", env=environment)
