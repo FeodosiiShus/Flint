@@ -91,6 +91,25 @@ class OneRunTest(unittest.TestCase):
                 self.write("src/lib.rs", OLD)
                 shutil.rmtree(self.root / "tests", ignore_errors=True)
 
+    def commit(self):
+        self.run_in_root("git", "add", "-A")
+        identity = ("-c", "user.name=test", "-c", "user.email=test@test", "-c", "commit.gpgsign=false")
+        self.run_in_root("git", *identity, "commit", "--quiet", "-m", "next")
+
+    def test_a_forbidden_rule_fails_on_a_line_nobody_changed(self):
+        forbid = "#![forbid(\n    clippy::mod_module_files,\n    clippy::unwrap_used\n)]\n"
+        self.write("src/lib.rs", forbid + "pub fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n")
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unwrap_used", result.stderr)
+
+    def test_a_removed_expect_fails_for_the_old_unwrap(self):
+        self.write("src/lib.rs", OLD.replace("#[expect(clippy::unwrap_used)]\n", ""))
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unwrap_used", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

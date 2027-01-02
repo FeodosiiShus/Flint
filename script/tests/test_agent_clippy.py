@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -6,22 +7,49 @@ from pathlib import Path
 
 from script_loader import SCRIPT_DIRECTORY
 
-# Stands in for Clippy: rejects the word "wrong", once for the crate and once for its tests, and needs
-# the environment of the job "Clippy", not the one of the tests.
-FAKE_CARGO = """#!/usr/bin/env bash
-test -z "${RUSTUP_TOOLCHAIN:-}${CARGO_UNSTABLE_FEATURE_UNIFICATION:-}"
-test -f target/build || { echo "error: everything has to be built"; exit 1; }
-echo "warning: only a warning"
-echo
-if ! grep -rn wrong src; then exit; fi
-# Thousands of different errors, far more than a pipe holds.
-if grep -rq loud src; then
-    for number in {1..4000}; do printf 'error: слово 🔥 %s\\n --> src/new.rs:%s\\n\\n' "$number" "$number"; done
-    exit 101
-fi
-for _ in 1 2; do printf 'error: do not write that\\n --> %s\\n\\n' "$(grep -rln wrong src)"; done
-echo "error: could not compile"
-exit 101
+# Stands in for Clippy: rejects the word "wrong", once for the crate and once for its tests, reports the
+# word "unwrap" as the code rules are reported, and needs the environment of the job "Clippy".
+FAKE_CARGO = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+
+if os.environ.get("RUSTUP_TOOLCHAIN") or os.environ.get("CARGO_UNSTABLE_FEATURE_UNIFICATION"):
+    sys.exit(1)
+if not pathlib.Path("target/build").is_file():
+    sys.exit("error: everything has to be built")
+pathlib.Path("target/arguments").write_text("\\n".join(sys.argv[sys.argv.index("--") + 1 :]) + "\\n")
+
+
+def say(level, code, message, file, line):
+    span = {"file_name": file, "line_start": line, "line_end": line, "column_start": 1, "is_primary": True}
+    rendered = f"{level}: {message}\\n --> {file}:{line}\\n\\n"
+    diagnostic = {"level": level, "code": code and {"code": code}, "message": message, "spans": [span], "rendered": rendered}
+    print(json.dumps({"reason": "compiler-message", "message": diagnostic}))
+
+
+say("warning", None, "only a warning", "src/old.rs", 1)
+failed = False
+for file in sorted(map(str, pathlib.Path("src").glob("*.rs"))):
+    text = pathlib.Path(file).read_text()
+    if "unwrap" in text:
+        say("warning", "clippy::unwrap_used", "called `unwrap`", file, 1)
+    if "loud" in text:
+        # Thousands of different errors, far more than a pipe holds.
+        for number in range(1, 4001):
+            say("error", None, f"слово 🔥 {number}", file, number)
+        failed = True
+    elif "wrong" in text:
+        for _ in range(2):
+            say("error", None, "do not write that", file, 1)
+        failed = True
+if failed:
+    sys.stdout.flush()
+    print("error: could not compile", file=sys.stderr)
+    sys.exit(101)
+"""
+
+# Stands in for cargo-fixit: keeps what it is shown, and corrects nothing.
+FAKE_FIXIT = """#!/usr/bin/env bash
+"$CARGO" clippy --message-format=json > target/shown
 """
 
 
@@ -36,6 +64,15 @@ class AgentClippyTest(unittest.TestCase):
             path.mkdir(parents=True)
         (tools / "cargo").write_text(FAKE_CARGO)
         (tools / "cargo").chmod(0o755)
+        fixit = build / "cargo-fixit/bin/cargo-fixit"
+        fixit.parent.mkdir(parents=True)
+        fixit.write_text(FAKE_FIXIT)
+        fixit.chmod(0o755)
+        shutil.copy2(SCRIPT_DIRECTORY / "check-code-rules", repository / "script")
+        for folder in ("bin", "src"):
+            path = Path("tooling/fast-lints") / folder
+            shutil.copytree(SCRIPT_DIRECTORY.parent / path, repository / path)
+        (repository / "tooling/fast-lints/package.json").write_text('{"type": "module"}')
         (build / "target/build").write_text("")
         (repository / ".gitignore").write_text("target\n")
         (repository / "src/old.rs").write_text("right\n")
@@ -86,6 +123,21 @@ class AgentClippyTest(unittest.TestCase):
         self.assertIn("src/moved.rs", clippy())
         (repository / "src/moved.rs").unlink()
         self.assertEqual(clippy(), "", "the file is gone")
+
+    def test_a_code_rule_is_an_error_with_the_arguments_of_the_job_and_is_not_corrected(self):
+        repository, clippy = self.repository()
+        (repository / "src/new.rs").write_text("unwrap 🙂 неверно\n")
+        said = clippy()
+        self.assertIn("error: src/new.rs:1: unwrap_used", said)
+        self.assertNotIn("the compiler ended", said)
+        copy = repository.parent / "build/code"
+        arguments = subprocess.run(
+            ["bash", "script/check-code-rules", "--arguments"], cwd=copy, capture_output=True, text=True, check=True
+        ).stdout
+        self.assertEqual((copy / "target/arguments").read_text(), arguments)
+        shown = (copy / "target/shown").read_text()
+        self.assertIn("only a warning", shown)
+        self.assertNotIn("unwrap_used", shown)
 
     def test_very_many_errors_are_cut(self):
         repository, clippy = self.repository()
