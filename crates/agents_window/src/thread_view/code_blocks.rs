@@ -504,71 +504,79 @@ pub(super) struct PreparedOutput {
 
 impl PreparedOutput {
     pub(super) fn new(output: SharedString, max_lines: usize) -> Self {
-        let output = crate::thread::printed(&output).map_or(output, SharedString::from);
+        let output = printed_text::printed(&output).map_or(output, SharedString::from);
         let text = output.as_ref();
-        let body_end = if text.ends_with('\n') {
-            text.len() - 1
-        } else {
-            text.len()
-        };
-        let (start, skipped) = if max_lines == 0 {
-            let skipped = if text.is_empty() {
-                0
-            } else {
-                1 + text.as_bytes()[..body_end]
-                    .iter()
-                    .filter(|byte| **byte == b'\n')
-                    .count()
-            };
-            (text.len(), skipped)
-        } else if text.is_empty() {
-            (0, 0)
-        } else {
-            let mut remaining = max_lines;
-            let mut search_end = body_end;
-            let mut start = 0;
-            loop {
-                let line_start = text[..search_end]
-                    .rfind('\n')
-                    .map_or(0, |newline| newline + 1);
-                remaining = remaining.saturating_sub(1);
-                if remaining == 0 {
-                    start = line_start;
-                    break;
-                }
-                if line_start == 0 {
-                    break;
-                }
-                search_end = line_start - 1;
-            }
-            let skipped = if start == 0 {
-                0
-            } else {
-                text.as_bytes()[..start]
-                    .iter()
-                    .filter(|byte| **byte == b'\n')
-                    .count()
-            };
-            (start, skipped)
-        };
-        let shown = if skipped == 0 && !output.ends_with('\n') && !output.contains("\r\n") {
-            output.clone()
-        } else {
-            let mut shown = String::new();
-            for (index, line) in output[start..].lines().enumerate() {
-                if index > 0 {
-                    shown.push('\n');
-                }
-                shown.push_str(line);
-            }
-            shown.into()
-        };
+        let body_end = text.strip_suffix('\n').map_or(text.len(), str::len);
+        let (start, skipped) = hidden_before(text, max_lines, body_end);
+        let shown = shown_text(&output, start, skipped);
         Self {
             full: output,
             shown,
             skipped,
         }
     }
+}
+
+fn hidden_before(text: &str, max_lines: usize, body_end: usize) -> (usize, usize) {
+    if max_lines == 0 {
+        let skipped = usize::from(!text.is_empty()) + newline_count(text, body_end);
+        return (text.len(), skipped);
+    }
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let start = last_lines_start(text, body_end, max_lines);
+    let skipped = if start == 0 {
+        0
+    } else {
+        newline_count(text, start)
+    };
+    (start, skipped)
+}
+
+fn last_lines_start(text: &str, body_end: usize, max_lines: usize) -> usize {
+    let mut remaining = max_lines;
+    let mut search_end = body_end;
+    let mut start = 0;
+    loop {
+        let line_start = text
+            .get(..search_end)
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |newline| newline + 1);
+        remaining = remaining.saturating_sub(1);
+        if remaining == 0 {
+            start = line_start;
+            break;
+        }
+        if line_start == 0 {
+            break;
+        }
+        search_end = line_start - 1;
+    }
+    start
+}
+
+fn newline_count(text: &str, end: usize) -> usize {
+    text.bytes().take(end).filter(|byte| *byte == b'\n').count()
+}
+
+fn shown_text(output: &SharedString, start: usize, skipped: usize) -> SharedString {
+    if skipped == 0 && !output.ends_with('\n') && !output.contains("\r\n") {
+        return output.clone();
+    }
+    let mut shown = String::new();
+    for (index, line) in output
+        .get(start..)
+        .map_or("", |text| text)
+        .lines()
+        .enumerate()
+    {
+        if index > 0 {
+            shown.push('\n');
+        }
+        shown.push_str(line);
+    }
+    shown.into()
 }
 
 /// Says how much of a long text is not shown.

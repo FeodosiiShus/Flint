@@ -648,7 +648,7 @@ fn error_message(error: &Value) -> String {
         Some(details) => format!("{message}: {details}"),
         None => message.to_string(),
     };
-    let message = crate::thread::printed(&message).unwrap_or(message);
+    let message = printed_text::printed(&message).unwrap_or(message);
     if is_kiro_signed_out(error) {
         format!("Authentication required: {message}")
     } else {

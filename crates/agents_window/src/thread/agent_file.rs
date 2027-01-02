@@ -282,7 +282,9 @@ fn extension_of_mime(mime: &str) -> &str {
     }
 }
 
-use super::{AgentImage, AgentThread, ThreadEntry, ToolEntry, ToolOutput};
+use agent_image::AgentImage;
+
+use super::{AgentThread, ThreadEntry, ToolEntry, ToolOutput};
 
 impl ToolEntry {
     /// The files named in the tool's arguments or raw result.

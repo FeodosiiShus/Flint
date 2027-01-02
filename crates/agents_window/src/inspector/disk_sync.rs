@@ -5,8 +5,12 @@ use gpui::AppContext;
 use smol::channel::Sender;
 
 use super::{
-    editor_files::EditorFiles, file_actions::NameEdit, file_loading::LoadNext,
-    file_tree::expanded_folders, moved_files::MovedFiles, *,
+    editor_files::EditorFiles,
+    file_actions::NameEdit,
+    file_loading::LoadNext,
+    file_tree::expanded_folders,
+    moved_files::{MovedFiles, MovedOutcome},
+    *,
 };
 
 /// The least time between two readings while files go on changing.
@@ -35,7 +39,10 @@ pub(in crate::inspector) struct DiskParts<'a> {
     pub(in crate::inspector) tabs: &'a mut Vec<FileTab>,
     pub(in crate::inspector) changed_files: &'a [ChangedFile],
     pub(in crate::inspector) edit: Option<&'a NameEdit>,
-    pub(in crate::inspector) directory: &'a Path,
+    pub(in crate::inspector) directory: &'a mut PathBuf,
+    pub(in crate::inspector) active_file: &'a mut Option<PathBuf>,
+    pub(in crate::inspector) shown_before: &'a mut Option<Option<PathBuf>>,
+    pub(in crate::inspector) language_registry: Option<Arc<LanguageRegistry>>,
     pub(in crate::inspector) fs: Arc<dyn Fs>,
     pub(in crate::inspector) changes_view: Entity<ChangesView>,
 }
@@ -50,6 +57,9 @@ macro_rules! disk_parts {
             changes,
             file_actions,
             directory,
+            active_file,
+            shown_before,
+            language_registry,
             fs,
             changes_view,
             ..
@@ -62,7 +72,10 @@ macro_rules! disk_parts {
                 tabs,
                 changed_files: changes.as_slice(),
                 edit: file_actions.edit(),
-                directory: directory.as_path(),
+                directory,
+                active_file,
+                shown_before,
+                language_registry: language_registry.clone(),
                 fs: fs.clone(),
                 changes_view: changes_view.clone(),
             },
@@ -71,6 +84,12 @@ macro_rules! disk_parts {
 }
 
 pub(crate) use disk_parts;
+
+fn move_shown(shown: &mut Option<PathBuf>, from: &Path, to: &Path) {
+    if shown.as_deref() == Some(from) {
+        *shown = Some(to.to_path_buf());
+    }
+}
 
 /// A load of `path` that started at `started_at`, while the tab may have moved to another path.
 struct LoadTarget<'a> {
@@ -117,6 +136,53 @@ impl DiskSync {
         self.watch.is_some()
     }
 
+    /// Applies what the search for moved files found to the open tabs, the tree and the disk
+    /// watch.
+    pub(super) fn apply_moved_files(
+        &mut self,
+        parts: &mut DiskParts<'_>,
+        outcomes: Vec<MovedOutcome>,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) {
+        for outcome in outcomes {
+            let (file, moved_to) = match outcome {
+                MovedOutcome::Missing(file) => {
+                    self.start_load(parts, &file.path, window, cx);
+                    continue;
+                }
+                MovedOutcome::Found { file, moved_to } => (file, moved_to),
+            };
+            let Some(index) = parts.tabs.iter().position(|tab| tab.path == file.path) else {
+                continue;
+            };
+            move_shown(parts.active_file, &file.path, &moved_to);
+            parts
+                .shown_before
+                .as_mut()
+                .into_iter()
+                .for_each(|shown| move_shown(shown, &file.path, &moved_to));
+            parts
+                .file_tree
+                .selection
+                .rename_focused(&file.path, &moved_to);
+            let language_registry = parts.language_registry.clone();
+            if parts.tabs.iter().any(|tab| tab.path == moved_to) {
+                let closed = parts.tabs.remove(index);
+                closed.content.keep_focus(focus_handle, window, cx);
+                self.read_file_again(parts, &moved_to, window, cx);
+            } else {
+                if let Some(tab) = parts.tabs.get_mut(index) {
+                    tab.follow_moved(&file, &moved_to, language_registry, cx);
+                }
+                self.start_load(parts, &moved_to, window, cx);
+            }
+            self.sync_disk_watch(parts, cx);
+            cx.notify();
+        }
+    }
+
     /// Follows the files that are shown while the panel is on screen. What changed before has to
     /// be read by the caller.
     pub(super) fn apply_on_screen(
@@ -148,7 +214,7 @@ impl DiskSync {
                 parts.directory.to_path_buf(),
                 folders,
             )),
-            _new_editors: self.follow_new_editors(cx),
+            _new_editors: self.editor_files.follow_new_editors(&self.changes, cx),
         });
         self.sync_disk_watch(parts, cx);
     }
@@ -188,7 +254,8 @@ impl DiskSync {
             // Nobody receives them if the session's folder is gone.
             watch.wanted.try_send(folders).ok();
         }
-        self.sync_editor_files(parts.tabs.as_slice(), cx);
+        self.editor_files
+            .sync_editor_files(parts.tabs.as_slice(), &self.changes, true, cx);
     }
 
     fn show_changes_on_disk(
@@ -202,7 +269,8 @@ impl DiskSync {
             return;
         }
         if changes.editor_files {
-            self.sync_editor_files(parts.tabs.as_slice(), cx);
+            self.editor_files
+                .sync_editor_files(parts.tabs.as_slice(), &self.changes, true, cx);
         }
         for path in changed_open_files(parts.tabs.as_slice(), &changes) {
             self.read_file_again(parts, &path, window, cx);
@@ -257,7 +325,9 @@ impl DiskSync {
             .iter()
             .map(|tab| tab.path.clone())
             .collect::<Vec<_>>();
-        self.sync_editor_files(parts.tabs.as_slice(), cx);
+        let watching = self.is_watching();
+        self.editor_files
+            .sync_editor_files(parts.tabs.as_slice(), &self.changes, watching, cx);
         for path in open_files {
             self.read_file_again(parts, &path, window, cx);
         }
@@ -348,7 +418,15 @@ impl DiskSync {
                 match step {
                     LoadStep::Done => None,
                     LoadStep::FindMoved(identity) => {
-                        this.look_for_moved_file(path.clone(), identity, window, cx);
+                        let fs = this.fs.clone();
+                        let directory = this.directory.clone();
+                        this.disk_sync.moved_files.look_for_moved_file(
+                            crate::inspector::moved_files::MovedFile::new(path.clone(), identity),
+                            fs,
+                            directory,
+                            window,
+                            cx,
+                        );
                         None
                     }
                     LoadStep::Read(load) => load,

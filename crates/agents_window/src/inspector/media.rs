@@ -2,6 +2,7 @@
 
 use super::file_disk::FileLoadPlan;
 use super::file_view::{base_text, configure_file_editor, desired_file_base, setup_file_editor};
+use super::moved_files::MovedFile;
 use super::*;
 use editor::{EditorSettings, MultiBuffer};
 use file_diff::{DiffPath, NormalizedText};
@@ -10,7 +11,39 @@ use settings::Settings as _;
 
 const COLORS_DEADLINE: Duration = Duration::from_millis(100);
 
+fn keep_focus_of(
+    focus_handle: &FocusHandle,
+    part: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if part.contains_focused(window, cx) {
+        window.focus(focus_handle, cx);
+    }
+}
+
 impl FileContent {
+    pub(super) fn keep_focus(&self, focus_handle: &FocusHandle, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Loaded { editor, .. } => {
+                let (rhs_editor, lhs_editor) = {
+                    let editor = editor.read(cx);
+                    (editor.rhs_editor().clone(), editor.lhs_editor().cloned())
+                };
+                for editor in [Some(rhs_editor), lhs_editor].into_iter().flatten() {
+                    keep_focus_of(focus_handle, &editor.focus_handle(cx), window, cx);
+                }
+            }
+            Self::Image(view) => {
+                keep_focus_of(focus_handle, &view.focus_handle(cx), window, cx);
+            }
+            Self::Video(view) => {
+                keep_focus_of(focus_handle, &view.focus_handle(cx), window, cx);
+            }
+            Self::Loading | Self::Failed(_) => {}
+        }
+    }
+
     pub(super) fn pause_video(&self, cx: &mut App) {
         if let Self::Video(view) = self {
             view.update(cx, |view, cx| view.pause(cx));
@@ -24,6 +57,19 @@ impl FileContent {
 }
 
 impl FileTab {
+    pub(super) fn follow_moved(
+        &mut self,
+        file: &MovedFile,
+        moved_to: &Path,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Inspector>,
+    ) {
+        self.path = moved_to.to_path_buf();
+        self.disk.set_identity(Some(file.identity));
+        if file.path.extension() != moved_to.extension() {
+            self.recolor(language_registry, cx).detach();
+        }
+    }
     pub(super) fn pause_if_hidden(&self, active_file: Option<&Path>, cx: &mut Context<Inspector>) {
         if active_file != Some(self.path.as_path()) {
             self.content.pause_video(cx);

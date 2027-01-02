@@ -1,7 +1,8 @@
 use agent_client_protocol_schema::v1::ToolCallContent;
+use agent_image::AgentImage;
 use gpui::SharedString;
 
-use super::{AgentImage, text_of, without_code_fence};
+use super::{text_of, without_code_fence};
 
 pub(super) fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
     let text = content

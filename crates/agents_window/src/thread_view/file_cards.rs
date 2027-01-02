@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
 };
 
+use agent_image::size_in;
 use anyhow::{Context as _, Result};
 use fs::Fs;
 use gpui::{
@@ -43,7 +44,7 @@ use crate::{
     design::BLOCK_GAP,
     inspector, open_in_editor,
     text_style::{AgentText, StyledAgentText as _},
-    thread::{AgentFile, FileKind, FileSource, size_in},
+    thread::{AgentFile, FileKind, FileSource},
 };
 
 /// Files that are handed over rather than read as source, besides pictures, videos and sound.

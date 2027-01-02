@@ -10,6 +10,7 @@ use std::{
 };
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+use agent_image::AgentImage;
 use gpui::{AnyElement, WeakEntity};
 use markdown::Markdown;
 use ui::{DiffStat, Tooltip, prelude::*};
@@ -34,7 +35,7 @@ use crate::{
     harness::Harness,
     inspector::file_icon,
     thread::{
-        AgentImage, ComputedDiff, Subagent, SubagentStatus, ToolEntry, ToolFailure, ToolOutput,
+        ComputedDiff, Subagent, SubagentStatus, ToolEntry, ToolFailure, ToolOutput,
         command_summary::{cut_to, untitled_command},
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },

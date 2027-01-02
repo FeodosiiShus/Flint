@@ -1,5 +1,6 @@
 //! What the editor windows have of the open files, which may not be saved yet.
 
+use disk_watch::ChangeCollector;
 use gpui::{EntityId, WeakEntity};
 use language::{BufferEvent, Rope};
 use project::{Project, buffer_store::BufferStoreEvent};
@@ -59,30 +60,43 @@ pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {
         .map(|buffer| buffer.as_rope().clone())
 }
 
-impl DiskSync {
+impl EditorFiles {
     /// An editor window can open while the panel is on screen, and its files count as well.
-    pub(super) fn follow_new_editors(&self, cx: &mut Context<Inspector>) -> Subscription {
-        let changes = self.changes.clone();
+    pub(super) fn follow_new_editors(
+        &self,
+        changes: &ChangeCollector,
+        cx: &mut Context<Inspector>,
+    ) -> Subscription {
+        let changes = changes.clone();
         // It is among the editors only once it is made, which is when the change is taken.
         cx.observe_new(move |_: &mut Workspace, _, _| {
             changes.add(|changes| changes.editor_files = true)
         })
     }
 
-    pub(super) fn sync_editor_files(&mut self, tabs: &[FileTab], cx: &mut Context<Inspector>) {
-        if !self.is_watching() {
+    pub(super) fn sync_editor_files(
+        &mut self,
+        tabs: &[FileTab],
+        changes: &ChangeCollector,
+        watching: bool,
+        cx: &mut Context<Inspector>,
+    ) {
+        if !watching {
             return;
         }
-        let mut previous = std::mem::take(&mut self.editor_files);
-        let mut current = EditorFiles::default();
+        let mut previous = std::mem::take(self);
+        let mut current = Self::default();
         for workspace in editor_workspaces(cx) {
             let project = workspace.read(cx).project().clone();
             let id = workspace.entity_id();
             let closing = previous.workspaces.remove(&id).unwrap_or_else(|| {
+                let changes = changes.clone();
                 // Something else can keep its buffers for longer.
-                cx.observe_release(&workspace, |this, _, _| {
+                cx.observe_release(&workspace, move |this, _, _| {
                     for tab in &this.tabs {
-                        this.disk_sync.file_changed_in_editor(tab.path.clone());
+                        this.disk_sync
+                            .editor_files
+                            .file_changed_in_editor(tab.path.clone(), &changes);
                     }
                 })
             });
@@ -92,12 +106,12 @@ impl DiskSync {
                 .projects
                 .remove(&store.entity_id())
                 .unwrap_or_else(|| {
-                    cx.subscribe(&store, |this, _, event, _| match event {
+                    let changes = changes.clone();
+                    cx.subscribe(&store, move |_this, _, event, _| match event {
                         BufferStoreEvent::BufferAdded(_)
-                        | BufferStoreEvent::BufferChangedFilePath { .. } => this
-                            .disk_sync
-                            .changes
-                            .add(|changes| changes.editor_files = true),
+                        | BufferStoreEvent::BufferChangedFilePath { .. } => {
+                            changes.add(|changes| changes.editor_files = true)
+                        }
                         BufferStoreEvent::SharedBufferClosed(..)
                         | BufferStoreEvent::BufferDropped(_) => {}
                     })
@@ -110,29 +124,35 @@ impl DiskSync {
                 let key = (tab.path.clone(), buffer.entity_id());
                 let subscriptions = previous.buffers.remove(&key).unwrap_or_else(|| {
                     if buffer.read(cx).is_dirty() {
-                        self.file_changed_in_editor(tab.path.clone());
+                        self.file_changed_in_editor(tab.path.clone(), changes);
                     }
-                    self.follow_buffer(tab.path.clone(), &buffer, cx)
+                    self.follow_buffer(tab.path.clone(), &buffer, changes, cx)
                 });
                 current.buffers.insert(key, subscriptions);
             }
         }
-        self.editor_files = current;
+        *self = current;
     }
 
     fn follow_buffer(
         &self,
         path: PathBuf,
         buffer: &Entity<Buffer>,
+        changes: &ChangeCollector,
         cx: &mut Context<Inspector>,
     ) -> [Subscription; 2] {
         let released_path = path.clone();
+        let edited_changes = changes.clone();
+        let released_changes = changes.clone();
         [
             cx.subscribe(buffer, move |this, _, event, _| match event {
                 BufferEvent::Edited { .. }
                 | BufferEvent::DirtyChanged
                 | BufferEvent::Saved
-                | BufferEvent::Reloaded => this.disk_sync.file_changed_in_editor(path.clone()),
+                | BufferEvent::Reloaded => this
+                    .disk_sync
+                    .editor_files
+                    .file_changed_in_editor(path.clone(), &edited_changes),
                 BufferEvent::Operation { .. }
                 | BufferEvent::FileHandleChanged
                 | BufferEvent::ReloadNeeded
@@ -144,13 +164,15 @@ impl DiskSync {
             }),
             // Its unsaved text is gone with it.
             cx.observe_release(buffer, move |this, _, _| {
-                this.disk_sync.file_changed_in_editor(released_path)
+                this.disk_sync
+                    .editor_files
+                    .file_changed_in_editor(released_path, &released_changes)
             }),
         ]
     }
 
-    fn file_changed_in_editor(&self, path: PathBuf) {
-        self.changes.add(|changes| {
+    fn file_changed_in_editor(&self, path: PathBuf, changes: &ChangeCollector) {
+        changes.add(|changes| {
             changes.files.insert(path);
         });
     }

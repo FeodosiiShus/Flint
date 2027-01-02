@@ -31,9 +31,7 @@ impl ThreadView {
         };
         let synced = cx
             .with_window(cx.entity_id(), |window, cx| {
-                inspector.update(cx, |inspector, cx| {
-                    inspector.sync_working_folder(window, cx);
-                });
+                crate::inspector::DiskSync::sync_working_folder(&inspector, window, cx);
             })
             .is_some();
         if synced {
@@ -46,9 +44,7 @@ impl ThreadView {
                     return;
                 };
                 cx.with_window(cx.entity_id(), |window, cx| {
-                    inspector.update(cx, |inspector, cx| {
-                        inspector.sync_working_folder(window, cx);
-                    });
+                    crate::inspector::DiskSync::sync_working_folder(&inspector, window, cx);
                 });
             })
             .ok();

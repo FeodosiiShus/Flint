@@ -141,7 +141,7 @@ fn a_tabbed_diff_is_measured_wide_and_copied_as_written() {
 
 fn prepared_output_the_old_way(output: &str, max_lines: usize) -> PreparedOutput {
     let original: SharedString = output.to_string().into();
-    let output = crate::thread::printed(&original).map_or(original, SharedString::from);
+    let output = printed_text::printed(&original).map_or(original, SharedString::from);
     let lines = output.lines().collect::<Vec<_>>();
     let skipped = lines.len().saturating_sub(max_lines);
     let shown = lines.get(skipped..).unwrap_or_default().join("\n").into();

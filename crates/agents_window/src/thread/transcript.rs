@@ -14,12 +14,13 @@ use std::{
 };
 
 use agent_client_protocol_schema::v1 as schema;
+use agent_image::AgentImage;
 use gpui::SharedString;
 use serde_json::Value;
 
 use super::{
-    AgentFile, AgentImage, ComputedDiff, NamedImage, PendingPermission, ThreadEntry, ThreadEvent,
-    ToolEntry, ToolFailure,
+    AgentFile, ComputedDiff, NamedImage, PendingPermission, ThreadEntry, ThreadEvent, ToolEntry,
+    ToolFailure,
 };
 
 mod marks;

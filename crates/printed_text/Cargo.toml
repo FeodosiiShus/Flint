@@ -1,0 +1,19 @@
+[package]
+name = "printed_text"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 1
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/printed_text.rs"
+doctest = false
+
+[dependencies]
+vte.workspace = true

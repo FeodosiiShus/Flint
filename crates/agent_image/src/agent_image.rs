@@ -1,5 +1,12 @@
 //! A picture an agent sent. It is kept once, as it came: decoded, a screenshot takes many times
 //! the memory, so only the pictures in sight are decoded.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
 
 use std::io::{BufRead, Cursor, Seek};
 
@@ -32,7 +39,7 @@ impl std::fmt::Debug for AgentImage {
 
 impl AgentImage {
     /// The picture in `content`. One that is among `known` shares its data.
-    pub(super) fn of(content: &ContentBlock, known: &[Self]) -> Option<Self> {
+    pub fn of(content: &ContentBlock, known: &[Self]) -> Option<Self> {
         let ContentBlock::Image(image) = content else {
             return None;
         };
@@ -124,7 +131,7 @@ pub fn size_in(reader: impl BufRead + Seek) -> Option<Size<u32>> {
 }
 
 /// Empties the copies of `images` in `raw`: agents send a picture there once more.
-pub(super) fn drop_copies(raw: &mut Value, images: &[AgentImage]) {
+pub fn drop_copies(raw: &mut Value, images: &[AgentImage]) {
     match raw {
         Value::String(text) => {
             if images.iter().any(|image| image.base64 == *text) {

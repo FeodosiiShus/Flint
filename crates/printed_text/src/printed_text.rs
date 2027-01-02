@@ -1,5 +1,12 @@
 //! What a command's output reads like once a terminal has printed it: without colors, and with
 //! every line as its last redraw left it.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
 
 use vte::{Params, Parser, Perform};
 
@@ -8,7 +15,7 @@ const MAX_COLUMNS: usize = 256;
 
 /// Text that arrives in pieces. An escape or a line may go on in the next piece.
 #[derive(Default)]
-pub(super) struct PrintedText {
+pub struct PrintedText {
     text: String,
     /// Where the line that is printed now starts in `text`. The lines before it are done.
     line_start: usize,
@@ -18,24 +25,24 @@ pub(super) struct PrintedText {
 }
 
 impl PrintedText {
-    pub(super) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.text
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.text.len()
     }
 
-    pub(super) fn current_line_len(&self) -> usize {
+    pub fn current_line_len(&self) -> usize {
         self.text.len() - self.line_start
     }
 
-    pub(super) fn is_empty_state(&self) -> bool {
+    pub fn is_empty_state(&self) -> bool {
         self.text.is_empty() && self.parser.is_none()
     }
 
     /// The last `max_bytes` characters of the text, starting at a character boundary.
-    pub(super) fn last(&self, max_bytes: usize) -> &str {
+    pub fn last(&self, max_bytes: usize) -> &str {
         if self.text.len() <= max_bytes {
             return &self.text;
         }
@@ -46,14 +53,14 @@ impl PrintedText {
         &self.text[start..]
     }
 
-    pub(super) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.text.clear();
         self.line_start = 0;
         self.cursor = 0;
         self.parser = None;
     }
 
-    pub(super) fn push(&mut self, piece: &str) {
+    pub fn push(&mut self, piece: &str) {
         for line in piece.split_inclusive('\n') {
             let (line, ends) = match line.strip_suffix('\n') {
                 Some(line) => (line, true),
@@ -78,7 +85,7 @@ impl PrintedText {
     }
 
     /// Drops the start of a text that is longer than `max_bytes`.
-    pub(super) fn keep_last(&mut self, max_bytes: usize) {
+    pub fn keep_last(&mut self, max_bytes: usize) {
         if self.text.len() <= max_bytes {
             return;
         }
@@ -187,7 +194,7 @@ fn has_controls(text: &str) -> bool {
 }
 
 /// `text` as a terminal leaves it, or `None` if it already reads that way.
-pub(crate) fn printed(text: &str) -> Option<String> {
+pub fn printed(text: &str) -> Option<String> {
     has_controls(text).then(|| {
         let mut printed = PrintedText::default();
         printed.push(text);

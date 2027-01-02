@@ -21,97 +21,109 @@ impl FileIdentity {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct MovedFile {
+    pub(super) path: PathBuf,
+    pub(super) identity: FileIdentity,
+}
+
+impl MovedFile {
+    pub(super) fn new(path: PathBuf, identity: FileIdentity) -> Self {
+        Self { path, identity }
+    }
+}
+
+struct SearchResult {
+    found: HashMap<PathBuf, PathBuf>,
+    missing: Vec<MovedFile>,
+}
+
+pub(super) enum MovedOutcome {
+    Found { file: MovedFile, moved_to: PathBuf },
+    Missing(MovedFile),
+}
+
 /// The open files that are looked for. All that went missing during a search share the next one.
 #[derive(Default)]
 pub(super) struct MovedFiles {
-    missing: Vec<(PathBuf, FileIdentity)>,
+    missing: Vec<MovedFile>,
     search: Option<Task<()>>,
 }
 
-impl Inspector {
+impl MovedFiles {
     /// The tab keeps its text until the search has ended. The file is read then.
     pub(super) fn look_for_moved_file(
         &mut self,
-        path: PathBuf,
-        identity: FileIdentity,
+        file: MovedFile,
+        fs: Arc<dyn Fs>,
+        directory: PathBuf,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Inspector>,
     ) {
-        self.disk_sync.moved_files.missing.push((path, identity));
-        if self.disk_sync.moved_files.search.is_none() {
-            self.search_moved_files(window, cx);
+        self.missing.push(file);
+        if self.search.is_none() {
+            self.search_moved_files(directory, fs, window, cx);
         }
     }
 
-    fn search_moved_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let missing = std::mem::take(&mut self.disk_sync.moved_files.missing);
+    fn search_moved_files(
+        &mut self,
+        directory: PathBuf,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) {
+        let missing = std::mem::take(&mut self.missing);
         if missing.is_empty() {
             return;
         }
-        let search = cx.background_spawn(find_moved_files(
-            self.fs.clone(),
-            self.directory.clone(),
-            missing.clone(),
-        ));
-        self.disk_sync.moved_files.search = Some(cx.spawn_in(window, async move |this, cx| {
+        let search = cx.background_spawn(find_moved_files(fs, directory, missing.clone()));
+        let task = cx.spawn_in(window, async move |inspector, cx| {
             let found = search.await;
-            this.update_in(cx, |this, window, cx| {
-                this.disk_sync.moved_files.search = None;
-                for (path, identity) in missing {
-                    match found.get(&path) {
-                        Some(moved_to) => {
-                            this.follow_moved_file(&path, identity, moved_to, window, cx)
-                        }
-                        None => {
-                            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(this);
-                            disk_sync.start_load(&mut parts, &path, window, cx);
-                        }
+            inspector
+                .update_in(cx, |inspector, window, cx| {
+                    let outcomes = inspector
+                        .disk_sync
+                        .moved_files
+                        .finish_search(SearchResult { found, missing });
+                    let focus_handle = inspector.focus_handle.clone();
+                    {
+                        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(inspector);
+                        disk_sync.apply_moved_files(
+                            &mut parts,
+                            outcomes,
+                            &focus_handle,
+                            window,
+                            cx,
+                        );
                     }
-                }
-                this.search_moved_files(window, cx);
-            })
-            .log_err();
-        }));
+                    let directory = inspector.directory.clone();
+                    let fs = inspector.fs.clone();
+                    inspector
+                        .disk_sync
+                        .moved_files
+                        .search_moved_files(directory, fs, window, cx);
+                })
+                .log_err();
+        });
+        self.search = Some(task);
     }
 
-    fn follow_moved_file(
-        &mut self,
-        path: &Path,
-        identity: FileIdentity,
-        moved_to: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
-            return;
-        };
-        let language_registry = self.language_registry.clone();
-        for shown in [Some(&mut self.active_file), self.shown_before.as_mut()]
+    /// The search ended: says for each file that went missing where it is now, or that it is
+    /// gone.
+    fn finish_search(&mut self, result: SearchResult) -> Vec<MovedOutcome> {
+        self.search = None;
+        let SearchResult { found, missing } = result;
+        missing
             .into_iter()
-            .flatten()
-        {
-            if shown.as_deref() == Some(path) {
-                *shown = Some(moved_to.to_path_buf());
-            }
-        }
-        self.file_tree.selection.rename_focused(path, moved_to);
-        if self.tabs.iter().any(|tab| tab.path == moved_to) {
-            let closed = self.tabs.remove(index);
-            self.keep_focus_of_content(&closed.content, window, cx);
-            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
-            disk_sync.read_file_again(&mut parts, moved_to, window, cx);
-        } else if let Some(tab) = self.tabs.get_mut(index) {
-            tab.path = moved_to.to_path_buf();
-            tab.disk.set_identity(Some(identity));
-            if path.extension() != moved_to.extension() {
-                tab.recolor(language_registry, cx).detach();
-            }
-            let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
-            disk_sync.start_load(&mut parts, moved_to, window, cx);
-        }
-        let (disk_sync, _disk_refresh, mut parts) = disk_parts!(self);
-        disk_sync.sync_disk_watch(&mut parts, cx);
-        cx.notify();
+            .map(|file| match found.get(&file.path) {
+                Some(moved_to) => MovedOutcome::Found {
+                    moved_to: moved_to.clone(),
+                    file,
+                },
+                None => MovedOutcome::Missing(file),
+            })
+            .collect()
     }
 }
 
@@ -120,57 +132,98 @@ impl Inspector {
 async fn find_moved_files(
     fs: Arc<dyn Fs>,
     session_folder: PathBuf,
-    missing: Vec<(PathBuf, FileIdentity)>,
+    missing: Vec<MovedFile>,
 ) -> HashMap<PathBuf, PathBuf> {
-    let mut found = HashMap::default();
-    let mut pending = VecDeque::new();
-    for (path, _) in &missing {
-        if let Some(folder) = path.parent()
-            && !pending.iter().any(|known| known == folder)
-        {
-            pending.push_back(folder.to_path_buf());
+    Search::new(fs, session_folder, missing).run().await
+}
+
+struct Search {
+    fs: Arc<dyn Fs>,
+    missing: Vec<MovedFile>,
+    found: HashMap<PathBuf, PathBuf>,
+    pending: VecDeque<PathBuf>,
+    visited_folders: HashSet<PathBuf>,
+    entries: usize,
+}
+
+impl Search {
+    fn new(fs: Arc<dyn Fs>, session_folder: PathBuf, missing: Vec<MovedFile>) -> Self {
+        let mut pending = VecDeque::new();
+        for file in &missing {
+            if let Some(folder) = file.path.parent()
+                && !pending.iter().any(|known| known == folder)
+            {
+                pending.push_back(folder.to_path_buf());
+            }
+        }
+        pending.push_back(session_folder);
+        Self {
+            fs,
+            missing,
+            found: HashMap::default(),
+            pending,
+            visited_folders: HashSet::default(),
+            entries: 0,
         }
     }
-    pending.push_back(session_folder);
-    let mut visited_folders = HashSet::default();
-    let mut entries = 0;
-    while found.len() < missing.len()
-        && entries < MAX_WALK_ENTRIES
-        && let Some(folder) = pending.pop_front()
-    {
-        if !visited_folders.insert(folder.clone()) {
-            continue;
+
+    async fn run(mut self) -> HashMap<PathBuf, PathBuf> {
+        while self.found.len() < self.missing.len() && self.entries < MAX_WALK_ENTRIES {
+            let Some(folder) = self.pending.pop_front() else {
+                break;
+            };
+            if !self.visited_folders.insert(folder.clone()) {
+                continue;
+            }
+            self.scan(&folder).await;
         }
-        let Ok(mut listed) = fs.read_dir(&folder).await else {
-            continue;
+        self.remove_files_back().await;
+        self.found
+    }
+
+    async fn scan(&mut self, folder: &Path) {
+        let Ok(mut listed) = self.fs.read_dir(folder).await else {
+            return;
         };
         let mut paths = Vec::new();
         while let Some(path) = listed.next().await {
             paths.extend(path.log_err());
         }
-        entries += paths.len();
-        let metadata = read_metadata(fs.as_ref(), &paths).await;
+        self.entries += paths.len();
+        let metadata = read_metadata(self.fs.as_ref(), &paths).await;
         for (path, metadata) in paths.into_iter().zip(metadata) {
-            let Some(metadata) = metadata.filter(|metadata| !metadata.is_symlink) else {
-                continue;
-            };
-            if metadata.is_dir {
-                if !is_skipped_directory(&path) {
-                    pending.push_back(path);
-                }
-                continue;
+            self.record(path, metadata);
+        }
+    }
+
+    fn record(&mut self, path: PathBuf, metadata: Option<fs::Metadata>) {
+        let Some(metadata) = metadata.filter(|metadata| !metadata.is_symlink) else {
+            return;
+        };
+        if metadata.is_dir {
+            if !is_skipped_directory(&path) {
+                self.pending.push_back(path);
             }
-            let identity = FileIdentity::of(&metadata);
-            for (old_path, _) in missing.iter().filter(|(_, missing)| *missing == identity) {
-                found.insert(old_path.clone(), path.clone());
+            return;
+        }
+        let identity = FileIdentity::of(&metadata);
+        for file in &self.missing {
+            if file.identity == identity {
+                self.found.insert(file.path.clone(), path.clone());
             }
         }
     }
-    // Some programs move a file away for a moment to write it anew.
-    for (path, _) in &missing {
-        if !matches!(fs.metadata(path).await, Ok(None)) {
-            found.remove(path);
+
+    /// Some programs move a file away for a moment to write it anew.
+    async fn remove_files_back(&mut self) {
+        let mut moved_away = Vec::new();
+        for file in &self.missing {
+            if !matches!(self.fs.metadata(&file.path).await, Ok(None)) {
+                moved_away.push(file.path.clone());
+            }
+        }
+        for path in moved_away {
+            self.found.remove(&path);
         }
     }
-    found
 }

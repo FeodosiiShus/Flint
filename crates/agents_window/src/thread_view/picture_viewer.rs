@@ -3,6 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use agent_image::AgentImage;
 use gpui::{
     Action, AnyElement, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Image, ImageFormat, MouseButton, Pixels, Point, SharedString, Subscription, Task,
@@ -13,7 +14,7 @@ use ui::{ButtonLike, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use super::attachments::image_marker;
-use crate::{AgentsWindow, thread::AgentImage};
+use crate::AgentsWindow;
 
 /// Above the session switcher and the menus of the window.
 const VIEWER_PRIORITY: usize = 3;

@@ -2,6 +2,7 @@
 
 use std::{path::Path, sync::Arc};
 
+use agent_image::decode_picture;
 use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
@@ -9,7 +10,7 @@ use gpui::{DevicePixels, RenderImage, SharedString, Size, SvgRenderer, SvgSize};
 use util::{ResultExt as _, size::format_file_size};
 
 use crate::{
-    thread::{AgentFile, FileKind, FileSource, decode_picture},
+    thread::{AgentFile, FileKind, FileSource},
     thread_view::pictures::{KEPT_SCALE, file_shown_size, rendered},
 };
 

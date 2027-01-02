@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use agent_image::{AgentImage, decode_picture};
 use anyhow::Result;
 use gpui::{
     App, Context, ElementId, Image, IntoElement, ObjectFit, RenderImage, RenderOnce, Size,
@@ -13,10 +14,7 @@ use ui::{GLASS_RADIUS_MEDIUM, Spinner, prelude::*};
 use util::ResultExt as _;
 
 use super::picture_viewer::{ViewedPicture, viewable};
-use crate::{
-    design::{THUMBNAIL_HEIGHT, THUMBNAIL_MAX_WIDTH},
-    thread::{AgentImage, decode_picture},
-};
+use crate::design::{THUMBNAIL_HEIGHT, THUMBNAIL_MAX_WIDTH};
 
 const ANSWER_MAX_WIDTH: f32 = 736.;
 const ANSWER_MAX_HEIGHT: f32 = 480.;

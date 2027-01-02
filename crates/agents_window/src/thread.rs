@@ -21,6 +21,7 @@ use agent_client_protocol_schema::v1::{
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, ToolCallContent,
     ToolCallStatus, ToolKind,
 };
+use agent_image::AgentImage;
 use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use futures::future::LocalBoxFuture;
@@ -40,7 +41,6 @@ use crate::{
 
 mod activity;
 mod agent_file;
-mod agent_image;
 pub(crate) mod changed_files;
 pub mod child_sessions;
 pub mod claude;
@@ -57,7 +57,6 @@ pub(crate) mod notice;
 pub mod omp;
 mod opening_command;
 mod options;
-mod printed_text;
 mod retry;
 pub mod sessions;
 mod steering;
@@ -84,7 +83,6 @@ use activity::{
 pub(crate) use agent_file::HASHED_FILES;
 use agent_file::files_of;
 pub use agent_file::{AgentFile, FileKind, FileSource};
-pub use agent_image::{AgentImage, decode_picture, size_in};
 use child_sessions::ChildSessions;
 use git_diff::{diffs_of, name_lines};
 use mentions::MentionDelivery;
@@ -97,7 +95,6 @@ use options::{
 };
 pub(crate) use options::{default_modes, preferred_mode_choice};
 use printed_text::PrintedText;
-pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use text_search::{as_claude_shows, only_place};
