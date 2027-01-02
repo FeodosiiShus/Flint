@@ -5,19 +5,17 @@
 use collections::{BTreeMap, HashMap, HashSet};
 use gpui::SharedString;
 use linkify::LinkFinder;
+use path_range::PathWithRange;
 pub use pulldown_cmark::TagEnd as MarkdownTagEnd;
 
 mod event_types;
 
 pub use event_types::{CodeBlockKind, CodeBlockMetadata, MarkdownEvent, MarkdownTag};
 use pulldown_cmark::{CowStr, LinkType, Options, Parser};
-
-#[cfg(test)]
-use pulldown_cmark::{HeadingLevel, MetadataBlockKind};
 use std::{ops::Range, sync::Arc};
 use util::markdown::generate_heading_slug;
 
-use crate::{html, path_range::PathWithRange};
+use crate::html;
 
 pub const PARSE_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
@@ -889,6 +887,7 @@ mod tests {
     use super::MarkdownEvent::*;
     use super::MarkdownTag::*;
     use super::*;
+    use pulldown_cmark::{HeadingLevel, MetadataBlockKind};
 
     const CONDITIONAL_OPTIONS: Options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     const UNWANTED_OPTIONS: Options = Options::ENABLE_MATH
