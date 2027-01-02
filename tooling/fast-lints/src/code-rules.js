@@ -119,6 +119,13 @@ export const CODE_RULES = [
     fix: "Propagate the error with `?`, log it with `.log_err()`, or handle it in a match arm that uses it, instead of throwing it away.",
   },
   {
+    name: "fixed_wait_in_test",
+    tool: "dylint",
+    tests: true,
+    scope: "line",
+    fix: "Wait for the end itself with `run_until_parked`, `advance_clock` or a condition, instead of a fixed time.",
+  },
+  {
     name: "update_inside_own_update",
     tool: "dylint",
     tests: true,

@@ -6,6 +6,8 @@ use std::marker::PhantomData;
 
 // --- Things from other crates that tests of the lints need ---
 
+pub use gpui_macros::test;
+pub use scheduler;
 pub use serde_json;
 
 /// A macro whose code the user of the crate can't change.
@@ -358,7 +360,45 @@ pub trait VisualContext: AppContext {
 
 pub struct TestApp;
 
-pub struct TestAppContext;
+pub struct TestAppContext {
+    pub background_executor: BackgroundExecutor,
+}
+
+impl TestAppContext {
+    pub fn executor(&self) -> BackgroundExecutor {
+        self.background_executor.clone()
+    }
+
+    pub fn background_executor(&self) -> &BackgroundExecutor {
+        &self.background_executor
+    }
+}
+
+pub struct ThreadedDispatcher;
+
+impl ThreadedDispatcher {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+pub struct BackgroundExecutor;
+
+impl BackgroundExecutor {
+    pub fn new(_dispatcher: std::sync::Arc<ThreadedDispatcher>) -> Self {
+        Self
+    }
+
+    pub fn timer(&self, _duration: std::time::Duration) -> Task<()> {
+        unimplemented!()
+    }
+}
+
+impl Clone for BackgroundExecutor {
+    fn clone(&self) -> Self {
+        Self
+    }
+}
 
 pub struct VisualTestContext;
 

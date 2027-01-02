@@ -62,7 +62,9 @@ pub(super) fn search_match_positions(text: &str, terms: &[String]) -> Vec<usize>
             let Some(start) = word_start.take() else {
                 continue;
             };
-            let raw_word = &text[start..index];
+            let Some(raw_word) = text.get(start..index) else {
+                continue;
+            };
             let word_without_prefix = raw_word.trim_start_matches(is_edge_punctuation);
             let word_offset = start + raw_word.len() - word_without_prefix.len();
             let word = word_without_prefix.trim_end_matches(is_edge_punctuation);
@@ -73,8 +75,8 @@ pub(super) fn search_match_positions(text: &str, terms: &[String]) -> Vec<usize>
                 .unwrap_or(0);
             if matched > 0 {
                 positions.extend(
-                    word[..matched]
-                        .char_indices()
+                    word.char_indices()
+                        .take_while(|(offset, _)| *offset < matched)
                         .map(|(offset, _)| word_offset + offset),
                 );
             }
