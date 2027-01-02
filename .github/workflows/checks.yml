@@ -131,31 +131,7 @@ jobs:
   # Next to the plan, because nothing has to wait for it but the result.
   scripts:
     name: Test the scripts
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      RUSTUP_TOOLCHAIN: stable
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      # script/tests/test_agent_scrub.py runs the real one, which the workflow "Agent task" uses, and
-      # script/tests/test_agent_task.py the real ast-grep of script/agent-proof.
-      - name: Install Claude Code
-        run: bash script/agent-install @ast-grep/cli@0.51.4
-
-      # script/tests/test_agent_omp.py runs the real one: what its settings do, only it can say.
-      - name: Install omp
-        env:
-          HARNESS: omp
-        run: bash script/agent-install
-
-      - name: Test the scripts
-        env:
-          AGENT_SCRUB_TEST: "1"
-        run: python3 -B -m unittest discover --start-directory script/tests
+    uses: ./.github/workflows/script-tests.yml
 
   checks:
     name: Checks

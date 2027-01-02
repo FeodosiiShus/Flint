@@ -98,7 +98,7 @@ def model(seen):
     return server
 
 
-# Only where script/agent-install ran, which "checks.yml" says. There a missing client fails it.
+# Only where script/agent-install ran, which "script-tests.yml" says. There a missing client fails it.
 @unittest.skipUnless(os.environ.get("AGENT_SCRUB_TEST"), "needs script/agent-install on Ubuntu")
 class AgentScrubTest(unittest.TestCase):
     def test_claude_code_has_the_key_and_what_it_starts_does_not(self):

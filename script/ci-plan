@@ -22,14 +22,9 @@ ROOT_MANIFEST = "Cargo.toml"
 LOCKFILE = "Cargo.lock"
 NEXTEST_CONFIG = ".config/nextest.toml"
 
-FULL_RUN_FILES = frozenset(
-    {
-        "rust-toolchain.toml",
-        "script/ci-plan",
-        ".github/workflows/checks.yml",
-        ".github/workflows/run-checks.yml",
-    }
-)
+# They plan and run the checks, and have no part in the measurements, which performance.yml runs.
+CHECK_WORKFLOWS = frozenset({".github/workflows/checks.yml", ".github/workflows/run-checks.yml"})
+FULL_RUN_FILES = CHECK_WORKFLOWS | {"rust-toolchain.toml", "script/ci-plan"}
 FULL_RUN_PREFIXES = (".cargo/", ".github/actions/")
 LINTS_PREFIX = "tooling/lints/"
 PACKAGES_READING_PATH_PREFIXES = {
@@ -262,6 +257,16 @@ class Snapshot:
     def global_digest(self) -> str:
         return digest(self.global_inputs)
 
+    @cached_property
+    def measured_global_digest(self) -> str:
+        return digest(
+            {
+                path: value
+                for path, value in self.global_inputs.items()
+                if path not in CHECK_WORKFLOWS
+            }
+        )
+
     def files_named(self, *endings: str) -> dict[str, str]:
         return {
             path: content_digest
@@ -415,7 +420,7 @@ class Snapshot:
         return digest(
             [
                 {name: value for name, value in inputs.items() if name != "global"},
-                measured_by.global_digest,
+                measured_by.measured_global_digest,
                 measured_by.source_digests.get(PERFORMANCE_SCRIPT),
                 measured_by.source_digests.get(PERFORMANCE_WORKFLOW),
             ]

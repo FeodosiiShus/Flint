@@ -96,6 +96,8 @@ FILES = {
     ".config/nextest.toml": NEXTEST_CONFIG,
     ".github/workflows/checks.yml": "name: Checks\n",
     ".github/workflows/performance.yml": "name: Performance\n",
+    ".github/workflows/run-checks.yml": "name: Run checks\n",
+    ".github/workflows/script-tests.yml": "name: Script tests\n",
     ".github/workflows/build-macos.yml": "name: Build macOS\n",
     "docs/guide.md": "Guide\n",
     "crates/engine/Cargo.toml": manifest(
@@ -650,6 +652,8 @@ class MeasuredCodeTest(PlanTest):
             'dependencies = ["panel"]\n',
         )
         self.write("script/ci-performance", "one")
+        for path in ("rust-toolchain.toml", ".cargo/config.toml", ".github/actions/setup-rust/action.yml"):
+            self.write(path, '[toolchain]\nchannel = "stable"\n' if path == "rust-toolchain.toml" else "")
         self.base = self.snapshot()
 
     def codes(self):
@@ -674,17 +678,34 @@ class MeasuredCodeTest(PlanTest):
         before = self.base.measured_code(self.base)
         for path in (
             "script/ci-performance",
-            ".github/workflows/checks.yml",
             ".github/workflows/performance.yml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".github/actions/setup-rust/action.yml",
             "crates/performance_checks/src/performance_checks.rs",
         ):
-            self.append(path)
+            # A comment in TOML and YAML, which cargo still reads.
+            self.append(path, "\n# changed\n")
             code, base_code = self.codes()
             self.assertEqual(code, base_code)
             self.assertNotEqual(code, before)
             before = code
             pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
             self.assertLessEqual(set(ci_plan.MEASUREMENTS), pending.keys())
+
+    def test_the_workflows_of_the_checks_retest_everything_and_measure_nothing(self):
+        for path in (".github/workflows/checks.yml", ".github/workflows/run-checks.yml"):
+            with self.subTest(path):
+                self.append(path)
+                pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+                self.assertEqual(pending.measurements, {})
+                self.assertLessEqual(set(MEMBERS), pending.tests.keys())
+                self.write(path, FILES[path])
+
+    def test_the_workflow_of_the_script_tests_retests_and_measures_nothing(self):
+        self.append(".github/workflows/script-tests.yml")
+        pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+        self.assertEqual((pending.tests, pending.measurements), ({}, {}))
 
     def test_a_change_of_the_performance_workflow_retests_no_package(self):
         before = self.base.measured_code(self.base)
@@ -879,6 +900,20 @@ class RepositoryTest(unittest.TestCase):
             text = (workflows / workflow).read_text()
             for measurement in ci_plan.MEASUREMENTS:
                 self.assertNotIn(measurement, text)
+
+    def test_the_script_tests_run_from_a_workflow_that_retests_no_package(self):
+        workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
+        running = [
+            path.name
+            for path in workflows.glob("*.yml")
+            if "unittest discover --start-directory script/tests" in path.read_text()
+        ]
+        self.assertEqual(running, ["script-tests.yml"])
+        self.assertNotIn(f".github/workflows/{running[0]}", ci_plan.FULL_RUN_FILES)
+        checks = (workflows / "checks.yml").read_text()
+        self.assertIn(f"  scripts:\n    name: Test the scripts\n    uses: ./.github/workflows/{running[0]}\n", checks)
+        self.assertIn("      - scripts\n", checks)
+        self.assertIn("needs.scripts.result != 'success'", checks)
 
     def test_every_planned_job_runs_and_is_recorded(self):
         workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
