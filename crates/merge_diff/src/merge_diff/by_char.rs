@@ -7,6 +7,38 @@ use crate::text::{
 };
 use crate::{CancellationChecker, ComparisonError};
 
+fn byte_at(text: &[u8], position: usize) -> Option<u8> {
+    text.get(position).copied()
+}
+
+fn punctuation_codes(text: &[u8], positions: &[usize]) -> Vec<u32> {
+    positions
+        .iter()
+        .filter_map(|&position| byte_at(text, position).map(u32::from))
+        .collect()
+}
+
+struct PunctuationMarks<'a, 'b> {
+    builder: &'b mut ChangeBuilder<'a>,
+    positions1: &'a [usize],
+    positions2: &'a [usize],
+    unchanged: DiffRange,
+}
+
+fn mark_punctuation_equal(input: PunctuationMarks<'_, '_>) {
+    let first = input
+        .positions1
+        .get(input.unchanged.start1..input.unchanged.end1)
+        .unwrap_or(&[]);
+    let second = input
+        .positions2
+        .get(input.unchanged.start2..input.unchanged.end2)
+        .unwrap_or(&[]);
+    for (&left, &right) in first.iter().zip(second.iter()) {
+        input.builder.mark_equal(left, right, 1);
+    }
+}
+
 pub(crate) fn compare_punctuation(
     text1: &[u8],
     text2: &[u8],
@@ -14,24 +46,17 @@ pub(crate) fn compare_punctuation(
 ) -> Result<FairDiff, ComparisonError> {
     let punctuation1 = punctuation_positions(text1);
     let punctuation2 = punctuation_positions(text2);
-    let codes1: Vec<u32> = punctuation1
-        .iter()
-        .map(|&position| u32::from(text1[position]))
-        .collect();
-    let codes2: Vec<u32> = punctuation2
-        .iter()
-        .map(|&position| u32::from(text2[position]))
-        .collect();
+    let codes1 = punctuation_codes(text1, &punctuation1);
+    let codes2 = punctuation_codes(text2, &punctuation2);
     let changes = diff(&codes1, &codes2, cancel)?;
     let mut builder = ChangeBuilder::new(text1.len(), text2.len());
     for unchanged in changes.unchanged() {
-        for offset in 0..unchanged.end1 - unchanged.start1 {
-            builder.mark_equal(
-                punctuation1[unchanged.start1 + offset],
-                punctuation2[unchanged.start2 + offset],
-                1,
-            );
-        }
+        mark_punctuation_equal(PunctuationMarks {
+            builder: &mut builder,
+            positions1: &punctuation1,
+            positions2: &punctuation2,
+            unchanged,
+        });
     }
     Ok(builder.finish())
 }
@@ -80,6 +105,29 @@ fn non_space_code_points(text: &str) -> CodePointsOffsets {
     }
 }
 
+fn boundary_at(boundaries: &[usize], index: usize) -> Option<usize> {
+    boundaries.get(index).copied()
+}
+
+struct EqualRangeInput<'a> {
+    boundaries1: &'a [usize],
+    boundaries2: &'a [usize],
+    unchanged: DiffRange,
+}
+
+fn mark_equal_range(builder: &mut ChangeBuilder, input: EqualRangeInput<'_>) -> bool {
+    let (Some(start1), Some(start2), Some(end1), Some(end2)) = (
+        boundary_at(input.boundaries1, input.unchanged.start1),
+        boundary_at(input.boundaries2, input.unchanged.start2),
+        boundary_at(input.boundaries1, input.unchanged.end1),
+        boundary_at(input.boundaries2, input.unchanged.end2),
+    ) else {
+        return false;
+    };
+    builder.mark_equal_ranges(start1, start2, end1, end2);
+    true
+}
+
 fn compare_all_code_points(
     text1: &str,
     text2: &str,
@@ -90,75 +138,168 @@ fn compare_all_code_points(
     let iterable = diff(&code_points1, &code_points2, cancel)?;
     let mut builder = ChangeBuilder::new(text1.len(), text2.len());
     for unchanged in iterable.unchanged() {
-        builder.mark_equal_ranges(
-            boundaries1[unchanged.start1],
-            boundaries2[unchanged.start2],
-            boundaries1[unchanged.end1],
-            boundaries2[unchanged.end2],
+        mark_equal_range(
+            &mut builder,
+            EqualRangeInput {
+                boundaries1: &boundaries1,
+                boundaries2: &boundaries2,
+                unchanged,
+            },
         );
     }
     Ok(builder.finish())
 }
 
-fn match_gap(
-    builder: &mut ChangeBuilder,
-    text1: &str,
-    text2: &str,
-    range: &DiffRange,
-    cancel: &dyn CancellationChecker,
-) -> Result<(), ComparisonError> {
-    let inner_changes = compare_all_code_points(
-        &text1[range.start1..range.end1],
-        &text2[range.start2..range.end2],
-        cancel,
-    )?;
+fn text_slice(text: &str, range: std::ops::Range<usize>) -> Option<&str> {
+    text.get(range)
+}
+
+struct MatchGapInput<'a, 'b> {
+    builder: &'b mut ChangeBuilder<'a>,
+    text1: &'a str,
+    text2: &'a str,
+    range: DiffRange,
+    cancel: &'a dyn CancellationChecker,
+}
+
+fn match_gap(input: MatchGapInput<'_, '_>) -> Result<(), ComparisonError> {
+    let slice1 = text_slice(input.text1, input.range.start1..input.range.end1).unwrap_or("");
+    let slice2 = text_slice(input.text2, input.range.start2..input.range.end2).unwrap_or("");
+    let inner_changes = compare_all_code_points(slice1, slice2, input.cancel)?;
     for unchanged in inner_changes.unchanged() {
-        builder.mark_equal_ranges(
-            range.start1 + unchanged.start1,
-            range.start2 + unchanged.start2,
-            range.start1 + unchanged.end1,
-            range.start2 + unchanged.end2,
+        input.builder.mark_equal_ranges(
+            input.range.start1 + unchanged.start1,
+            input.range.start2 + unchanged.start2,
+            input.range.start1 + unchanged.end1,
+            input.range.start2 + unchanged.end2,
         );
     }
     Ok(())
 }
 
-fn default_char_change_corrector(
-    code_points1: &CodePointsOffsets,
-    code_points2: &CodePointsOffsets,
-    text1: &str,
-    text2: &str,
-    changes: &FairDiff,
-    cancel: &dyn CancellationChecker,
-) -> Result<FairDiff, ComparisonError> {
-    let mut builder = ChangeBuilder::new(text1.len(), text2.len());
-    let mut last1 = 0;
-    let mut last2 = 0;
-    for unchanged in changes.unchanged() {
-        for offset in 0..unchanged.end1 - unchanged.start1 {
-            let start1 = code_points1.starts[unchanged.start1 + offset];
-            let start2 = code_points2.starts[unchanged.start2 + offset];
-            let end1 = code_points1.ends[unchanged.start1 + offset];
-            let end2 = code_points2.ends[unchanged.start2 + offset];
-            match_gap(
-                &mut builder,
-                text1,
-                text2,
-                &DiffRange::new(last1, start1, last2, start2),
-                cancel,
-            )?;
+struct SpanInput<'a> {
+    code_points1: &'a CodePointsOffsets,
+    code_points2: &'a CodePointsOffsets,
+    unchanged: DiffRange,
+}
+
+struct SpanSet<'a> {
+    starts1: &'a [usize],
+    ends1: &'a [usize],
+    starts2: &'a [usize],
+    ends2: &'a [usize],
+}
+
+fn span_slice(values: &[usize], start: usize, end: usize) -> &[usize] {
+    values.get(start..end).unwrap_or(&[])
+}
+
+fn span_set(input: SpanInput<'_>) -> SpanSet<'_> {
+    SpanSet {
+        starts1: span_slice(
+            &input.code_points1.starts,
+            input.unchanged.start1,
+            input.unchanged.end1,
+        ),
+        ends1: span_slice(
+            &input.code_points1.ends,
+            input.unchanged.start1,
+            input.unchanged.end1,
+        ),
+        starts2: span_slice(
+            &input.code_points2.starts,
+            input.unchanged.start2,
+            input.unchanged.end2,
+        ),
+        ends2: span_slice(
+            &input.code_points2.ends,
+            input.unchanged.start2,
+            input.unchanged.end2,
+        ),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ByteRange {
+    start: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy)]
+struct SpanValue {
+    last: ByteRange,
+    span: (usize, usize, usize, usize),
+}
+
+struct CorrectorInput<'a> {
+    code_points1: &'a CodePointsOffsets,
+    code_points2: &'a CodePointsOffsets,
+    text1: &'a str,
+    text2: &'a str,
+    changes: &'a FairDiff,
+    cancel: &'a dyn CancellationChecker,
+}
+
+struct EqualSpanInput<'a, 'b> {
+    builder: &'b mut ChangeBuilder<'a>,
+    text1: &'a str,
+    text2: &'a str,
+    cancel: &'a dyn CancellationChecker,
+    value: SpanValue,
+}
+
+fn equal_span(input: EqualSpanInput<'_, '_>) -> Result<ByteRange, ComparisonError> {
+    let (start1, end1, start2, end2) = input.value.span;
+    let last = input.value.last;
+    match_gap(MatchGapInput {
+        builder: input.builder,
+        text1: input.text1,
+        text2: input.text2,
+        range: DiffRange::new(last.start, start1, last.end, start2),
+        cancel: input.cancel,
+    })?;
+    Ok(ByteRange {
+        start: end1,
+        end: end2,
+    })
+}
+
+fn default_char_change_corrector(input: CorrectorInput<'_>) -> Result<FairDiff, ComparisonError> {
+    let mut builder = ChangeBuilder::new(input.text1.len(), input.text2.len());
+    let mut last = ByteRange { start: 0, end: 0 };
+    for unchanged in input.changes.unchanged() {
+        let spans = span_set(SpanInput {
+            code_points1: input.code_points1,
+            code_points2: input.code_points2,
+            unchanged,
+        });
+        for ((&start1, &end1), (&start2, &end2)) in spans
+            .starts1
+            .iter()
+            .zip(spans.ends1.iter())
+            .zip(spans.starts2.iter().zip(spans.ends2.iter()))
+        {
+            let next = equal_span(EqualSpanInput {
+                builder: &mut builder,
+                text1: input.text1,
+                text2: input.text2,
+                cancel: input.cancel,
+                value: SpanValue {
+                    last,
+                    span: (start1, end1, start2, end2),
+                },
+            })?;
             builder.mark_equal_ranges(start1, start2, end1, end2);
-            last1 = end1;
-            last2 = end2;
+            last = next;
         }
     }
-    match_gap(
-        &mut builder,
-        text1,
-        text2,
-        &DiffRange::new(last1, text1.len(), last2, text2.len()),
-        cancel,
-    )?;
+    match_gap(MatchGapInput {
+        builder: &mut builder,
+        text1: input.text1,
+        text2: input.text2,
+        range: DiffRange::new(last.start, input.text1.len(), last.end, input.text2.len()),
+        cancel: input.cancel,
+    })?;
     Ok(builder.finish())
 }
 
@@ -170,14 +311,14 @@ fn compare_two_step(
     let code_points1 = non_space_code_points(text1);
     let code_points2 = non_space_code_points(text2);
     let non_space_changes = diff(&code_points1.code_points, &code_points2.code_points, cancel)?;
-    default_char_change_corrector(
-        &code_points1,
-        &code_points2,
+    default_char_change_corrector(CorrectorInput {
+        code_points1: &code_points1,
+        code_points2: &code_points2,
         text1,
         text2,
-        &non_space_changes,
+        changes: &non_space_changes,
         cancel,
-    )
+    })
 }
 
 struct ExpandForwardInput<'a> {
@@ -189,6 +330,13 @@ struct ExpandForwardInput<'a> {
     left: bool,
 }
 
+fn previous_end(ends: &[usize], start: usize) -> usize {
+    start
+        .checked_sub(1)
+        .and_then(|index| ends.get(index).copied())
+        .unwrap_or(0)
+}
+
 fn expand_forward_whitespaces(input: ExpandForwardInput<'_>) -> usize {
     let ExpandForwardInput {
         code_points1,
@@ -198,16 +346,8 @@ fn expand_forward_whitespaces(input: ExpandForwardInput<'_>) -> usize {
         change,
         left,
     } = input;
-    let offset1 = if change.start1 == 0 {
-        0
-    } else {
-        code_points1.ends[change.start1 - 1]
-    };
-    let offset2 = if change.start2 == 0 {
-        0
-    } else {
-        code_points2.ends[change.start2 - 1]
-    };
+    let offset1 = previous_end(&code_points1.ends, change.start1);
+    let offset2 = previous_end(&code_points2.ends, change.start2);
     let start = if left { offset1 } else { offset2 };
     let texts = TwoTexts {
         first: text1.as_bytes(),
@@ -215,6 +355,55 @@ fn expand_forward_whitespaces(input: ExpandForwardInput<'_>) -> usize {
     };
     let range = DiffRange::new(offset1, text1.len(), offset2, text2.len());
     start + expand_whitespaces_forward(texts, &range)
+}
+
+fn change_span_offsets(
+    code_points: &CodePointsOffsets,
+    start: usize,
+    end: usize,
+) -> Option<(usize, usize)> {
+    Some((
+        *code_points.starts.get(start)?,
+        *code_points.ends.get(end.checked_sub(1)?)?,
+    ))
+}
+
+struct ChangeOffsetsInput<'a> {
+    code_points1: &'a CodePointsOffsets,
+    code_points2: &'a CodePointsOffsets,
+    text1: &'a str,
+    text2: &'a str,
+    change: &'a DiffRange,
+}
+
+fn change_offsets(input: ChangeOffsetsInput<'_>) -> Option<DiffRange> {
+    let (start1, end1) = if input.change.start1 == input.change.end1 {
+        let offset = expand_forward_whitespaces(ExpandForwardInput {
+            code_points1: input.code_points1,
+            code_points2: input.code_points2,
+            text1: input.text1,
+            text2: input.text2,
+            change: input.change,
+            left: true,
+        });
+        (offset, offset)
+    } else {
+        change_span_offsets(input.code_points1, input.change.start1, input.change.end1)?
+    };
+    let (start2, end2) = if input.change.start2 == input.change.end2 {
+        let offset = expand_forward_whitespaces(ExpandForwardInput {
+            code_points1: input.code_points1,
+            code_points2: input.code_points2,
+            text1: input.text1,
+            text2: input.text2,
+            change: input.change,
+            left: false,
+        });
+        (offset, offset)
+    } else {
+        change_span_offsets(input.code_points2, input.change.start2, input.change.end2)?
+    };
+    Some(DiffRange::new(start1, end1, start2, end2))
 }
 
 fn compare_ignore_whitespaces(
@@ -227,44 +416,16 @@ fn compare_ignore_whitespaces(
     let changes = diff(&code_points1.code_points, &code_points2.code_points, cancel)?;
     let mut ranges = Vec::new();
     for change in &changes.changes {
-        let (start_offset1, end_offset1) = if change.start1 == change.end1 {
-            let offset = expand_forward_whitespaces(ExpandForwardInput {
-                code_points1: &code_points1,
-                code_points2: &code_points2,
-                text1,
-                text2,
-                change,
-                left: true,
-            });
-            (offset, offset)
-        } else {
-            (
-                code_points1.starts[change.start1],
-                code_points1.ends[change.end1 - 1],
-            )
+        let input = ChangeOffsetsInput {
+            code_points1: &code_points1,
+            code_points2: &code_points2,
+            text1,
+            text2,
+            change,
         };
-        let (start_offset2, end_offset2) = if change.start2 == change.end2 {
-            let offset = expand_forward_whitespaces(ExpandForwardInput {
-                code_points1: &code_points1,
-                code_points2: &code_points2,
-                text1,
-                text2,
-                change,
-                left: false,
-            });
-            (offset, offset)
-        } else {
-            (
-                code_points2.starts[change.start2],
-                code_points2.ends[change.end2 - 1],
-            )
-        };
-        ranges.push(DiffRange::new(
-            start_offset1,
-            end_offset1,
-            start_offset2,
-            end_offset2,
-        ));
+        if let Some(range) = change_offsets(input) {
+            ranges.push(range);
+        }
     }
     Ok(FairDiff::new(ranges, text1.len(), text2.len()))
 }
