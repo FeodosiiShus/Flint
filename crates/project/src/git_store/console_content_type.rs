@@ -1,4 +1,4 @@
-use git::console::GitConsoleContentType;
+use git_console::GitConsoleContentType;
 use rpc::proto;
 
 pub(super) fn console_content_type_to_proto(content_type: GitConsoleContentType) -> i32 {

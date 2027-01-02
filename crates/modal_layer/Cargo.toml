@@ -1,0 +1,26 @@
+[package]
+name = "modal_layer"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[package.metadata.flint]
+layer = 3
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/modal_layer.rs"
+doctest = false
+
+[features]
+test-support = []
+
+[dependencies]
+gpui.workspace = true
+ui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

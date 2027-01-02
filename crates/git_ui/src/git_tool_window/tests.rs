@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use git::console::{GitConsoleChunk, GitConsoleContentType, GitConsoleLine};
+use git_console::{GitConsoleChunk, GitConsoleContentType, GitConsoleLine};
 use gpui::{
     Context, Entity, Modifiers, ParentElement, Render, SharedString, Styled, TestAppContext,
     VisualContext as _, VisualTestContext, Window, div, px,
