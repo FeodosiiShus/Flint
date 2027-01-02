@@ -17,6 +17,12 @@ trap 'rm -f "$formatted"' EXIT
         fi
     done 2>&1
 "$(dirname "$0")/agent-limits" "$1" 2>&1 || echo "The limits for fields and parameters could not be checked."
+# The size of crates, which needs no build either. CI would say it 20 minutes later.
+if command -v "${TOKEI:-tokei}" > /dev/null; then
+    said="$("$(dirname "$0")/check-crate-sizes" --root "$PWD" --base "$1" 2>&1)" || echo "$said"
+else
+    echo "tokei is missing, so only CI checks the size of crates." >&2
+fi
 if ! command -v loq > /dev/null || ! command -v bun > /dev/null; then exit; fi
 # Without a commit, which would say that this is CI and that Clippy finds every index later. Here nothing
 # else finds one, and "items[i]" would come back from CI.

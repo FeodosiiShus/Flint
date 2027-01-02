@@ -334,7 +334,7 @@ class FactoryChecksTest(unittest.TestCase):
             self.assertNotIn("crate engine", checks(tools / "tokei").stdout)
             with open(directory / "crates/engine/src/engine.rs", "a") as file:
                 file.write("// один рядок 🙂\n")
-            self.assertIn("crate engine has 10,002 lines, 1 more than on main", checks(tools / "tokei").stdout)
+            self.assertIn("crate engine has 10,005 lines, 1 more than on main", checks(tools / "tokei").stdout)
             missing = checks(root / "no-tokei")
             self.assertNotIn("crate engine", missing.stdout)
             self.assertIn("CI checks the size of crates", missing.stderr)
