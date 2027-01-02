@@ -456,6 +456,7 @@ class AgentTaskTest(unittest.TestCase):
         # The loop is the same with both programs, so its tests take the one that needs nothing beside it.
         settings.setdefault("HARNESS", "claude")
         settings.setdefault("ANTHROPIC_AUTH_TOKEN", "the key")
+        settings.setdefault("MODEL", "test/model")
         inherited = {k: v for k, v in os.environ.items() if k not in its_own}
         environment = dict(
             inherited,
@@ -463,7 +464,6 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_STAGES=str(root / "stages"),
             FAKE_CODE=written,
             FAKE_MODELS=str(root / "models"),
-            MODEL="test/model",
             ANTHROPIC_BASE_URL="https://model.invalid",
             FAKE_REVIEW=review,
             FAKE_REVIEWED=str(root / "reviewed"),
@@ -486,7 +486,8 @@ class AgentTaskTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        stages = (root / "stages").read_text().split()
+        # A task that is refused begins no stage.
+        stages = (root / "stages").read_text().split() if (root / "stages").exists() else []
         self.prompts = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.prompt-*")}
         self.left = {path.name: path.read_text() for path in work.iterdir() if path.is_file()}
         self.rules = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.rules-*")}
@@ -494,10 +495,10 @@ class AgentTaskTest(unittest.TestCase):
         self.added = set(added.read_text().split()) if added.exists() else set()
         received = root / "stages.message"
         self.received = received.read_text() if received.exists() else ""
-        models = (root / "models").read_text().split()
-        self.models = (root / "models.of").read_text().split()
+        models = (root / "models").read_text().split() if stages else []
+        self.models = (root / "models.of").read_text().split() if stages else []
         if "REVIEW_MODEL" not in settings:
-            self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
+            self.assertEqual(models, [settings["MODEL"]] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
         sessions = root / "session"
@@ -544,6 +545,34 @@ class AgentTaskTest(unittest.TestCase):
             time.sleep(0.1)
         else:
             self.fail("the adapter still runs")
+
+    def test_a_model_of_command_code_gets_its_requests_to_command_code(self):
+        model = "commandcode/deepseek/deepseek-v4.1-flash"
+        result, stages, _ = self.run_task(HARNESS="omp", ANTHROPIC_AUTH_TOKEN="the-key", MODEL=model)
+        self.assertEqual(self.left.get("verdict"), "PASS\n", result.stderr)
+        self.assertEqual({session["model"] for session in self.omp}, {model})
+        self.assertEqual([session["key"] for session in self.omp], [False] * len(stages))
+        self.assertIn("server api.commandcode.ai:443;", self.nginx)
+        self.assertIn("proxy_pass https://provider/provider/v1/responses;", self.nginx)
+        self.assertNotIn("opencode", self.nginx)
+
+    def test_a_run_has_one_provider_and_its_key(self):
+        """The key of one provider must never be sent to another one."""
+        ours, theirs = "commandcode/deepseek/deepseek-v4.1-flash", "test/model"
+        cases = (
+            ("the reviews use another provider", {"MODEL": ours, "REVIEW_MODEL": theirs}, "same provider"),
+            ("only the reviews use Command Code", {"MODEL": theirs, "REVIEW_MODEL": ours}, "same provider"),
+            ("Claude Code has no way to Command Code", {"MODEL": ours, "HARNESS": "claude"}, "only omp"),
+            ("no key of Command Code", {"MODEL": ours, "ANTHROPIC_AUTH_TOKEN": ""}, "COMMAND_CODE_KEY"),
+            ("no key of OpenCode Go", {"MODEL": theirs, "ANTHROPIC_AUTH_TOKEN": ""}, "OPENCODE_API_KEY"),
+        )
+        for name, settings, reason in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**{"HARNESS": "omp", "ANTHROPIC_AUTH_TOKEN": "the-key"} | settings)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((stages, self.nginx), ([], ""))
+                # The workflow shows this line and doesn't try again.
+                self.assertIn(reason, self.left.get("service-refused", ""), result.stderr)
 
     def test_the_reviews_can_run_on_another_model(self):
         """A model that reviews its own change lets through what it wrote wrong."""
