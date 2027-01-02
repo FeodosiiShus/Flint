@@ -279,17 +279,17 @@ test("a finding in test code is left out", () => {
     repo.commit();
     repo.write(
       "crates/lib.rs",
-      "#[cfg(test)]\nmod tests {\n    fn t(a: Option<u8>) -> u8 {\n        a.unwrap()\n    }\n}\n",
+      "#[cfg(test)]\nmod tests {\n    fn t(a: Option<u8>) -> u8 {\n        &a[1..]\n    }\n}\n",
     );
-    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 4)]).status).toBe(0);
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 4, { code: "clippy::string_slice" })]).status).toBe(0);
     repo.write(
       "crates/lib.rs",
-      "#[cfg(test)]\nimpl Foo {\n    fn a(x: Option<u8>) -> u8 {\n        x.unwrap()\n    }\n    fn b(x: Option<u8>) -> u8 {\n        x.unwrap()\n    }\n}\n",
+      "#[cfg(test)]\nimpl Foo {\n    fn a(x: Option<u8>) -> u8 {\n        &x[1..]\n    }\n    fn b(x: Option<u8>) -> u8 {\n        &x[1..]\n    }\n}\n",
     );
-    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 4)]).status).toBe(0);
-    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 7)]).status).toBe(0);
-    repo.write("crates/lib.rs", "fn t(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
-    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 2)]).status).toBe(1);
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 4, { code: "clippy::string_slice" })]).status).toBe(0);
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 7, { code: "clippy::string_slice" })]).status).toBe(0);
+    repo.write("crates/lib.rs", "fn t(a: Option<u8>) -> u8 {\n    &a[1..]\n}\n");
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 2, { code: "clippy::string_slice" })]).status).toBe(1);
   } finally {
     repo.remove();
   }

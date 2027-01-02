@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Fails if a new or changed line or item of the code that ships breaks a rule in
-# tooling/fast-lints/src/code-rules.js. No attribute hides such a rule.
-# The arguments are the command that checks the code, such as: script/check-code-rules cargo check
+# One run of Clippy for both: it denies warnings, and fails if a new or changed line or item breaks a
+# rule in tooling/fast-lints/src/code-rules.js. A forced warning isn't raised to an error by
+# `--deny warnings`, still fulfils an `#[expect]`, and no attribute hides it.
+# The arguments are the Clippy command and what it checks, such as:
+# script/check-code-rules cargo clippy --locked --workspace
+# OLD_WARNINGS_PASS is for a crate that has warnings of its own: only the code rules are reported.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -11,26 +14,18 @@ if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   : "${COMPARE_WITH:?}"
 fi
 
-# Only the library and the programs for now: tests are left out by the filter at the end, and a
-# later change checks --all-targets in one run.
-run_command="$*"
-# `cargo clippy` would check every crate again after the normal run of Clippy, and the normal run
-# again after this one. Cargo keeps the results of a checker with another path apart.
-driver="${CARGO_TARGET_DIR:-target}/check-code-rules/clippy-driver"
-mkdir -p "$(dirname "${driver}")"
-ln -sf "$(rustup which clippy-driver)" "${driver}"
-RUSTC_WORKSPACE_WRAPPER="$(realpath --no-symlinks "${driver}")"
-separator=__CLIPPY_HACKERY__
-clippy_args="-Aclippy::all${separator}"
+lint_arguments=()
+if [[ -z "${OLD_WARNINGS_PASS:-}" ]]; then
+  lint_arguments=(--deny warnings)
+fi
+rules="$(node tooling/fast-lints/bin/rule-arguments.js clippy)"
 while IFS= read -r argument; do
   [[ -n "${argument}" ]] || continue
-  clippy_args+="${argument}${separator}"
-done < <(node tooling/fast-lints/bin/rule-arguments.js clippy)
-CLIPPY_ARGS="${clippy_args}"
-export RUSTC_WORKSPACE_WRAPPER CLIPPY_ARGS
+  lint_arguments+=("${argument}")
+done <<<"${rules}"
 
 set +e
-"$@" --locked --lib --bins --message-format=json |
+"$@" --all-targets --message-format=json -- "${lint_arguments[@]}" |
   node tooling/fast-lints/bin/new-violations.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
 statuses=("${PIPESTATUS[@]}")
 set -e

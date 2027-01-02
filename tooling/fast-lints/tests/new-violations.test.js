@@ -26,6 +26,7 @@ function inRepo(files, fn) {
       const { status, stdout, stderr } = spawnSync("node", [script, ...args], {
         cwd: repo.root,
         encoding: "utf8",
+        env: { ...process.env },
         input: `${input.join("\n")}\n`,
       });
       return { status, stdout, stderr };
@@ -232,29 +233,53 @@ test("an untouched old item passes", () => {
 
 test("a finding in test code is skipped for a rule with tests false", () => {
   const source =
-    "#[cfg(test)]\nmod tests {\n    fn t(a: Option<u8>) -> u8 {\n        a.unwrap()\n    }\n}\n";
+    "#[cfg(test)]\nmod tests {\n    fn t(a: Option<u8>) -> u8 {\n        &a[1..]\n    }\n}\n";
   inRepo({ "crates/a/src/a.rs": "fn f() {}\n" }, (repo, newViolations) => {
+    const slice = (file, line) => finding(file, line, { code: "clippy::string_slice", message: "indexing into a string" });
     repo.write("crates/a/src/a.rs", source);
-    expect(newViolations([finding("crates/a/src/a.rs", 4)]).status).toBe(0);
-    repo.write("crates/a/tests/it.rs", "fn t(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
-    expect(newViolations([finding("crates/a/tests/it.rs", 2)]).status).toBe(0);
+    expect(newViolations([slice("crates/a/src/a.rs", 4)]).status).toBe(0);
+    repo.write("crates/a/tests/it.rs", "fn t(a: Option<u8>) -> u8 {\n    &a[1..]\n}\n");
+    expect(newViolations([slice("crates/a/tests/it.rs", 2)]).status).toBe(0);
     repo.write(
       "crates/a/src/lib.rs",
       "#[cfg(test)]\nmod t;\n",
     );
-    repo.write("crates/a/src/t.rs", "pub fn t(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
-    expect(newViolations([finding("crates/a/src/t.rs", 2)]).status).toBe(0);
+    repo.write("crates/a/src/t.rs", "pub fn t(a: Option<u8>) -> u8 {\n    &a[1..]\n}\n");
+    expect(newViolations([slice("crates/a/src/t.rs", 2)]).status).toBe(0);
     // The same line outside test code still fails.
-    repo.write("crates/a/src/a.rs", "fn t(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
-    expect(newViolations([finding("crates/a/src/a.rs", 2)]).status).toBe(1);
+    repo.write("crates/a/src/a.rs", "fn t(a: Option<u8>) -> u8 {\n    &a[1..]\n}\n");
+    expect(newViolations([slice("crates/a/src/a.rs", 2)]).status).toBe(1);
     // With tests: true in the list, the finding in test code fails there too.
     repo.write("crates/a/src/a.rs", source);
     const rulesPath = join(repo.root, "tooling/fast-lints/src/code-rules.js");
     writeFileSync(
       rulesPath,
-      readFileSync(rulesPath, "utf8").replace('name: "unwrap_used",\n    tool: "clippy",\n    tests: false', 'name: "unwrap_used",\n    tool: "clippy",\n    tests: true'),
+      readFileSync(rulesPath, "utf8").replace('name: "string_slice",\n    tool: "clippy",\n    tests: false', 'name: "string_slice",\n    tool: "clippy",\n    tests: true'),
     );
-    expect(newViolations([finding("crates/a/src/a.rs", 4)]).status).toBe(1);
+    expect(newViolations([slice("crates/a/src/a.rs", 4)]).status).toBe(1);
+  });
+});
+
+test("what the workspace denies fails in test code too, because a forced warning denies nothing", () => {
+  inRepo({ "crates/a/src/a.rs": "fn f() {}\n" }, (repo, newViolations) => {
+    for (const code of ["clippy::unwrap_used", "clippy::todo"]) {
+      repo.write("crates/a/tests/it.rs", "fn helper() {\n    todo!()\n}\n");
+      expect(newViolations([finding("crates/a/tests/it.rs", 2, { code })]).status).toBe(1);
+    }
+  });
+});
+
+test("reads the paths of a workspace of its own from its folder", () => {
+  inRepo({ "tooling/own/src/a.rs": OLD }, (repo, newViolations) => {
+    repo.write("tooling/own/src/a.rs", OLD + NEW);
+    const inside = [finding("src/a.rs", 6)];
+    expect(newViolations(inside).status).toBe(0);
+    process.env.COMPILER_ROOT = "tooling/own";
+    try {
+      expect(newViolations(inside).stderr).toContain("error: tooling/own/src/a.rs:6: unwrap_used");
+    } finally {
+      delete process.env.COMPILER_ROOT;
+    }
   });
 });
 

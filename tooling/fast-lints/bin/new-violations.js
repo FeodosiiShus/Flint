@@ -26,12 +26,19 @@ function ruleFor(message) {
   return ruleForCode(message.code?.code);
 }
 
+// The folder that the compiler's paths start from, if it isn't the repository: a workspace of its own.
+const COMPILER_ROOT = process.env.COMPILER_ROOT ?? ".";
+
+function inRepository(root, file) {
+  return path.relative(root, path.resolve(root, COMPILER_ROOT, file));
+}
+
 /** Where the code stands, and if a macro wrote it, also every place that calls the macro. */
 function places(root, message) {
   const found = [];
   for (const primary of (message.spans ?? []).filter((span) => span.is_primary)) {
     for (let span = primary; span; span = span.expansion?.span) {
-      const file = path.relative(root, path.resolve(root, span.file_name));
+      const file = inRepository(root, span.file_name);
       found.push({ file, line: span.line_start, endLine: span.line_end });
     }
   }
@@ -43,7 +50,7 @@ function labeledPlaces(root, message) {
   const found = [];
   for (const label of (message.spans ?? []).filter((span) => !span.is_primary)) {
     for (let span = label; span; span = span.expansion?.span) {
-      const file = path.relative(root, path.resolve(root, span.file_name));
+      const file = inRepository(root, span.file_name);
       if (file.startsWith("..")) {
         continue;
       }

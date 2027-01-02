@@ -110,9 +110,10 @@ FILTER_SCRIPTS = (
 )
 JOB_SCRIPTS = {
     "format": ("script/check-crate-sizes",),
+    "clippy": ("script/check-code-rules", *FILTER_SCRIPTS),
     "clippy-macos": ("script/clippy-for-macos", "script/check-code-rules", *FILTER_SCRIPTS),
     "dylint": ("script/install-dylint", "script/lint-own-rules", *FILTER_SCRIPTS),
-    "lint-tests": ("script/install-dylint",),
+    "lint-tests": ("script/install-dylint", "script/check-code-rules", *FILTER_SCRIPTS),
 }
 # What the job "format" runs and tests: the checks of the hooks of the coding agents.
 HOOK_PREFIXES = (

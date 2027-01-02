@@ -122,6 +122,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: ${{ env.FETCH_DEPTH }}
+          filter: ${{ env.FETCH_FILTER }}
           persist-credentials: false
 
       - name: Set up Rust
@@ -139,7 +141,7 @@ jobs:
       # The workspace lints in Cargo.toml only hold if something checks them.
       - name: Run clippy
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
-        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
+        run: script/check-code-rules cargo clippy --locked --workspace
 
       - name: Install cargo-shear
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
@@ -209,6 +211,17 @@ jobs:
         run: |
           set -o pipefail
           cargo test 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
+
+      # They are a workspace of their own, which the run of Clippy over Flint doesn't see.
+      - name: Check the code rules in our lints
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.lint-tests }}
+        env:
+          COMPILER_ROOT: tooling/lints
+          OLD_WARNINGS_PASS: "true"
+        run: |
+          toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+          rustup component add clippy --toolchain "$toolchain"
+          script/check-code-rules cargo "+$toolchain" clippy --manifest-path tooling/lints/Cargo.toml
 
       - name: Failure summary
         if: always()
