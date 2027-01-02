@@ -31,7 +31,9 @@ impl Hasher for FxHasher {
         }
         if !rest.is_empty() {
             let mut word = [0u8; 8];
-            word[..rest.len()].copy_from_slice(rest);
+            if let Some(dst) = word.get_mut(..rest.len()) {
+                dst.copy_from_slice(rest);
+            }
             self.mix(u64::from_le_bytes(word));
         }
     }
@@ -83,6 +85,8 @@ pub struct IdTable<V: Copy + Default> {
     values: Vec<V>,
     shift: u32,
     len: usize,
+    /// Scratch for a value reference when the table is empty; never stored.
+    len_fallback: V,
 }
 
 const EMPTY_KEY: u64 = u64::MAX;
@@ -99,6 +103,7 @@ impl<V: Copy + Default> IdTable<V> {
             values: vec![V::default(); slots],
             shift: 64 - slots.trailing_zeros(),
             len: 0,
+            len_fallback: V::default(),
         }
     }
 
@@ -114,41 +119,50 @@ impl<V: Copy + Default> IdTable<V> {
     }
 
     #[inline]
-    fn slot(&self, key: u64) -> usize {
+    fn slot(&self, key: u64) -> Option<usize> {
+        if self.keys.is_empty() {
+            return None;
+        }
         let mask = self.keys.len() - 1;
-        let mut at = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize;
+        let mut at = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize & mask;
         loop {
-            let stored = self.keys[at];
+            let stored = self.keys.get(at).copied()?;
             if stored == key || stored == EMPTY_KEY {
-                return at;
+                return Some(at);
             }
-            at = (at + 1) & mask;
+            at = at.wrapping_add(1) & mask;
         }
     }
 
     /// Value stored at `key`.
     #[inline]
     pub fn get(&self, key: u64) -> Option<V> {
-        let at = self.slot(key);
-        (self.keys[at] == key).then(|| self.values[at])
+        let at = self.slot(key)?;
+        (self.keys.get(at) == Some(&key)).then(|| self.values.get(at).copied())?
     }
 
     /// Mutable value at `key`, inserting `V::default()` first when absent.
     /// The flag is true when the key was inserted.
     pub fn entry(&mut self, key: u64) -> (&mut V, bool) {
         debug_assert_ne!(key, EMPTY_KEY);
-        let mut at = self.slot(key);
-        let fresh = self.keys[at] != key;
-        if fresh {
-            if (self.len + 1) * 4 > self.keys.len() * 3 {
-                self.grow();
-                at = self.slot(key);
-            }
-            self.keys[at] = key;
-            self.values[at] = V::default();
+        self.grow_if_needed(key);
+        let Some(at) = self.slot(key) else {
+            // Only an empty table reaches this: there is nowhere to insert.
+            return (&mut self.len_fallback, true);
+        };
+        let fresh = self.keys.get(at).copied() != Some(key);
+        if fresh
+            && let (Some(key_slot), Some(value_slot)) =
+                (self.keys.get_mut(at), self.values.get_mut(at))
+        {
+            *key_slot = key;
+            *value_slot = V::default();
             self.len += 1;
         }
-        (&mut self.values[at], fresh)
+        match self.values.get_mut(at) {
+            Some(value) => (value, fresh),
+            None => (&mut self.len_fallback, fresh),
+        }
     }
 
     /// Every `(key, value)` pair, in slot order.
@@ -163,17 +177,36 @@ impl<V: Copy + Default> IdTable<V> {
     fn grow(&mut self) {
         let keys = std::mem::take(&mut self.keys);
         let values = std::mem::take(&mut self.values);
-        let slots = keys.len() * 2;
+        let slots = keys.len().saturating_mul(2).max(16);
         self.keys = vec![EMPTY_KEY; slots];
         self.values = vec![V::default(); slots];
         self.shift = 64 - slots.trailing_zeros();
         for (key, value) in keys.into_iter().zip(values) {
-            if key != EMPTY_KEY {
-                let at = self.slot(key);
-                self.keys[at] = key;
-                self.values[at] = value;
+            if key != EMPTY_KEY
+                && let Some(at) = self.slot(key)
+            {
+                if let Some(slot) = self.keys.get_mut(at) {
+                    *slot = key;
+                }
+                if let Some(slot) = self.values.get_mut(at) {
+                    *slot = value;
+                }
             }
         }
+    }
+
+    fn grow_if_needed(&mut self, key: u64) -> bool {
+        if self.keys.is_empty() {
+            self.grow();
+            return true;
+        }
+        if self.len.saturating_add(1).saturating_mul(4) > self.keys.len().saturating_mul(3)
+            && self.keys.get(self.slot(key).unwrap_or(usize::MAX)) != Some(&key)
+        {
+            self.grow();
+            return true;
+        }
+        false
     }
 }
 
@@ -197,8 +230,13 @@ impl Fenwick {
         let n = tree.len() - 1;
         for i in 1..=n {
             let parent = i + lowest_bit(i);
-            if parent <= n {
-                tree[parent] += tree[i];
+            let Some(value) = tree.get(i).copied() else {
+                continue;
+            };
+            if parent <= n
+                && let Some(slot) = tree.get_mut(parent)
+            {
+                *slot += value;
             }
         }
         Self { tree }
@@ -206,10 +244,16 @@ impl Fenwick {
 
     /// Add `delta` at index `i`.
     pub fn add(&mut self, i: usize, delta: f64) {
-        let mut j = i + 1;
+        let mut j = i.wrapping_add(1);
         while j < self.tree.len() {
-            self.tree[j] += delta;
-            j += lowest_bit(j);
+            if let Some(slot) = self.tree.get_mut(j) {
+                *slot += delta;
+            }
+            let step = lowest_bit(j);
+            if step == 0 {
+                break;
+            }
+            j = j.wrapping_add(step);
         }
     }
 
@@ -218,8 +262,12 @@ impl Fenwick {
         let mut sum = 0.0;
         let mut j = end;
         while j > 0 {
-            sum += self.tree[j];
-            j -= lowest_bit(j);
+            sum += self.tree.get(j).copied().unwrap_or(0.0);
+            let step = lowest_bit(j);
+            if step == 0 {
+                break;
+            }
+            j -= step;
         }
         sum
     }
@@ -248,11 +296,15 @@ impl MaxTree {
         let size = values.len().next_power_of_two().max(1);
         let mut best = vec![NO_LEAF; 2 * size];
         for i in 0..values.len() {
-            best[size + i] = i as u32;
+            if let Some(slot) = size.checked_add(i)
+                && let Some(cell) = best.get_mut(slot)
+            {
+                *cell = i as u32;
+            }
         }
         let mut tree = Self { values, size, best };
         for node in (1..size).rev() {
-            tree.best[node] = tree.pick(tree.best[2 * node], tree.best[2 * node + 1]);
+            tree.refresh(node);
         }
         tree
     }
@@ -265,26 +317,60 @@ impl MaxTree {
         if b == NO_LEAF {
             return a;
         }
-        if self.values[b as usize] > self.values[a as usize] {
-            b
-        } else {
-            a
+        let vb = self
+            .values
+            .get(b as usize)
+            .copied()
+            .unwrap_or(f32::NEG_INFINITY);
+        let va = self
+            .values
+            .get(a as usize)
+            .copied()
+            .unwrap_or(f32::NEG_INFINITY);
+        if vb > va { b } else { a }
+    }
+
+    fn refresh(&mut self, node: usize) {
+        let (Some(&left), Some(&right)) = (
+            self.best.get(node.saturating_mul(2)),
+            self.best.get(node.saturating_mul(2).saturating_add(1)),
+        ) else {
+            return;
+        };
+        let picked = self.pick(left, right);
+        if let Some(slot) = self.best.get_mut(node) {
+            *slot = picked;
         }
     }
 
     /// Set leaf `i` to `value`.
     pub fn set(&mut self, i: usize, value: f32) {
-        self.values[i] = value;
-        let mut node = usize::midpoint(i, self.size);
+        if let Some(slot) = self.values.get_mut(i) {
+            *slot = value;
+        } else {
+            return;
+        }
+        if self.size == 0 {
+            return;
+        }
+        let mut node = i.saturating_add(self.size);
         while node >= 1 {
-            self.best[node] = self.pick(self.best[2 * node], self.best[2 * node + 1]);
+            let current = node;
+            self.refresh(current);
+            if current == 1 {
+                break;
+            }
             node >>= 1;
         }
     }
 
     #[inline]
     fn key(&self, node: u32) -> f32 {
-        self.values[self.best[node as usize] as usize]
+        let leaf = self.best.get(node as usize).copied().unwrap_or(NO_LEAF);
+        self.values
+            .get(leaf as usize)
+            .copied()
+            .unwrap_or(f32::NEG_INFINITY)
     }
 
     /// Append up to `k` ids of `[lo, hi)` to `out`, best first: best-first
@@ -321,7 +407,7 @@ impl MaxTree {
     }
 
     fn push(&self, heap: &mut Vec<u32>, node: u32) {
-        if self.best[node as usize] == NO_LEAF {
+        if self.best.get(node as usize).copied().unwrap_or(NO_LEAF) == NO_LEAF {
             return;
         }
         let value = self.key(node);
@@ -329,39 +415,74 @@ impl MaxTree {
         heap.push(node);
         while i > 0 {
             let parent = (i - 1) / 2;
-            if self.key(heap[parent]) >= value {
+            let parent_key = heap
+                .get(parent)
+                .copied()
+                .map_or(f32::NEG_INFINITY, |n| self.key(n));
+            if parent_key >= value {
                 break;
             }
-            heap[i] = heap[parent];
+            let Some(&parent_node) = heap.get(parent) else {
+                break;
+            };
+            if let Some(slot) = heap.get_mut(i) {
+                *slot = parent_node;
+            }
             i = parent;
         }
-        heap[i] = node;
+        if let Some(slot) = heap.get_mut(i) {
+            *slot = node;
+        }
     }
 
     fn pop(&self, heap: &mut Vec<u32>) -> Option<u32> {
-        let top = *heap.first()?;
+        let top = heap.first().copied()?;
         let last = heap.pop()?;
         if heap.is_empty() {
             return Some(top);
         }
+        let at = self.sift_down(heap, last);
+        if let Some(slot) = heap.get_mut(at) {
+            *slot = last;
+        }
+        Some(top)
+    }
+
+    fn sift_down(&self, heap: &mut [u32], last: u32) -> usize {
         let value = self.key(last);
-        let mut i = 0;
+        let mut i: usize = 0;
         loop {
-            let mut child = 2 * i + 1;
+            let mut child = i.saturating_mul(2).saturating_add(1);
             if child >= heap.len() {
                 break;
             }
-            if child + 1 < heap.len() && self.key(heap[child + 1]) > self.key(heap[child]) {
+            if child + 1 < heap.len()
+                && heap.get(child + 1).copied().is_some_and(|n| {
+                    self.key(n)
+                        > heap
+                            .get(child)
+                            .copied()
+                            .map_or(f32::NEG_INFINITY, |c| self.key(c))
+                })
+            {
                 child += 1;
             }
-            if self.key(heap[child]) <= value {
+            let child_key = heap
+                .get(child)
+                .copied()
+                .map_or(f32::NEG_INFINITY, |n| self.key(n));
+            if child_key <= value {
                 break;
             }
-            heap[i] = heap[child];
+            let Some(&child_node) = heap.get(child) else {
+                break;
+            };
+            if let Some(slot) = heap.get_mut(i) {
+                *slot = child_node;
+            }
             i = child;
         }
-        heap[i] = last;
-        Some(top)
+        i
     }
 
     /// Heap bytes held by the tree.
@@ -390,12 +511,23 @@ impl Followers {
         self.ids.partition_point(|&x| x < id)
     }
 
+    /// Restore the parallel rows after a corrupt restore dropped counts.
+    fn rebalanced(&mut self) {
+        if self.counts.len() < self.ids.len() {
+            self.counts.resize(self.ids.len(), 0.0);
+            self.total = self.counts.iter().map(|&c| f64::from(c)).sum();
+        }
+    }
+
     /// Add `weight` to `id`; true when `id` is a new follower.
     pub fn add(&mut self, id: u32, weight: f32) -> bool {
+        self.rebalanced();
         let at = self.lower_bound(id);
         self.total += f64::from(weight);
         if self.ids.get(at) == Some(&id) {
-            self.counts[at] += weight;
+            if let Some(slot) = self.counts.get_mut(at) {
+                *slot += weight;
+            }
             false
         } else {
             self.ids.insert(at, id);
@@ -409,7 +541,7 @@ impl Followers {
     pub fn count(&self, id: u32) -> f32 {
         let at = self.lower_bound(id);
         if self.ids.get(at) == Some(&id) {
-            self.counts[at]
+            self.counts.get(at).copied().unwrap_or(0.0)
         } else {
             0.0
         }
@@ -417,10 +549,14 @@ impl Followers {
 
     /// Drop `id` from the list.
     pub fn remove(&mut self, id: u32) {
+        self.rebalanced();
         let at = self.lower_bound(id);
         if self.ids.get(at) == Some(&id) {
             self.ids.remove(at);
-            self.total -= f64::from(self.counts.remove(at));
+            if at < self.counts.len() {
+                let count = self.counts.remove(at);
+                self.total -= f64::from(count);
+            }
         }
     }
 
