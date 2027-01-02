@@ -237,7 +237,7 @@ Frames are counted because one more redraw can cost less than 10%. The count is 
 2. Put it into `tests/frames.rs`.
 3. Say in the pull request what the additional frames are for, or which ones are gone.
 
-The scenarios run with reduced motion, so the cost of animations is not checked. How many frames the caret moves for after a typed character has its own test in `crates/editor/src/cursor_animation.rs`.
+The scenarios run with reduced motion, so the cost of animations is not checked. How many frames the caret moves for after a typed character has its own test in `crates/cursor_animation/src/cursor_animation.rs`.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the checks of memory and frames work:
 

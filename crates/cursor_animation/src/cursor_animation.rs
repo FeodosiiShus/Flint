@@ -1,6 +1,9 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1371 lines")
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
 )]
 // Cursor animation physics adapted from vscode-neovide-cursor:
 // https://github.com/LengineerC/vscode-neovide-cursor
@@ -12,6 +15,9 @@
 use collections::HashMap;
 use gpui::{Bounds, Pixels, Point, point, px};
 use std::time::{Duration, Instant};
+
+mod cursor_geometry;
+use cursor_geometry::*;
 
 const MAX_FRAME_DURATION: Duration = Duration::from_millis(33);
 const SPRING_RESET_EPSILON: f32 = 0.001;
@@ -29,13 +35,30 @@ const SHORT_ANIMATION_LENGTH_SECONDS: f32 = 0.05;
 const TRAIL_SIZE: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LogicalCursorPosition {
+pub struct LogicalCursorPosition {
     pub row: u32,
     pub column: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CursorViewport {
+pub struct CursorViewportLayout {
+    pub content_origin: Point<Pixels>,
+    pub text_bounds: Bounds<Pixels>,
+    pub scroll_position: Point<f64>,
+    pub scroll_pixel_position: Point<f64>,
+    pub line_height: Pixels,
+    pub em_advance: Pixels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CursorAnimationFrame {
+    pub logical_position: LogicalCursorPosition,
+    pub target_bounds: Bounds<Pixels>,
+    pub viewport: CursorViewport,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CursorViewport {
     content_origin: Point<Pixels>,
     text_bounds: Bounds<Pixels>,
     scroll_position: Point<f64>,
@@ -63,6 +86,17 @@ impl CursorViewport {
         }
     }
 
+    pub fn from_layout(layout: CursorViewportLayout) -> Self {
+        Self::new(
+            layout.content_origin,
+            layout.text_bounds,
+            layout.scroll_position,
+            layout.scroll_pixel_position,
+            layout.line_height,
+            layout.em_advance,
+        )
+    }
+
     fn is_finite(self) -> bool {
         f32::from(self.content_origin.x).is_finite()
             && f32::from(self.content_origin.y).is_finite()
@@ -83,99 +117,6 @@ impl CursorViewport {
             && self.text_bounds == other.text_bounds
             && self.line_height == other.line_height
             && self.em_advance == other.em_advance
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct AnimationPoint {
-    x: f32,
-    y: f32,
-}
-
-impl AnimationPoint {
-    fn length(self) -> f32 {
-        self.x.hypot(self.y)
-    }
-
-    fn normalized(self) -> Self {
-        let length = self.length();
-        if length == 0.0 || !length.is_finite() {
-            return Self::default();
-        }
-
-        Self {
-            x: self.x / length,
-            y: self.y / length,
-        }
-    }
-
-    fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-}
-
-impl std::ops::Add for AnimationPoint {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self {
-            x: self.x + other.x,
-            y: self.y + other.y,
-        }
-    }
-}
-
-impl std::ops::Sub for AnimationPoint {
-    type Output = Self;
-
-    fn sub(self, other: Self) -> Self {
-        Self {
-            x: self.x - other.x,
-            y: self.y - other.y,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CursorGeometry {
-    origin: AnimationPoint,
-    width: f32,
-    height: f32,
-}
-
-impl CursorGeometry {
-    fn from_bounds(bounds: Bounds<Pixels>) -> Self {
-        Self {
-            origin: AnimationPoint {
-                x: bounds.origin.x.into(),
-                y: bounds.origin.y.into(),
-            },
-            width: bounds.size.width.into(),
-            height: bounds.size.height.into(),
-        }
-    }
-
-    fn center(self) -> AnimationPoint {
-        AnimationPoint {
-            x: self.origin.x + self.width / 2.0,
-            y: self.origin.y + self.height / 2.0,
-        }
-    }
-
-    fn is_finite(self) -> bool {
-        self.origin.is_finite()
-            && self.width.is_finite()
-            && self.height.is_finite()
-            && self.width > 0.0
-            && self.height > 0.0
-    }
-
-    fn has_same_size(self, other: Self) -> bool {
-        nearly_equal(self.width, other.width) && nearly_equal(self.height, other.height)
-    }
-
-    fn has_same_origin(self, other: Self) -> bool {
-        nearly_equal(self.origin.x, other.origin.x) && nearly_equal(self.origin.y, other.origin.y)
     }
 }
 
@@ -345,14 +286,14 @@ pub(crate) struct CursorAnimationState {
 }
 
 #[derive(Default)]
-pub(crate) struct CursorAnimationStates {
+pub struct CursorAnimationStates {
     states: HashMap<usize, CursorAnimationState>,
     newest_selection_id: Option<usize>,
     newest_state: Option<CursorAnimationState>,
 }
 
 impl CursorAnimationStates {
-    pub(crate) fn reconcile_newest_selection(&mut self, newest_selection_id: Option<usize>) {
+    pub fn reconcile_newest_selection(&mut self, newest_selection_id: Option<usize>) {
         // Mouse selection begins with a fresh pending selection id. Seed that id from an
         // independent snapshot of the previous newest cursor's geometry and velocity. The
         // snapshot survives selection replacement and visibility filtering, so click animation
@@ -374,12 +315,27 @@ impl CursorAnimationStates {
         self.newest_selection_id = newest_selection_id;
     }
 
-    pub(crate) fn capture_newest_state(&mut self) {
+    pub fn capture_newest_state(&mut self) {
         if let Some(newest_selection_id) = self.newest_selection_id
             && let Some(state) = self.states.get(&newest_selection_id)
         {
             self.newest_state = Some(state.clone());
         }
+    }
+
+    pub fn update_selection(
+        &mut self,
+        selection_id: usize,
+        frame: CursorAnimationFrame,
+        now: Instant,
+    ) -> Option<[Point<Pixels>; 4]> {
+        self.update(
+            selection_id,
+            frame.logical_position,
+            frame.target_bounds,
+            frame.viewport,
+            now,
+        )
     }
 
     pub(crate) fn update(
@@ -398,22 +354,21 @@ impl CursorAnimationStates {
         )
     }
 
-    pub(crate) fn remove(&mut self, selection_id: usize) {
+    pub fn remove(&mut self, selection_id: usize) {
         self.states.remove(&selection_id);
     }
 
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
         self.states.retain(|selection_id, _| keep(*selection_id));
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.states.clear();
         self.newest_selection_id = None;
         self.newest_state = None;
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_active_animation(&self) -> bool {
+    pub fn has_active_animation(&self) -> bool {
         self.states.values().any(|state| state.active)
     }
 }
@@ -598,11 +553,7 @@ impl CursorAnimationState {
     }
 }
 
-fn nearly_equal(left: f32, right: f32) -> bool {
-    (left - right).abs() <= GEOMETRY_EPSILON
-}
-
-pub(crate) fn animated_corners_overlap_target(
+pub fn animated_corners_overlap_target(
     target_bounds: Bounds<Pixels>,
     corners: &[Point<Pixels>; 4],
 ) -> bool {

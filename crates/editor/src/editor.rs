@@ -75,7 +75,6 @@ mod columnar_selection;
 mod completion_word_tests;
 mod completions;
 mod config;
-mod cursor_animation;
 mod diagnostics;
 #[cfg(test)]
 mod editor_block_comment_tests;

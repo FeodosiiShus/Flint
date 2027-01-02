@@ -41,7 +41,6 @@ use crate::{
     code_context_menus::{CodeActionsMenu, MENU_ASIDE_MAX_WIDTH, MENU_ASIDE_MIN_WIDTH, MENU_GAP},
     code_lens::{CODE_VISION_GAP, CodeVisionStyle, render_code_vision_line},
     column_pixels,
-    cursor_animation::{CursorViewport, LogicalCursorPosition, animated_corners_overlap_target},
     display_map::{
         Block, BlockContext, BlockStyle, ChunkRendererId, DisplaySnapshot, EditorMargins,
         HighlightKey, HighlightedChunk, ToDisplayPoint,
@@ -63,6 +62,7 @@ use crate::{
 };
 use buffer_diff::{DiffHunkStatus, DiffHunkStatusKind};
 use collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use cursor_animation::*;
 use git::{Oid, blame::BlameEntry, commit::ParsedCommitMessage};
 use gpui::{
     Action, Along, AnyElement, App, AppContext, AvailableSpace, Axis as ScrollbarAxis, BorderStyle,
@@ -1152,21 +1152,21 @@ impl EditorElement {
             let animation_enabled = animation_settings.enabled && !cx.reduce_motion();
             let animation_context = animation_enabled.then(|| {
                 (
-                    CursorViewport::new(
+                    CursorViewport::from_layout(CursorViewportLayout {
                         content_origin,
-                        text_hitbox.bounds,
+                        text_bounds: text_hitbox.bounds,
                         scroll_position,
                         scroll_pixel_position,
                         line_height,
                         em_advance,
-                    ),
+                    }),
                     Instant::now(),
                 )
             });
 
             if animation_enabled {
                 let newest_animation_selection_id = if editor.leader_id.is_none()
-                    && cursor_shape_supports_cursor_animation(editor.cursor_shape)
+                    && selection_edges::cursor_shape_supports_cursor_animation(editor.cursor_shape)
                 {
                     Some(editor.selections.newest_anchor().id)
                 } else {
@@ -1328,20 +1328,24 @@ impl EditorElement {
                     });
                     cursor.layout(content_origin, cursor_name, window, cx);
                     if selection.is_local
-                        && cursor_shape_supports_cursor_animation(selection.cursor_shape)
+                        && selection_edges::cursor_shape_supports_cursor_animation(
+                            selection.cursor_shape,
+                        )
                     {
                         if let Some((cursor_viewport, animation_now)) = animation_context {
                             handled_animation_cursors.insert(selection.id);
                             let target_bounds =
                                 window.pixel_snap_bounds(cursor.bounds(content_origin));
-                            cursor.animated_corners = editor.cursor_animations.update(
+                            cursor.animated_corners = editor.cursor_animations.update_selection(
                                 selection.id,
-                                LogicalCursorPosition {
-                                    row: cursor_position.row().0,
-                                    column: cursor_position.column(),
+                                CursorAnimationFrame {
+                                    logical_position: LogicalCursorPosition {
+                                        row: cursor_position.row().0,
+                                        column: cursor_position.column(),
+                                    },
+                                    target_bounds,
+                                    viewport: cursor_viewport,
                                 },
-                                target_bounds,
-                                cursor_viewport,
                                 animation_now,
                             );
                             request_animation_frame |= cursor.animated_corners.is_some();
@@ -10723,10 +10727,6 @@ impl CursorLayout {
     }
 }
 
-fn cursor_shape_supports_cursor_animation(shape: CursorShape) -> bool {
-    matches!(shape, CursorShape::Bar | CursorShape::Block)
-}
-
 enum CursorPopoverType {
     CodeContextMenu,
 }
@@ -13179,12 +13179,18 @@ mod tests {
 
     #[test]
     fn cursor_animation_supports_bar_and_block_shapes() {
-        assert!(cursor_shape_supports_cursor_animation(CursorShape::Bar));
-        assert!(cursor_shape_supports_cursor_animation(CursorShape::Block));
-        assert!(!cursor_shape_supports_cursor_animation(
+        assert!(selection_edges::cursor_shape_supports_cursor_animation(
+            CursorShape::Bar
+        ));
+        assert!(selection_edges::cursor_shape_supports_cursor_animation(
+            CursorShape::Block
+        ));
+        assert!(!selection_edges::cursor_shape_supports_cursor_animation(
             CursorShape::Underline
         ));
-        assert!(!cursor_shape_supports_cursor_animation(CursorShape::Hollow));
+        assert!(!selection_edges::cursor_shape_supports_cursor_animation(
+            CursorShape::Hollow
+        ));
     }
 
     #[test]

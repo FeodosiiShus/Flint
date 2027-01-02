@@ -231,7 +231,7 @@ path = "crates/editor/src/completions.rs"
 max_lines = 1481
 
 [[rules]]
-path = "crates/editor/src/cursor_animation.rs"
+path = "crates/cursor_animation/src/cursor_animation.rs"
 max_lines = 1371
 
 [[rules]]

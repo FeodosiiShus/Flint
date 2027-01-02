@@ -1,6 +1,11 @@
 use super::LineWithInvisibles;
+use crate::CursorShape;
 use gpui::{Bounds, Hsla, Pixels, Window, point, px};
 use std::cmp::Ordering;
+
+pub(super) fn cursor_shape_supports_cursor_animation(shape: CursorShape) -> bool {
+    matches!(shape, CursorShape::Bar | CursorShape::Block)
+}
 
 impl LineWithInvisibles {
     /// The painted edges of a same-row selection `[start, end)` on this line:
