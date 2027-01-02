@@ -434,6 +434,13 @@ class AgentTaskTest(unittest.TestCase):
         if "WITNESS_GIT" in settings:
             (tools / "git").write_text(WITNESS + f'exec {shutil.which("git")} "$@"\n')
             (tools / "git").chmod(0o755)
+        if "DYLINT_BUILD" in settings:
+            (root / "dylint/target").mkdir(parents=True)
+            settings["DYLINT_BUILD"] = str(root / "dylint")
+            if not settings.pop("WITHOUT_DYLINT", False):
+                for tool in ("cargo-dylint", "dylint-link"):
+                    (tools / tool).write_text("#!/bin/sh\n")
+                    (tools / tool).chmod(0o755)
         if "CLIPPY_BUILD" in settings:
             (root / "clippy/target").mkdir(parents=True)
             settings["CLIPPY_BUILD"] = str(root / "clippy")
@@ -464,7 +471,7 @@ class AgentTaskTest(unittest.TestCase):
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
         # A session of the pipeline runs this test with the settings of its own job.
-        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
+        its_own = ("CLIPPY_BUILD", "DYLINT_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
         # The loop is the same with both programs, so its tests take the one that needs nothing beside it.
         settings.setdefault("HARNESS", "claude")
         settings.setdefault("ANTHROPIC_AUTH_TOKEN", "the key")
@@ -818,6 +825,26 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(stages, f"write {WHOLE} fix fix review fix fix review fix fix review".split(), result.stderr)
         self.assertEqual(self.left["verdict"], "FAIL\n")
         self.assertEqual(len(self.candidates), 1, "the same code isn't a new candidate")
+
+    def test_what_our_lints_find_goes_back_to_the_writer_before_ci_gets_the_code(self):
+        # Stands in for the script of the job "Dylint", as the repository has it.
+        lints = """#!/usr/bin/env bash
+test "$*" = "--all-targets -p editor" || { echo "error: asked for $*"; exit 1; }
+if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs:1: lost_error: thrown away 🙂\\n\\n'; exit 1; fi
+"""
+        start = {"script/lint-own-rules": lints, "script/ci-source-times": "#!/bin/sh\n", "crates/editor/save.rs": "fn save() {}\n"}
+        writes = "echo 'fn save() { lost }' > crates/editor/save.rs; echo done > code"
+        fix = "echo 'fn save() { kept }' > crates/editor/save.rs"
+        arguments = {"start": start, "FAKE_WRITES": writes, "FAKE_FIXES": 'echo "$prompt" >> "$FAKE_STAGES.message"\n' + fix,
+                     "FAKE_CI": "success success", "DYLINT_BUILD": "a build"}
+        result, stages, _ = self.run_task(**arguments)
+        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+        self.assertIn("lost_error: thrown away 🙂", self.received)
+        self.assertEqual(["lost }" in patch for patch in self.candidates], [False], "CI never got the code with the finding")
+        # Without the tool CI gets the code, and the notes say that nothing was looked at here.
+        result, stages, _ = self.run_task(**arguments, WITHOUT_DYLINT=True)
+        self.assertIn("lost }", self.candidates[0], result.stderr)
+        self.assertIn("Our lints could not run", self.left["history.md"])
 
     def test_ci_gets_no_code_that_the_fast_checks_reject_and_says_nothing_about_it(self):
         # CI answers for the first candidate only while the next code is written, and that is rejected here.
