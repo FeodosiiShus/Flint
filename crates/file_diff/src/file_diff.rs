@@ -1,3 +1,12 @@
+//! A text loaded for the inspector, normalized and ready to diff.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
 use std::{
     ops::Range,
     path::{Path, PathBuf},
@@ -18,13 +27,13 @@ use util::{
     rel_path::{RelPath, RelPathBuf},
 };
 
-pub(super) struct NormalizedText {
+pub struct NormalizedText {
     line_ending: LineEnding,
     rope: Rope,
 }
 
 impl NormalizedText {
-    pub(super) fn new(mut text: String) -> Self {
+    pub fn new(mut text: String) -> Self {
         let line_ending = LineEnding::detect(&text);
         LineEnding::normalize(&mut text);
         Self {
@@ -43,22 +52,42 @@ impl NormalizedText {
     }
 }
 
+/// Where the text is shown: its path, the path it came from, and the session folder.
+pub struct DiffPath<'a> {
+    pub path: &'a Path,
+    pub renamed_from: Option<&'a Path>,
+    pub directory: &'a Path,
+}
+
+impl<'a> DiffPath<'a> {
+    pub fn new(path: &'a Path, renamed_from: Option<&'a Path>, directory: &'a Path) -> Self {
+        Self {
+            path,
+            renamed_from,
+            directory,
+        }
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct TextDiff {
-    pub(super) buffer: Entity<Buffer>,
-    pub(super) diff: Entity<BufferDiff>,
+pub struct TextDiff {
+    pub buffer: Entity<Buffer>,
+    pub diff: Entity<BufferDiff>,
 }
 
 impl TextDiff {
-    pub(super) fn new(
-        path: &Path,
-        renamed_from: Option<&Path>,
-        directory: &Path,
+    pub fn new(
+        location: DiffPath<'_>,
         text: NormalizedText,
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut App,
     ) -> (Self, Task<()>) {
-        let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, renamed_from, directory));
+        let path = location.path;
+        let file: Arc<dyn File> = Arc::new(DiffFile::for_path(
+            path,
+            location.renamed_from,
+            location.directory,
+        ));
         let buffer_languages = language_registry.clone();
         let buffer = cx.new(move |cx| {
             let text_buffer = text.into_buffer(cx);
@@ -73,31 +102,29 @@ impl TextDiff {
             BufferDiff::new(&snapshot.text, None, language_registry.clone(), cx)
         });
         let colors = load_language(
-            buffer.downgrade(),
-            diff.read(cx).base_text_buffer().downgrade(),
-            path.to_path_buf(),
+            LanguageBuffers {
+                buffer: buffer.downgrade(),
+                base_text_buffer: diff.read(cx).base_text_buffer().downgrade(),
+                path: path.to_path_buf(),
+            },
             language_registry,
             cx,
         );
         (Self { buffer, diff }, colors)
     }
 
-    pub(super) fn set_base_text(&self, base_text: Option<Arc<str>>, cx: &mut App) -> Task<()> {
+    pub fn set_base_text(&self, base_text: Option<Arc<str>>, cx: &mut App) -> Task<()> {
         let buffer = self.buffer.read(cx).snapshot().text;
         self.diff
             .update(cx, |diff, cx| diff.set_base_text(base_text, buffer, cx))
     }
 
-    pub(super) fn has_text(&self, text: &str, cx: &App) -> bool {
+    pub fn has_text(&self, text: &str, cx: &App) -> bool {
         let rope = self.buffer.read(cx).as_rope();
         rope.len() == text.len() && rope.starts_with(text)
     }
 
-    pub(super) fn set_text(
-        &self,
-        text: impl AsRef<str> + Send + 'static,
-        cx: &mut App,
-    ) -> Task<()> {
+    pub fn set_text(&self, text: impl AsRef<str> + Send + 'static, cx: &mut App) -> Task<()> {
         let buffer = self.buffer.clone();
         let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx));
         cx.spawn(async move |cx| {
@@ -108,7 +135,7 @@ impl TextDiff {
         })
     }
 
-    pub(super) fn hunk_ranges(&self, cx: &App) -> Vec<Range<Point>> {
+    pub fn hunk_ranges(&self, cx: &App) -> Vec<Range<Point>> {
         let buffer = self.buffer.clone();
         let buffer = buffer.read(cx);
         let snapshot = buffer.snapshot();
@@ -166,12 +193,7 @@ fn folder_name(folder: &RelPath) -> &str {
     }
 }
 
-pub(super) fn relative_path(path: &Path, directory: &Path) -> Arc<RelPath> {
-    if let Ok(relative) = path.strip_prefix(directory)
-        && let Ok(relative) = RelPath::new(relative, PathStyle::local())
-    {
-        return Arc::from(&*relative);
-    }
+fn relative_path_components(path: &Path) -> RelPathBuf {
     let mut relative = RelPathBuf::new();
     for component in path.components() {
         let std::path::Component::Normal(part) = component else {
@@ -180,26 +202,43 @@ pub(super) fn relative_path(path: &Path, directory: &Path) -> Arc<RelPath> {
         let Some(part) = part.to_str() else {
             continue;
         };
-        if relative.push_component(part).is_err() {
-            continue;
-        }
+        relative.push_component(part).log_err();
     }
+    relative
+}
+
+pub fn relative_path(path: &Path, directory: &Path) -> Arc<RelPath> {
+    if let Ok(relative) = path.strip_prefix(directory)
+        && let Ok(relative) = RelPath::new(relative, PathStyle::local())
+    {
+        return Arc::from(&*relative);
+    }
+    let mut relative = relative_path_components(path);
     if relative.is_empty() {
         let name = DiffFile::name_of(path);
         if !name.is_empty() {
-            relative.push_component(&name).ok();
+            relative.push_component(&name).log_err();
         }
     }
     Arc::from(relative.as_rel_path())
 }
 
-fn load_language(
+struct LanguageBuffers {
     buffer: WeakEntity<Buffer>,
     base_text_buffer: WeakEntity<Buffer>,
     path: PathBuf,
+}
+
+fn load_language(
+    buffers: LanguageBuffers,
     language_registry: Option<Arc<LanguageRegistry>>,
     cx: &mut App,
 ) -> Task<()> {
+    let LanguageBuffers {
+        buffer,
+        base_text_buffer,
+        path,
+    } = buffers;
     let Some(registry) = language_registry else {
         return Task::ready(());
     };
@@ -215,37 +254,35 @@ fn load_language(
                 buffer.set_language_registry(registry.clone());
                 buffer.set_language_async(Some(language.clone()), cx);
             })
-            .ok();
+            .log_err();
         base_text_buffer
             .update(cx, |base_text_buffer, cx| {
                 base_text_buffer.set_language_registry(registry.clone());
                 base_text_buffer.set_language_async(Some(language), cx);
             })
-            .ok();
+            .log_err();
     })
 }
 
-pub(super) fn note_buffer(
-    path: &Path,
-    renamed_from: Option<&Path>,
-    directory: &Path,
-    text: String,
-    cx: &mut App,
-) -> Entity<Buffer> {
-    let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, renamed_from, directory));
+pub fn note_buffer(location: DiffPath<'_>, text: String, cx: &mut App) -> Entity<Buffer> {
+    let file: Arc<dyn File> = Arc::new(DiffFile::for_path(
+        location.path,
+        location.renamed_from,
+        location.directory,
+    ));
     cx.new(move |cx| {
         let text_buffer = NormalizedText::new(text).into_buffer(cx);
         Buffer::build(text_buffer, Some(file), Capability::ReadWrite, cx)
     })
 }
 
-pub(super) struct DiffFile {
+struct DiffFile {
     relative: Arc<RelPath>,
     absolute: PathBuf,
 }
 
 impl DiffFile {
-    pub(super) fn for_path(path: &Path, renamed_from: Option<&Path>, directory: &Path) -> Self {
+    fn for_path(path: &Path, renamed_from: Option<&Path>, directory: &Path) -> Self {
         Self {
             relative: match renamed_from {
                 Some(old_path) => renamed_relative_path(path, old_path, directory),

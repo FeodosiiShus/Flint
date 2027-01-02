@@ -1,4 +1,5 @@
 use super::changes_view::{InspectorPathMenu, extend_inspector_path_menu};
+use super::file_diff_sync::FileSync;
 use super::messages::message;
 use super::*;
 use editor::{
@@ -167,109 +168,18 @@ impl Inspector {
                 continue;
             };
             let path = tab.path.clone();
-            if tab.is_deleted {
-                let change = self
-                    .changes
-                    .iter()
-                    .find(|change| change.diff.path.as_path() == path.as_path());
-                let note = change.and_then(deleted_note);
-                let has_change = change.is_some();
-                if let Some(note) = note {
-                    let note = SharedString::from(note);
-                    let already =
-                        matches!(&tab.content, FileContent::Failed(error) if error == &note);
-                    if !already {
-                        self.set_content(&path, FileContent::Failed(note), cx);
-                    }
-                    continue;
+            let action = tab.sync_action(&self.changes);
+            match action {
+                FileSync::Nothing => {}
+                FileSync::Replace(content) => self.set_content(&path, content, cx),
+                FileSync::ReadAgain => self.read_file_again(&path, window, cx),
+                FileSync::ApplyPlace => self.apply_file_place(&path, window, cx),
+                FileSync::SyncDiff { base, revision } => {
+                    let Some(tab) = self.tabs.get_mut(index) else {
+                        continue;
+                    };
+                    tab.sync_diff(&self.changes, base, revision, window, cx);
                 }
-                if !has_change {
-                    let missing = SharedString::new_static("The file no longer exists.");
-                    let already = matches!(
-                        &tab.content,
-                        FileContent::Failed(error) if error == &missing
-                    );
-                    if !already {
-                        self.set_content(&path, FileContent::Failed(missing), cx);
-                    }
-                    continue;
-                }
-                if !matches!(
-                    &tab.content,
-                    FileContent::Loaded { .. } | FileContent::Loading
-                ) {
-                    self.read_file_again(&path, window, cx);
-                    continue;
-                }
-            }
-            let Some(tab) = self.tabs.get(index) else {
-                continue;
-            };
-            let FileContent::Loaded { text_diff, editor } = &tab.content else {
-                continue;
-            };
-            let base = desired_file_base(&self.changes, &path)
-                .or_else(|| tab.synced_base.clone())
-                .unwrap_or(FileTabBase::Text);
-            let revision = tab.text_revision;
-            if tab.synced_base.as_ref() == Some(&base) && tab.synced_text == revision {
-                if tab.place.is_some() {
-                    self.apply_file_place(&path, window, cx);
-                }
-                continue;
-            }
-            let has_entry = self
-                .changes
-                .iter()
-                .any(|change| change.diff.path.as_path() == path.as_path());
-            let buffer = text_diff.buffer.clone();
-            let base_text = base_text(&base, &buffer, cx);
-            let editor_id = editor.entity_id();
-            let editor_handle = editor.downgrade();
-            let editor = editor.clone();
-            if has_entry {
-                let multibuffer = editor.read(cx).rhs_editor().read(cx).buffer().clone();
-                let buffer_id = buffer.read(cx).remote_id();
-                let diff = text_diff.diff.clone();
-                multibuffer.update(cx, |multibuffer, cx| {
-                    if multibuffer.diff_for(buffer_id).is_none() {
-                        multibuffer.add_diff(diff, cx);
-                    }
-                });
-            }
-            let set_base = text_diff.set_base_text(base_text, cx);
-            let task = cx.spawn_in(window, {
-                let path = path.clone();
-                async move |this, cx| {
-                    set_base.await;
-                    this.update_in(cx, |this, window, cx| {
-                        let Some(index) = this.tabs.iter().position(|tab| tab.path == path) else {
-                            return;
-                        };
-                        let same_editor = match &this.tabs[index].content {
-                            FileContent::Loaded { editor, .. } => editor.entity_id() == editor_id,
-                            FileContent::Loading
-                            | FileContent::Image(_)
-                            | FileContent::Video(_)
-                            | FileContent::Failed(_) => false,
-                        };
-                        if !same_editor {
-                            return;
-                        }
-                        this.tabs[index].synced_base = Some(base.clone());
-                        this.tabs[index].synced_text = revision;
-                        if let Some(editor) = editor_handle.upgrade() {
-                            editor.update(cx, |editor, cx| editor.update_split(window, cx));
-                            let inspector = cx.weak_entity();
-                            configure_file_editor_sides(&editor, &path, inspector, cx);
-                        }
-                        this.apply_file_place(&path, window, cx);
-                    })
-                    .log_err();
-                }
-            });
-            if let Some(tab) = self.tabs.get_mut(index) {
-                tab._diff_sync = task;
             }
         }
     }

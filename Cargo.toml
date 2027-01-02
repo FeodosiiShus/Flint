@@ -29,6 +29,7 @@ members = [
     "crates/extensions_ui",
     "crates/feature_flags",
     "crates/file_content",
+    "crates/file_diff",
     "crates/file_finder",
     "crates/file_icons",
     "crates/fs",
@@ -185,6 +186,7 @@ extension_host = { path = "crates/extension_host" }
 extensions_ui = { path = "crates/extensions_ui" }
 feature_flags = { path = "crates/feature_flags" }
 file_content = { path = "crates/file_content" }
+file_diff = { path = "crates/file_diff" }
 file_finder = { path = "crates/file_finder" }
 file_icons = { path = "crates/file_icons" }
 fs = { path = "crates/fs" }

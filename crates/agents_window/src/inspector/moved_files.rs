@@ -97,7 +97,7 @@ impl Inspector {
             self.read_file_again(moved_to, window, cx);
         } else if let Some(tab) = self.tabs.get_mut(index) {
             tab.path = moved_to.to_path_buf();
-            tab.identity = Some(identity);
+            tab.disk.set_identity(Some(identity));
             if let FileContent::Loaded { text_diff, .. } = &tab.content
                 && path.extension() != moved_to.extension()
             {

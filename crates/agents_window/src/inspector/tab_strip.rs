@@ -197,7 +197,7 @@ fn file_tabs(args: FileTabsArgs<'_>, cx: &mut Context<Inspector>) -> Vec<PillTab
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| tab.path.to_string_lossy().into_owned()),
             );
-            let is_deleted = tab.is_deleted;
+            let is_deleted = tab.disk.is_deleted();
             let change_color = change_colors.get(index).copied().flatten();
             let open_path = tab.path.clone();
             let close_path = tab.path.clone();
