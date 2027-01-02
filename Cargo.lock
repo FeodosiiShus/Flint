@@ -3416,6 +3416,7 @@ dependencies = [
  "rope",
  "rpc",
  "schemars 1.2.3",
+ "search_query",
  "semver",
  "serde",
  "serde_json",
@@ -6526,6 +6527,7 @@ dependencies = [
  "project",
  "proto",
  "release_channel",
+ "search_query",
  "semver",
  "serde_json",
  "settings",
@@ -10018,7 +10020,6 @@ dependencies = [
 name = "project"
 version = "0.1.0"
 dependencies = [
- "aho-corasick",
  "anyhow",
  "askpass",
  "async-channel 2.5.0",
@@ -10032,7 +10033,6 @@ dependencies = [
  "collections",
  "dap",
  "encoding_rs",
- "fancy-regex",
  "file_content",
  "fs",
  "futures",
@@ -10063,6 +10063,7 @@ dependencies = [
  "release_channel",
  "rpc",
  "schemars 1.2.3",
+ "search_query",
  "semver",
  "serde",
  "serde_json",
@@ -11306,6 +11307,7 @@ dependencies = [
  "project",
  "proto",
  "regex",
+ "search_query",
  "serde_json",
  "settings",
  "smol",
@@ -11347,6 +11349,7 @@ dependencies = [
  "project_symbols",
  "release_channel",
  "search",
+ "search_query",
  "semver",
  "serde_json",
  "settings",
@@ -11356,6 +11359,24 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "search_query"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "client",
+ "fancy-regex",
+ "gpui",
+ "itertools 0.14.0",
+ "language",
+ "log",
+ "regex",
+ "smol",
+ "text",
+ "util",
 ]
 
 [[package]]
@@ -12567,6 +12588,7 @@ dependencies = [
  "project",
  "regex",
  "schemars 1.2.3",
+ "search_query",
  "serde",
  "serde_json",
  "settings",
@@ -15628,6 +15650,7 @@ dependencies = [
  "proptest-derive",
  "release_channel",
  "schemars 1.2.3",
+ "search_query",
  "serde",
  "serde_json",
  "session",

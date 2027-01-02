@@ -16,8 +16,9 @@ use worktree::{Entry, EntryKind, Snapshot, Worktree, WorktreeSettings};
 
 use crate::{
     Project, ProjectEntryId, ProjectPath, project_search::PathInclusionMatcher,
-    search::SearchQuery, worktree_store::WorktreePaths,
+    worktree_store::WorktreePaths,
 };
+use search_query::SearchQuery;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {

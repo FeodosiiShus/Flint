@@ -1,11 +1,18 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1037 lines")
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
 )]
 pub mod detect;
+mod glob_patterns;
+#[cfg(any(test, feature = "test-support"))]
+pub use detect::CLEARED_BLOCKS;
+pub use detect::DetectBuffers;
+pub use glob_patterns::split_glob_patterns;
 #[cfg(test)]
-pub(crate) use detect::CLEARED_BLOCKS;
-pub(crate) use detect::DetectBuffers;
+mod search_query_tests;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use anyhow::Result;
@@ -403,7 +410,7 @@ impl SearchQuery {
     }
 
     /// Like [`Self::detect`], but without allocating and clearing memory again for every file.
-    pub(crate) async fn detect_with_buffers(
+    pub async fn detect_with_buffers(
         &self,
         reader: &mut (dyn Read + Send),
         buffers: &mut DetectBuffers,
@@ -417,38 +424,8 @@ impl SearchQuery {
             Self::Text { search, .. } if !query_str.contains('\n') => {
                 detect::detect_single_line(search, reader, buffers).await
             }
-            Self::Text { search, .. } => {
-                let mut text = detect::read_to_string(reader).await?;
-                text::LineEnding::normalize(&mut text);
-                if search.is_match(&text) {
-                    Ok(Some(MatchPositionHint::default()))
-                } else {
-                    Ok(None)
-                }
-            }
-            Self::Regex {
-                regex,
-                case_sensitive,
-                ..
-            } => {
-                let mut text = detect::read_to_string(reader).await?;
-                text::LineEnding::normalize(&mut text);
-                let found = match regex.find(&text) {
-                    Err(error) if is_backtrack_limit_error(&error) => {
-                        raise_backtrack_limit(regex, *case_sensitive, text.len())?
-                            .find(&text)
-                            .inspect_err(|error| {
-                                self.give_up("Skipped a file in a regex search", error)
-                            })
-                    }
-                    result => result,
-                };
-                if let Some(m) = found? {
-                    Ok(Some(MatchPositionHint::ByteOffset(m.start())))
-                } else {
-                    Ok(None)
-                }
-            }
+            Self::Text { search, .. } => detect_multiline_text(search, reader).await,
+            Self::Regex { regex, .. } => detect_regex(self, regex, reader).await,
         }
     }
     /// Returns the replacement text for this `SearchQuery`.
@@ -694,7 +671,7 @@ impl SearchQuery {
     }
 
     pub fn buffers(&self) -> Option<&Vec<Entity<Buffer>>> {
-        self.as_inner().buffers.as_ref()
+        self.as_inner().buffers().as_ref()
     }
 
     pub fn is_opened_only(&self) -> bool {
@@ -735,34 +712,68 @@ impl SearchQuery {
         if self.as_str().is_empty() {
             return Vec::new();
         }
-
-        let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
-
-        let mut matches = Vec::new();
         match self {
             Self::Text {
                 search, whole_word, ..
-            } => {
-                for mat in search.find_iter(text.as_bytes()) {
-                    if *whole_word {
-                        let prev_char = text.get(..mat.start()).and_then(|s| s.chars().last());
-                        let next_char = text.get(mat.end()..).and_then(|s| s.chars().next());
-                        if prev_char.is_some_and(&is_word_char)
-                            || next_char.is_some_and(&is_word_char)
-                        {
-                            continue;
-                        }
-                    }
-                    matches.push(mat.start()..mat.end());
-                }
-            }
-            Self::Regex { regex, .. } => {
-                for mat in regex.find_iter(text).flatten() {
-                    matches.push(mat.start()..mat.end());
-                }
-            }
+            } => search_text_matches(search, *whole_word, text),
+            Self::Regex { regex, .. } => regex
+                .find_iter(text)
+                .flatten()
+                .map(|mat| mat.start()..mat.end())
+                .collect(),
         }
-        matches
+    }
+}
+
+fn search_text_matches(search: &AhoCorasick, whole_word: bool, text: &str) -> Vec<Range<usize>> {
+    let mut matches = Vec::new();
+    for mat in search.find_iter(text.as_bytes()) {
+        if !whole_word || matches_whole_word(text, mat.start(), mat.end()) {
+            matches.push(mat.start()..mat.end());
+        }
+    }
+    matches
+}
+
+fn matches_whole_word(text: &str, start: usize, end: usize) -> bool {
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let prev_char = text.get(..start).and_then(|s| s.chars().last());
+    let next_char = text.get(end..).and_then(|s| s.chars().next());
+    !(prev_char.is_some_and(&is_word_char) || next_char.is_some_and(&is_word_char))
+}
+
+async fn detect_multiline_text(
+    search: &AhoCorasick,
+    reader: &mut (dyn Read + Send),
+) -> Result<Option<MatchPositionHint>> {
+    let mut text = detect::read_to_string(reader).await?;
+    text::LineEnding::normalize(&mut text);
+    if search.is_match(&text) {
+        Ok(Some(MatchPositionHint::default()))
+    } else {
+        Ok(None)
+    }
+}
+
+async fn detect_regex(
+    query: &SearchQuery,
+    regex: &Regex,
+    reader: &mut (dyn Read + Send),
+) -> Result<Option<MatchPositionHint>> {
+    let mut text = detect::read_to_string(reader).await?;
+    text::LineEnding::normalize(&mut text);
+    let found = match regex.find(&text) {
+        Err(error) if is_backtrack_limit_error(&error) => {
+            raise_backtrack_limit(regex, query.case_sensitive(), text.len())?
+                .find(&text)
+                .inspect_err(|error| query.give_up("Skipped a file in a regex search", error))
+        }
+        result => result,
+    };
+    if let Some(m) = found? {
+        Ok(Some(MatchPositionHint::ByteOffset(m.start())))
+    } else {
+        Ok(None)
     }
 }
 

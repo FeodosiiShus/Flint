@@ -107,6 +107,7 @@ members = [
     "crates/scheduler",
     "crates/search",
     "crates/search_everywhere",
+    "crates/search_query",
     "crates/session",
     "crates/settings",
     "crates/settings_content",
@@ -267,6 +268,7 @@ rpc = { path = "crates/rpc" }
 scheduler = { path = "crates/scheduler" }
 search = { path = "crates/search" }
 search_everywhere = { path = "crates/search_everywhere" }
+search_query = { path = "crates/search_query" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }

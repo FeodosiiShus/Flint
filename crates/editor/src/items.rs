@@ -41,13 +41,13 @@ use project::{
     File, Project, ProjectItem as _, ProjectPath,
     lsp_store::{FormatTrigger, LanguageServerShowDocumentRequest},
     project_settings::ProjectSettings,
-    search::SearchQuery,
 };
 use rope::TextSummary;
 use rpc::{
     ErrorCode, ErrorExt as _,
     proto::{self, update_view},
 };
+use search_query::SearchQuery;
 use settings::Settings;
 use std::{
     any::{Any, TypeId},
@@ -2089,7 +2089,7 @@ impl SearchableItem for Editor {
 
     fn find_matches(
         &mut self,
-        query: Arc<project::search::SearchQuery>,
+        query: Arc<search_query::SearchQuery>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Vec<Range<Anchor>>> {

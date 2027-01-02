@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{AppContext, TestAppContext};
-use project::search::{SearchQuery, SearchResult};
 use project::{FakeFs, Project, Search};
+use search_query::{SearchQuery, SearchResult};
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;

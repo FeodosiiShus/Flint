@@ -5,11 +5,12 @@ use std::sync::{
 
 use gpui::{App, Context, Entity, IntoElement, Task, Window, relative};
 use picker::Picker;
-use project::{Project, search::SearchResult};
+use project::Project;
 use search::{
     SearchOptions,
     text_finder::{SearchMatch, process_search_result},
 };
+use search_query::SearchResult;
 use ui::prelude::*;
 use util::{ResultExt, paths::PathMatcher, rel_path::RelPath};
 

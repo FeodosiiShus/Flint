@@ -4,11 +4,8 @@ use crate::init_test;
 use fs::FakeFs;
 use gpui::{Entity, TestAppContext};
 use language::OffsetRangeExt as _;
-use project::{
-    Project, ProjectEntryId,
-    project_search::PathInclusionMatcher,
-    search::{SearchQuery, SearchResult},
-};
+use project::{Project, ProjectEntryId, project_search::PathInclusionMatcher};
+use search_query::{SearchQuery, SearchResult};
 use serde_json::json;
 use settings::Settings;
 use util::{

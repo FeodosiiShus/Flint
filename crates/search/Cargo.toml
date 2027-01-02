@@ -42,6 +42,7 @@ picker.workspace = true
 picker_preview.workspace = true
 project.workspace = true
 regex.workspace = true
+search_query.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 smol.workspace = true

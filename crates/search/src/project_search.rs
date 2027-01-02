@@ -24,7 +24,7 @@ use editor::{
     multibuffer_context_lines,
     scroll::Autoscroll,
 };
-use futures::{StreamExt, stream::FuturesOrdered};
+use futures::StreamExt as _;
 use gpui::{
     Action, AnyElement, App, AsyncApp, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Global, InteractiveElement, IntoElement, KeyContext, ParentElement, Point, Render,
@@ -35,22 +35,16 @@ use itertools::Itertools;
 use language::{Buffer, Language};
 use menu::Confirm;
 use multi_buffer;
-use project::{
-    Project, ProjectPath, SearchResults,
-    search::{SearchInputKind, SearchQuery, SearchResult},
-    search_history::SearchHistoryCursor,
-};
+use project::{Project, ProjectPath, SearchResults, search_history::SearchHistoryCursor};
+use search_query::{SearchInputKind, SearchQuery, SearchResult};
 use settings::Settings;
+use std::sync::atomic::Ordering;
 use std::{
     any::{Any, TypeId},
     iter::Peekable,
     mem,
     ops::{Not, Range},
-    pin::pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 use text::OffsetRangeExt;
@@ -69,12 +63,11 @@ use workspace::{
 };
 
 mod bar;
-mod glob_patterns;
 mod landing;
 #[cfg(test)]
 mod layout_tests;
 
-use glob_patterns::split_glob_patterns;
+use search_query::split_glob_patterns;
 actions!(
     project_search,
     [
@@ -644,125 +637,159 @@ async fn consume_search_stream(
     project_search_turning_into_text_finder: Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) -> Option<SearchResults<SearchResult>> {
-    let reuse_excerpts = project_search
-        .read_with(cx, |project_search, _| project_search.reuses_excerpts)
+    let (reused_results, limit_reached) = drain_search_stream(
+        &project_search,
+        &search_results,
+        &project_search_turning_into_text_finder,
+        cx,
+    )
+    .await?;
+    if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
+        project_search_turning_into_text_finder.store(false, Ordering::Relaxed);
+        return finish_reused_search(&project_search, search_results, reused_results, cx).await;
+    }
+    finish_search(&project_search, reused_results, limit_reached, cx).await?;
+    None
+}
+
+async fn drain_search_stream(
+    project_search: &WeakEntity<ProjectSearch>,
+    search_results: &SearchResults<SearchResult>,
+    project_search_turning_into_text_finder: &AtomicBool,
+    cx: &mut AsyncApp,
+) -> Option<(Option<ReusedResults>, bool)> {
+    let mut reused_results = project_search
+        .read_with(cx, |project_search, cx| {
+            let reuses = project_search.reuses_excerpts;
+            reuses.then(|| ReusedResults::new(project_search, cx))
+        })
         .ok()?;
     // Note: is cancel safe
-    let mut matches = pin!(search_results.rx.clone().ready_chunks(1024));
-
+    let mut matches = std::pin::pin!(search_results.rx.clone().ready_chunks(1024));
     let mut limit_reached = false;
-    let mut reused_results = if reuse_excerpts {
-        Some(project_search.read_with(cx, ReusedResults::new).ok()?)
-    } else {
-        None
-    };
     while let Some(results) = matches.next().await {
-        let (buffers_with_ranges, has_reached_limit, search_activity) = cx
-            .background_executor()
-            .spawn(async move {
-                let mut limit_reached = false;
-                let mut search_activity = None;
-                let mut buffers_with_ranges = Vec::with_capacity(results.len());
-                for result in results {
-                    match result {
-                        project::search::SearchResult::Buffer { buffer, ranges } => {
-                            buffers_with_ranges.push((buffer, ranges));
-                        }
-                        project::search::SearchResult::LimitReached => {
-                            limit_reached = true;
-                        }
-                        project::search::SearchResult::WaitingForScan => {
-                            search_activity = Some(SearchActivity::WaitingForScan);
-                        }
-                        project::search::SearchResult::Searching => {
-                            search_activity = Some(SearchActivity::Searching);
-                        }
-                    }
-                }
-                (buffers_with_ranges, limit_reached, search_activity)
-            })
-            .await;
-        limit_reached |= has_reached_limit;
-        if let Some(search_activity) = search_activity {
-            project_search
-                .update(cx, |project_search, cx| {
-                    project_search.search_state = SearchState::Running {
-                        activity: search_activity,
-                        previous_completion: project_search.search_state.completion(),
-                    };
-                    cx.notify();
-                })
-                .ok()?;
-        }
-
-        if let Some(reused_results) = &mut reused_results {
-            apply_reused_chunk(&project_search, buffers_with_ranges, reused_results, cx).await?;
-        } else {
-            let mut new_ranges = project_search
-                .update(cx, |project_search, cx| {
-                    project_search.excerpts.update(cx, |excerpts, cx| {
-                        buffers_with_ranges
-                            .into_iter()
-                            .map(|(buffer, ranges)| {
-                                let new_ranges = excerpts.set_anchored_excerpts_for_path(
-                                    PathKey::for_buffer(&buffer, cx),
-                                    buffer.clone(),
-                                    ranges,
-                                    multibuffer_context_lines(cx),
-                                    cx,
-                                );
-                                async move { (buffer, new_ranges.await) }
-                            })
-                            .collect::<FuturesOrdered<_>>()
-                    })
-                })
-                .ok()?;
-            while let Some((buffer, new_ranges)) = new_ranges.next().await {
-                // `new_ranges.next().await` likely never gets hit while still pending so `async_task`
-                // will not reschedule, starving other front end tasks, insert a yield point for that here
-                smol::future::yield_now().await;
-                project_search
-                    .update(cx, |project_search, cx| {
-                        let workspace = project_search.workspace.upgrade();
-                        if !is_buffer_stale(
-                            &project_search.project,
-                            workspace.as_ref(),
-                            &buffer,
-                            cx,
-                        ) {
-                            project_search.match_ranges.extend(new_ranges);
-                        } else {
-                            let buffer_id = buffer.read(cx).remote_id();
-                            project_search.excerpts.update(cx, |excerpts, cx| {
-                                excerpts.remove_excerpts_for_buffer(buffer_id, cx)
-                            });
-                        }
-                        cx.notify();
-                    })
-                    .ok()?;
-            }
-        }
-
-        // We do not want to end the task before all the results taken
-        // from the mpsc rx are in
+        limit_reached |= process_chunk(project_search, results, &mut reused_results, cx).await?;
         if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
             break;
         }
     }
+    Some((reused_results, limit_reached))
+}
 
-    if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
-        project_search_turning_into_text_finder.store(false, Ordering::Relaxed); // reset
-        if let Some(reused_results) = reused_results {
-            project_search
-                .update(cx, |project_search, cx| {
-                    reused_results.finish(project_search, cx);
-                    cx.notify();
-                })
-                .ok()?;
-        }
-        return Some(search_results);
+async fn finish_reused_search(
+    project_search: &WeakEntity<ProjectSearch>,
+    search_results: SearchResults<SearchResult>,
+    reused_results: Option<ReusedResults>,
+    cx: &mut AsyncApp,
+) -> Option<SearchResults<SearchResult>> {
+    if let Some(reused_results) = reused_results {
+        project_search
+            .update(cx, |project_search, cx| {
+                reused_results.finish(project_search, cx);
+                cx.notify();
+            })
+            .ok()?;
     }
+    Some(search_results)
+}
 
+async fn process_chunk(
+    project_search: &WeakEntity<ProjectSearch>,
+    results: Vec<SearchResult>,
+    reused_results: &mut Option<ReusedResults>,
+    cx: &mut AsyncApp,
+) -> Option<bool> {
+    let (buffers_with_ranges, has_reached_limit, search_activity) = cx
+        .background_executor()
+        .spawn(async move { collect_search_results(results) })
+        .await;
+    if let Some(search_activity) = search_activity {
+        project_search
+            .update(cx, |project_search, cx| {
+                project_search.search_state = SearchState::Running {
+                    activity: search_activity,
+                    previous_completion: project_search.search_state.completion(),
+                };
+                cx.notify();
+            })
+            .ok()?;
+    }
+    if let Some(reused_results) = reused_results {
+        apply_reused_chunk(project_search, buffers_with_ranges, reused_results, cx).await?;
+    } else {
+        apply_fresh_chunk(project_search, buffers_with_ranges, cx).await?;
+    }
+    Some(has_reached_limit)
+}
+
+type Ranges = Vec<(Entity<Buffer>, Vec<Range<language::Anchor>>)>;
+
+fn collect_search_results(results: Vec<SearchResult>) -> (Ranges, bool, Option<SearchActivity>) {
+    let (mut limit_reached, mut search_activity) = (false, None);
+    let mut buffers_with_ranges = Vec::with_capacity(results.len());
+    for result in results {
+        match result {
+            SearchResult::Buffer { buffer, ranges } => buffers_with_ranges.push((buffer, ranges)),
+            SearchResult::LimitReached => limit_reached = true,
+            SearchResult::WaitingForScan => search_activity = Some(SearchActivity::WaitingForScan),
+            SearchResult::Searching => search_activity = Some(SearchActivity::Searching),
+        }
+    }
+    (buffers_with_ranges, limit_reached, search_activity)
+}
+
+async fn apply_fresh_chunk(
+    project_search: &WeakEntity<ProjectSearch>,
+    buffers_with_ranges: Ranges,
+    cx: &mut AsyncApp,
+) -> Option<()> {
+    let mut new_ranges = project_search
+        .update(cx, |project_search, cx| {
+            project_search.excerpts.update(cx, |excerpts, cx| {
+                buffers_with_ranges
+                    .into_iter()
+                    .map(|(buffer, ranges)| {
+                        let new_ranges = excerpts.set_anchored_excerpts_for_path(
+                            PathKey::for_buffer(&buffer, cx),
+                            buffer.clone(),
+                            ranges,
+                            multibuffer_context_lines(cx),
+                            cx,
+                        );
+                        async move { (buffer, new_ranges.await) }
+                    })
+                    .collect::<futures::stream::FuturesOrdered<_>>()
+            })
+        })
+        .ok()?;
+    while let Some((buffer, new_ranges)) = new_ranges.next().await {
+        // `new_ranges.next().await` likely never gets hit while still pending so `async_task`
+        // will not reschedule, starving other front end tasks, insert a yield point for that here
+        smol::future::yield_now().await;
+        project_search
+            .update(cx, |project_search, cx| {
+                let workspace = project_search.workspace.upgrade();
+                if !is_buffer_stale(&project_search.project, workspace.as_ref(), &buffer, cx) {
+                    project_search.match_ranges.extend(new_ranges);
+                } else {
+                    let buffer_id = buffer.read(cx).remote_id();
+                    project_search.excerpts.update(cx, |excerpts, cx| {
+                        excerpts.remove_excerpts_for_buffer(buffer_id, cx)
+                    });
+                }
+                cx.notify();
+            })
+            .ok()?;
+    }
+    Some(())
+}
+
+async fn finish_search(
+    project_search: &WeakEntity<ProjectSearch>,
+    reused_results: Option<ReusedResults>,
+    limit_reached: bool,
+    cx: &mut AsyncApp,
+) -> Option<()> {
     project_search
         .update(cx, |project_search, cx| {
             if let Some(reused_results) = reused_results {
@@ -777,9 +804,7 @@ async fn consume_search_stream(
             project_search.pending_search.take();
             cx.notify();
         })
-        .ok()?;
-
-    None
+        .ok()
 }
 
 struct ReusedResults {
@@ -3495,6 +3520,7 @@ fn is_buffer_stale(
 
 #[cfg(test)]
 pub mod tests {
+    use futures::StreamExt;
     use std::{
         cell::RefCell,
         path::PathBuf,
@@ -3520,33 +3546,6 @@ pub mod tests {
     use util::{path, paths::PathStyle, rel_path::rel_path};
     use util_macros::perf;
     use workspace::{DeploySearch, MultiWorkspace, SaveIntent};
-
-    #[test]
-    fn test_split_glob_patterns() {
-        assert_eq!(split_glob_patterns("a,b,c"), vec!["a", "b", "c"]);
-        assert_eq!(split_glob_patterns("a, b, c"), vec!["a", " b", " c"]);
-        assert_eq!(
-            split_glob_patterns("src/{a,b}/**/*.rs"),
-            vec!["src/{a,b}/**/*.rs"]
-        );
-        assert_eq!(
-            split_glob_patterns("src/{a,b}/*.rs, tests/**/*.rs"),
-            vec!["src/{a,b}/*.rs", " tests/**/*.rs"]
-        );
-        assert_eq!(split_glob_patterns("{a,b},{c,d}"), vec!["{a,b}", "{c,d}"]);
-        assert_eq!(split_glob_patterns("{{a,b},{c,d}}"), vec!["{{a,b},{c,d}}"]);
-        assert_eq!(split_glob_patterns(""), vec![""]);
-        assert_eq!(split_glob_patterns("a"), vec!["a"]);
-        // Escaped characters should not be treated as special
-        assert_eq!(split_glob_patterns(r"a\,b,c"), vec![r"a\,b", "c"]);
-        assert_eq!(split_glob_patterns(r"\{a,b\}"), vec![r"\{a", r"b\}"]);
-        assert_eq!(split_glob_patterns(r"a\\,b"), vec![r"a\\", "b"]);
-        assert_eq!(split_glob_patterns(r"a\\\,b"), vec![r"a\\\,b"]);
-        assert_eq!(
-            split_glob_patterns("src/привет/🙂.rs, tests/привет/**/*.rs"),
-            vec!["src/привет/🙂.rs", " tests/привет/**/*.rs"]
-        );
-    }
 
     #[perf]
     #[gpui::test]

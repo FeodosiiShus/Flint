@@ -32,12 +32,8 @@ use file_content::{
 use util::{ResultExt, maybe, rel_path::RelPath};
 use worktree::{Entry, ProjectEntryId, Snapshot, Worktree, WorktreeSettings};
 
-use crate::{
-    ProjectItem, ProjectPath,
-    buffer_store::BufferStore,
-    search::{DetectBuffers, MatchPositionHint, SearchQuery, SearchResult},
-    worktree_store::WorktreeStore,
-};
+use crate::{ProjectItem, ProjectPath, buffer_store::BufferStore, worktree_store::WorktreeStore};
+use search_query::{DetectBuffers, MatchPositionHint, SearchQuery, SearchResult};
 
 pub struct Search {
     buffer_store: Entity<BufferStore>,

@@ -36,6 +36,7 @@ pretty_assertions.workspace = true
 project.workspace = true
 regex.workspace = true
 schemars.workspace = true
+search_query.workspace = true
 task.workspace = true
 
 serde.workspace = true

@@ -2062,7 +2062,7 @@ impl SearchableItem for SplittableEditor {
     fn replace(
         &mut self,
         identifier: &Self::Match,
-        query: &project::search::SearchQuery,
+        query: &search_query::SearchQuery,
         token: SearchToken,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2077,7 +2077,7 @@ impl SearchableItem for SplittableEditor {
 
     fn find_matches(
         &mut self,
-        query: Arc<project::search::SearchQuery>,
+        query: Arc<search_query::SearchQuery>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Vec<Self::Match>> {
@@ -2087,7 +2087,7 @@ impl SearchableItem for SplittableEditor {
 
     fn find_matches_with_token(
         &mut self,
-        query: Arc<project::search::SearchQuery>,
+        query: Arc<search_query::SearchQuery>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<(Vec<Self::Match>, SearchToken)> {

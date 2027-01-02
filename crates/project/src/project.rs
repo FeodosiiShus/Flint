@@ -18,7 +18,6 @@ pub mod manifest_tree;
 pub mod prettier_store;
 pub mod project_search;
 pub mod project_settings;
-pub mod search;
 pub mod terminals;
 pub mod toolchain_store;
 pub mod trusted_worktrees;
@@ -37,7 +36,7 @@ mod project_path_tests;
 mod project_runtime_tests;
 pub mod search_history;
 #[cfg(test)]
-mod search_query_tests;
+mod search_tests;
 #[cfg(test)]
 mod settings_tests;
 pub mod yarn;
@@ -110,8 +109,8 @@ use parking_lot::Mutex;
 pub use prettier_store::PrettierStore;
 use project_settings::{ProjectSettings, SettingsObserver, SettingsObserverEvent};
 use rpc::AnyProtoClient;
-use search::{SearchInputKind, SearchQuery, SearchResult};
 use search_history::SearchHistory;
+use search_query::{SearchInputKind, SearchQuery, SearchResult};
 use settings::{InvalidSettingsError, Settings, SettingsLocation, SettingsStore};
 use snippet::Snippet;
 pub use snippet_provider;

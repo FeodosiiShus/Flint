@@ -4,23 +4,15 @@ use std::{
 };
 
 use client::proto;
-use fs::FakeFs;
 use gpui::TestAppContext;
 use language::Buffer;
-use serde_json::json;
-use settings::SettingsStore;
 use text::Rope;
 use util::{
-    path,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
 
-use crate::{
-    Project,
-    search::{CLEARED_BLOCKS, DetectBuffers, MatchPositionHint, SearchQuery, SearchResult},
-    search_history::{QueryInsertionBehavior, SearchHistory, SearchHistoryCursor},
-};
+use crate::{DetectBuffers, MatchPositionHint, SearchQuery, split_glob_patterns};
 
 fn empty_matcher() -> PathMatcher {
     PathMatcher::default()
@@ -500,70 +492,6 @@ async fn searching_a_buffer_returns_ranges_within_the_searched_part(cx: &mut Tes
 }
 
 #[test]
-fn the_search_history_keeps_the_newest_queries_up_to_its_limit() {
-    use QueryInsertionBehavior::{AlwaysInsert, ReplacePreviousIfContains};
-    for (limit, behavior, added, expected) in [
-        (None, AlwaysInsert, &["a", "a", ""][..], &["", "a", "a"][..]),
-        (Some(0), AlwaysInsert, &["a", "b"], &["b"]),
-        (Some(2), AlwaysInsert, &["a", "b", "c"], &["c", "b"]),
-        (
-            None,
-            ReplacePreviousIfContains,
-            &["lang", "rust"],
-            &["rust", "lang"],
-        ),
-        (
-            None,
-            ReplacePreviousIfContains,
-            &["abc", "x", "abcx"],
-            &["abcx", "abc"],
-        ),
-        (
-            Some(2),
-            ReplacePreviousIfContains,
-            &["a", "ab", "c"],
-            &["c", "ab"],
-        ),
-    ] {
-        let mut history = SearchHistory::new(limit, behavior);
-        let mut cursor = SearchHistoryCursor::default();
-        for query in added {
-            history.add(&mut cursor, query.to_string());
-        }
-        let mut entries = vec![history.current(&cursor).unwrap().to_string()];
-        while let Some(entry) = history.previous(&mut cursor, &entries[entries.len() - 1]) {
-            entries.push(entry.to_string());
-        }
-        assert_eq!(entries, expected, "{limit:?} {added:?}");
-    }
-}
-
-#[test]
-fn going_back_in_the_search_history_keeps_what_was_typed() {
-    let mut history = SearchHistory::new(None, QueryInsertionBehavior::AlwaysInsert);
-    let mut cursor = SearchHistoryCursor::default();
-    assert_eq!(history.previous(&mut cursor, "draft"), None);
-    assert_eq!(cursor.take_draft(), Some("draft".to_string()));
-    assert_eq!(cursor.take_draft(), None);
-
-    history.add(&mut cursor, "a".to_string());
-    history.add(&mut cursor, "b".to_string());
-    assert_eq!(history.previous(&mut cursor, "b"), Some("a"));
-    assert_eq!(
-        cursor.take_draft(),
-        None,
-        "the query is in the history already"
-    );
-
-    cursor.reset();
-    assert_eq!(history.next(&mut cursor), None);
-    assert_eq!(history.previous(&mut cursor, "b"), Some("b"));
-    assert_eq!(history.previous(&mut cursor, "b"), Some("a"));
-    assert_eq!(history.next(&mut cursor), Some("b"));
-    assert_eq!(cursor.take_draft(), Some("b".to_string()));
-}
-
-#[test]
 fn whole_word_non_ascii_case_insensitive_rejects_partial_words() {
     let query = text("мир", true, false, false);
     assert_eq!(query.search_str("мирный эмир МИР"), vec![22..28]);
@@ -614,6 +542,33 @@ async fn regex_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext
 }
 
 #[test]
+fn test_split_glob_patterns() {
+    assert_eq!(split_glob_patterns("a,b,c"), vec!["a", "b", "c"]);
+    assert_eq!(split_glob_patterns("a, b, c"), vec!["a", " b", " c"]);
+    assert_eq!(
+        split_glob_patterns("src/{a,b}/**/*.rs"),
+        vec!["src/{a,b}/**/*.rs"]
+    );
+    assert_eq!(
+        split_glob_patterns("src/{a,b}/*.rs, tests/**/*.rs"),
+        vec!["src/{a,b}/*.rs", " tests/**/*.rs"]
+    );
+    assert_eq!(split_glob_patterns("{a,b},{c,d}"), vec!["{a,b}", "{c,d}"]);
+    assert_eq!(split_glob_patterns("{{a,b},{c,d}}"), vec!["{{a,b},{c,d}}"]);
+    assert_eq!(split_glob_patterns(""), vec![""]);
+    assert_eq!(split_glob_patterns("a"), vec!["a"]);
+    // Escaped characters should not be treated as special
+    assert_eq!(split_glob_patterns(r"a\,b,c"), vec![r"a\,b", "c"]);
+    assert_eq!(split_glob_patterns(r"\{a,b\}"), vec![r"\{a", r"b\}"]);
+    assert_eq!(split_glob_patterns(r"a\\,b"), vec![r"a\\", "b"]);
+    assert_eq!(split_glob_patterns(r"a\\\,b"), vec![r"a\\\,b"]);
+    assert_eq!(
+        split_glob_patterns("src/привет/🙂.rs, tests/привет/**/*.rs"),
+        vec!["src/привет/🙂.rs", " tests/привет/**/*.rs"]
+    );
+}
+
+#[test]
 fn detect_forgets_the_last_file() {
     let filler = "lorem ipsum\n".repeat(20_000);
     let inputs = [
@@ -633,38 +588,4 @@ fn detect_forgets_the_last_file() {
             smol::block_on(query.detect_with_buffers(&mut Cursor::new(input), &mut buffers));
         assert_eq!(reused.ok(), detect(&query, input).ok(), "input {index}");
     }
-}
-
-#[gpui::test]
-async fn project_search_clears_memory_once_for_each_worker(cx: &mut TestAppContext) {
-    const FILES: usize = 100;
-    cx.update(|cx| {
-        let settings_store = SettingsStore::test(cx);
-        cx.set_global(settings_store);
-    });
-    let fs = FakeFs::new(cx.executor());
-    let files = (0..FILES)
-        .map(|index| (format!("{index}.txt"), json!(format!("needle {index}\n"))))
-        .collect::<serde_json::Map<_, _>>();
-    fs.insert_tree(path!("/root"), files.into()).await;
-    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
-
-    CLEARED_BLOCKS.set(0);
-    let search = project.update(cx, |project, cx| {
-        project.search(text("needle", false, true, false), cx)
-    });
-    let mut found_files = 0;
-    while let Ok(result) = search.rx.recv().await {
-        if let SearchResult::Buffer { ranges, .. } = result {
-            assert_eq!(ranges.len(), 1);
-            found_files += 1;
-        }
-    }
-    assert_eq!(found_files, FILES);
-
-    let cleared = CLEARED_BLOCKS.get();
-    assert!(
-        (1..=cx.executor().num_cpus()).contains(&cleared),
-        "cleared {cleared} blocks for {FILES} files"
-    );
 }
