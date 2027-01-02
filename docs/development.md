@@ -72,7 +72,7 @@ To debug a test by hand:
 | All tests that need macOS                                     | `bash script/local-ci-tests --macos --all`                    |
 | The tests that open windows and take the focus                | `bash script/local-ci-tests -p gpui_macos --test window_activation -- --ignored` |
 | The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
-| The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
+| The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`, or side by side as CI does: `pip install -r script/tests/requirements.txt`, then `pytest -n 8 script/tests` |
 
 `bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. The crate-size check is not part of it: it archives the whole base tree and counts it and this tree with tokei, which is too much for every commit; it runs in the job "Format and dependencies" and by hand (see "Limits for code" below), and needs `tokei` 13.0.0 and git history for `origin/main` (without `--base` it compares with the merge base of `origin/main` and `HEAD` and stops when it cannot find it). To run `check-static` before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 

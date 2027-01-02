@@ -214,7 +214,7 @@ esac
                     [*SHELLS["bash"], "-c", step["run"]], capture_output=True, text=True, timeout=60, env=dict(
                         os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=str(self.root),
                         GITHUB_REPOSITORY="someone/flint", GITHUB_RUN_ID=RUN, GO_ON="true", ROUND="1", ISSUE="",
-                        TASK="Go on", REF="agent/issue-1", HEAD="abc", LABEL="issue-1", FAKE_GONE=gone))
+                        TASK="Go on", REF="agent/issue-1", HEAD="abc", LABEL="issue-1", FAKE_GONE=gone, RETRY_SECONDS="0"))
                 self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
                 self.assertEqual(log.read_text() if log.exists() else None, expected)
                 self.assertEqual("::warning::" in ran.stdout, expected is None, "the run says what is missing")

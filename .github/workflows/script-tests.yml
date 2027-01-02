@@ -41,10 +41,18 @@ jobs:
           HARNESS: omp
         run: bash script/agent-install
 
+      - name: Install the test runner
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/runner"
+          "${RUNNER_TEMP}/runner/bin/pip" install --quiet --require-hashes --requirement script/tests/requirements.txt
+
+      # Side by side: one after another they take longer than this job may. Most of their time is spent
+      # waiting for the programs that they start, so more processes run than the machine has cores.
       - name: Test the scripts
         env:
           AGENT_SCRUB_TEST: "1"
-        run: python3 -B -m unittest discover --start-directory script/tests
+        run: >-
+          "${RUNNER_TEMP}/runner/bin/python" -B -m pytest -p no:cacheprovider --durations=10 --dist worksteal -n 8 script/tests
 
       # So that the next push of the pull request doesn't run them for the same inputs.
       - name: Note that they passed
