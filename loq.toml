@@ -743,7 +743,7 @@ path = "crates/language/src/language_registry.rs"
 max_lines = 1910
 
 [[rules]]
-path = "crates/language/src/modeline.rs"
+path = "crates/modeline/src/modeline.rs"
 max_lines = 1135
 
 [[rules]]
