@@ -88,7 +88,7 @@ impl SearchInputs {
     pub fn files_to_exclude(&self) -> &PathMatcher {
         &self.files_to_exclude
     }
-    pub fn buffers(&self) -> &Option<Vec<Entity<Buffer>>> {
+    pub(crate) fn buffers(&self) -> &Option<Vec<Entity<Buffer>>> {
         &self.buffers
     }
 }
@@ -669,7 +669,7 @@ impl SearchQuery {
     }
 
     pub fn buffers(&self) -> Option<&Vec<Entity<Buffer>>> {
-        self.as_inner().buffers.as_ref()
+        self.as_inner().buffers().as_ref()
     }
 
     pub fn is_opened_only(&self) -> bool {
@@ -706,39 +706,41 @@ impl SearchQuery {
         }
     }
 
-    pub fn search_str(&self, text: &str) -> Vec<Range<usize>> {
+    #[cfg(test)]
+    pub(crate) fn search_str(&self, text: &str) -> Vec<Range<usize>> {
         if self.as_str().is_empty() {
             return Vec::new();
         }
-
-        let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
-
-        let mut matches = Vec::new();
         match self {
             Self::Text {
                 search, whole_word, ..
-            } => {
-                for mat in search.find_iter(text.as_bytes()) {
-                    if *whole_word {
-                        let prev_char = text.get(..mat.start()).and_then(|s| s.chars().last());
-                        let next_char = text.get(mat.end()..).and_then(|s| s.chars().next());
-                        if prev_char.is_some_and(&is_word_char)
-                            || next_char.is_some_and(&is_word_char)
-                        {
-                            continue;
-                        }
-                    }
-                    matches.push(mat.start()..mat.end());
-                }
-            }
-            Self::Regex { regex, .. } => {
-                for mat in regex.find_iter(text).flatten() {
-                    matches.push(mat.start()..mat.end());
-                }
-            }
+            } => search_text_matches(search, *whole_word, text),
+            Self::Regex { regex, .. } => regex
+                .find_iter(text)
+                .flatten()
+                .map(|mat| mat.start()..mat.end())
+                .collect(),
         }
-        matches
     }
+}
+
+#[cfg(test)]
+fn search_text_matches(search: &AhoCorasick, whole_word: bool, text: &str) -> Vec<Range<usize>> {
+    let mut matches = Vec::new();
+    for mat in search.find_iter(text.as_bytes()) {
+        if !whole_word || matches_whole_word(text, mat.start(), mat.end()) {
+            matches.push(mat.start()..mat.end());
+        }
+    }
+    matches
+}
+
+#[cfg(test)]
+fn matches_whole_word(text: &str, start: usize, end: usize) -> bool {
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let prev_char = text.get(..start).and_then(|s| s.chars().last());
+    let next_char = text.get(end..).and_then(|s| s.chars().next());
+    !(prev_char.is_some_and(&is_word_char) || next_char.is_some_and(&is_word_char))
 }
 
 async fn detect_multiline_text(

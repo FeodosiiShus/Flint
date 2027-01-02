@@ -104,10 +104,7 @@ async fn project_search_clears_memory_once_for_each_worker(cx: &mut TestAppConte
     let search = project.update(cx, |project, cx| project.search(query, cx));
     let mut found_files = 0;
     while let Ok(result) = search.rx.recv().await {
-        if let SearchResult::Buffer { ranges, .. } = result {
-            assert_eq!(ranges.len(), 1);
-            found_files += 1;
-        }
+        found_files += found_file_count(result);
     }
     assert_eq!(found_files, FILES);
 
@@ -116,4 +113,13 @@ async fn project_search_clears_memory_once_for_each_worker(cx: &mut TestAppConte
         (1..=cx.executor().num_cpus()).contains(&cleared),
         "cleared {cleared} blocks for {FILES} files"
     );
+}
+
+fn found_file_count(result: SearchResult) -> usize {
+    if let SearchResult::Buffer { ranges, .. } = result {
+        assert_eq!(ranges.len(), 1);
+        1
+    } else {
+        0
+    }
 }

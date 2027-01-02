@@ -91,17 +91,19 @@ impl<'a> SingleLineRun<'a> {
         let batch_end = self.batch_end();
         let limit = (batch_end - self.window.bytes.len()).min(DETECT_BLOCK_BYTES);
         let read_result = read_block(self.block, limit, self.reader)?;
-        if let std::result::Result::Ok(read) = &read_result {
-            let Some(chunk) = self.block.get(..*read) else {
-                return Err(invalid_data());
-            };
-            self.window
-                .extend(chunk, self.batch_size + self.carry_len)?;
-            if self.read_short_of_batch(*read, batch_end) {
-                return Ok(None);
-            }
+        let read = match read_result {
+            Ok(read) => read,
+            Err(error) => return Ok(Some(Err(error))),
+        };
+        let Some(chunk) = self.block.get(..read) else {
+            return Err(invalid_data());
+        };
+        self.window
+            .extend(chunk, self.batch_size + self.carry_len)?;
+        if self.read_short_of_batch(read, batch_end) {
+            return Ok(None);
         }
-        Ok(Some(read_result))
+        Ok(Some(Ok(read)))
     }
 
     fn process_read(&mut self, read_result: io::Result<usize>) -> Result<SingleLineStep> {

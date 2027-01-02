@@ -655,18 +655,27 @@ async fn consume_search_stream(
     }
     if project_search_turning_into_text_finder.load(Ordering::Relaxed) {
         project_search_turning_into_text_finder.store(false, Ordering::Relaxed);
-        reused_results.map_or(Some(()), |reused_results| {
-            project_search
-                .update(cx, |project_search, cx| {
-                    reused_results.finish(project_search, cx);
-                    cx.notify();
-                })
-                .ok()
-        })?;
-        return Some(search_results);
+        return finish_reused_search(&project_search, search_results, reused_results, cx).await;
     }
     finish_search(&project_search, reused_results, limit_reached, cx).await?;
     None
+}
+
+async fn finish_reused_search(
+    project_search: &WeakEntity<ProjectSearch>,
+    search_results: SearchResults<SearchResult>,
+    reused_results: Option<ReusedResults>,
+    cx: &mut AsyncApp,
+) -> Option<SearchResults<SearchResult>> {
+    if let Some(reused_results) = reused_results {
+        project_search
+            .update(cx, |project_search, cx| {
+                reused_results.finish(project_search, cx);
+                cx.notify();
+            })
+            .ok()?;
+    }
+    Some(search_results)
 }
 
 async fn process_chunk(
