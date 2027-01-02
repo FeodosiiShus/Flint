@@ -834,6 +834,11 @@ class AgentTaskTest(unittest.TestCase):
         # Stands in for the script of the job "Dylint", as the repository has it.
         lints = """#!/usr/bin/env bash
 if [ -n "${LINTS_BROKEN:-}" ]; then echo "the driver does not load" >&2; exit 1; fi
+if [ -n "${LINTS_SLOW:-}" ]; then sleep 30; fi
+if [ -n "${LINTS_LOUD:-}" ] && grep -q lost crates/editor/save.rs; then
+    for number in {1..4000}; do printf 'error: lost_error: слово 🔥 %s\\n\\n' "$number"; done
+    exit 1
+fi
 test "$*" = "--all-targets -p editor" || { echo "error: asked for $*"; exit 1; }
 if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs:1: lost_error: thrown away 🙂\\n\\n'; exit 1; fi
 """
@@ -846,6 +851,13 @@ if grep -q lost crates/editor/save.rs; then printf 'error: crates/editor/save.rs
         self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
         self.assertIn("lost_error: thrown away 🙂", self.received)
         self.assertEqual(["lost }" in patch for patch in self.candidates], [False], "CI never got the code with the finding")
+        # Far more findings than a pipe holds are findings too.
+        result, stages, _ = self.run_task(**arguments, LINTS_LOUD="yes")
+        self.assertIn("lost_error: слово 🔥 1\n", self.received, result.stderr[-2000:])
+        self.assertNotIn("could not run", self.left["history.md"])
+        # If they take too long they are stopped, which is said as for broken ones.
+        result, stages, _ = self.run_task(**arguments, LINTS_SLOW="yes", DYLINT_LIMIT="1", AT_MOST="timeout 25")
+        self.assertIn("Our lints could not run", self.left["history.md"], result.stderr[-2000:])
         # If they are broken CI gets the code, and the notes say that nothing was looked at here.
         result, stages, _ = self.run_task(**arguments, LINTS_BROKEN="yes")
         self.assertIn("lost }", self.candidates[0], result.stderr)
