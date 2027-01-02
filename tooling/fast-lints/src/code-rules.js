@@ -63,6 +63,13 @@ export const CODE_RULES = [
     fix: "Use `checked_sub` or `saturating_duration_since` instead of subtracting a duration directly.",
   },
   {
+    name: "cognitive_complexity",
+    tool: "clippy",
+    tests: true,
+    scope: "item",
+    fix: "Split the function into smaller functions.",
+  },
+  {
     name: "too_many_fields",
     tool: "dylint",
     tests: true,

@@ -8,6 +8,7 @@ export function normalizeDisallowedPath(pathText) {
 
 export const DEFAULT_TOO_MANY_LINES = 100;
 export const DEFAULT_EXCESSIVE_NESTING = 0;
+export const DEFAULT_COGNITIVE_COMPLEXITY = 25;
 const DEFAULT_ALLOW_UNWRAP_IN_TESTS = false;
 const DEFAULT_ALLOW_UNWRAP_IN_CONSTS = true;
 

@@ -168,6 +168,9 @@ case "$stage" in
       printf '%s\nthe finding of %s\n' "$said" "$part" > "$AGENT_TASK_WORK/review-$part.md"
       proof="${FAKE_PROOF-no bug}"
       if [ "$part" = fixes ]; then proof="${FAKE_PROOF_OF_THE_FIX-$proof}"; fi
+      # "@" stands for the id of the first test that qualifies, which the reviewer reads in what it is given.
+      id="$(sed -n 's/.*(proof \\([0-9a-f]*\\)): qualifies.*/\\1/p' <<< "$prompt" | head -n 1)"
+      proof="${proof//@/${id:-00000000}}"
       if [ "$proof" != "" ]; then echo "Proof: $proof" >> "$AGENT_TASK_WORK/review-$part.md"; fi
     fi
     if [ -n "${FAKE_REVIEWS:-}" ]; then eval "$FAKE_REVIEWS"; fi
@@ -358,7 +361,7 @@ echo "editor.rs:1 leaves the menu open 🙂" > "$AGENT_TASK_WORK/cause.md"
 RED = "    FAIL [   0.005s] (1/1) editor tests::regression\\n    thread panicked at editor.rs:6:9:\\n    меню 🙂 stays open"
 GREEN = "    PASS [   0.005s] (1/1) editor tests::regression"
 ASSERTION = "assert!(menu_is_closed());"
-SHOWN = "shown editor tests::regression"
+SHOWN = "shown @"
 
 
 def bug(before_the_fix, after_the_fix=GREEN, without="", assertion_of_the_fix=ASSERTION):
@@ -862,9 +865,9 @@ echo failure > "$AGENT_TASK_WORK/ci/1/result"
         other = RED.replace("editor tests", "git_ui tests")
         cases = [
             ("red for the right reason and then green", bug(RED), SHOWN, None),
-            ("named without its crate", bug(RED), SHOWN.replace("editor ", ""), None),
-            ("named without its crate, but always green", bug(GREEN), SHOWN.replace("editor ", ""), "it never failed"),
-            ("another test than the one that failed", bug(RED), SHOWN + "_of_something_else", "The reviewer says"),
+            ("the id and the name beside it", bug(RED), SHOWN + " editor tests::regression", None),
+            ("by its name instead of the id", bug(RED), "shown editor tests::regression", "The reviewer says"),
+            ("an id that nobody gave out", bug(RED), "shown 00000000", "The reviewer says"),
             ("always green", bug(GREEN), SHOWN, "it never failed"),
             ("timed out", bug(RED.replace("FAIL", "TIMEOUT")), SHOWN, "ran out of time or crashed"),
             ("build failure", bug("error[E0425]: cannot find `menu_is_closed`"), SHOWN, "it never failed"),
@@ -880,7 +883,9 @@ echo failure > "$AGENT_TASK_WORK/ci/1/result"
         for name, steps, proof, missing in cases:
             with self.subTest(name):
                 result, stages, _ = self.run_task(LAST_FIX="0", FAKE_WRITES=STEPS + steps, FAKE_PROOF=proof)
-                self.assertEqual(stages, f"write {WHOLE}".split(), "no session is added " + result.stderr)
+                # A reviewer that picks no test that qualifies, although one does, is asked again.
+                asked = " review" if missing and missing == "The reviewer says" else ""
+                self.assertEqual(stages, f"write {WHOLE}{asked}".split(), result.stderr)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.left["verdict"], "UNPROVEN\n" if missing else "PASS\n", self.left["history.md"])
                 if missing:

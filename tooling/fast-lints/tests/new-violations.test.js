@@ -124,22 +124,9 @@ test("fails for broken JSON", () => {
   });
 });
 
-function addItemRule(repo) {
-  const path = join(repo.root, "tooling/fast-lints/src/code-rules.js");
-  const text = readFileSync(path, "utf8");
-  const entry =
-    '  {\n    name: "cognitive_complexity",\n    tool: "clippy",\n    tests: true,\n    scope: "item",\n    fix: "Split the function.",\n  },\n';
-  const marker = '  {\n    name: "disguised_indexing",';
-  if (!text.includes(marker)) {
-    throw new Error("code-rules.js marker not found");
-  }
-  writeFileSync(path, text.replace(marker, `${entry}${marker}`));
-}
-
 test("an item rule counts a changed body and a deleted line, a line rule does not", () => {
   const base = "fn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n";
   inRepo({ "crates/a/src/a.rs": base }, (repo, newViolations) => {
-    addItemRule(repo);
     const bodyChanged = "fn f(a: Option<u8>) -> u8 {\n    let x = 2;\n    a.unwrap()\n}\n";
     repo.write("crates/a/src/a.rs", bodyChanged);
     // cognitive_complexity names the function's first line, which did not change.
@@ -157,7 +144,6 @@ test("an item rule sees a pub(crate) function in an impl, and a deletion after a
   const base =
     "impl A {\n    pub(crate) fn f(&self, a: Option<u8>) -> u8 {\n        let x = 1;\n        a.unwrap()\n    }\n    fn g(&self) {}\n}\n";
   inRepo({ "crates/a/src/a.rs": base }, (repo, newViolations) => {
-    addItemRule(repo);
     const bodyChanged =
       "impl A {\n    pub(crate) fn f(&self, a: Option<u8>) -> u8 {\n        let x = 2;\n        a.unwrap()\n    }\n    fn g(&self) {}\n}\n";
     repo.write("crates/a/src/a.rs", bodyChanged);
@@ -175,7 +161,6 @@ test("an item rule sees a pub(crate) function in an impl, and a deletion after a
 test("deleting the blank line above an untouched item does not count as a change in it", () => {
   const base = "fn h() {}\n\n// note\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n";
   inRepo({ "crates/a/src/a.rs": base }, (repo, newViolations) => {
-    addItemRule(repo);
     repo.write("crates/a/src/a.rs", "fn h() {}\n// note\nfn f(a: Option<u8>) -> u8 {\n    let x = 1;\n    a.unwrap()\n}\n");
     expect(newViolations([finding("crates/a/src/a.rs", 3, { code: "clippy::cognitive_complexity" })]).status).toBe(0);
     // Deleting a line inside the item still counts.
@@ -187,6 +172,45 @@ test("deleting the blank line above an untouched item does not count as a change
     // Deleting two lines inside the item does.
     repo.write("crates/a/src/a.rs", "fn h() {}\n\n// note\nfn f(a: Option<u8>) -> u8 {\n}\n");
     expect(newViolations([finding("crates/a/src/a.rs", 4, { code: "clippy::cognitive_complexity" })]).status).toBe(1);
+  });
+});
+
+test("raising an existing cognitive complexity limit attribute fails", () => {
+  inRepo(
+    { "crates/a/src/a.rs": '#[clippy::cognitive_complexity = "8"]\npub fn fresh() {}\n' },
+    (repo, newViolations) => {
+      repo.write(
+        "crates/a/src/a.rs",
+        '#[clippy::cognitive_complexity = "100"]\npub fn fresh() {}\n',
+      );
+      const result = newViolations([]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("error: crates/a/src/a.rs:1: new_exemption:");
+      expect(result.stderr).toContain("cognitive_complexity");
+    },
+  );
+});
+
+test("a new cognitive complexity limit attribute fails, and a comment or string does not", () => {
+  inRepo({ "crates/a/src/a.rs": "pub fn old() {}\n" }, (repo, newViolations) => {
+    repo.write(
+      "crates/a/src/a.rs",
+      '#[clippy::cognitive_complexity = "100"]\npub fn fresh() {}\n',
+    );
+    const result = newViolations([]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("error: crates/a/src/a.rs:1: new_exemption:");
+    expect(result.stderr).toContain("cognitive_complexity");
+    repo.write(
+      "crates/a/src/a.rs",
+      'pub fn old() {}\n// #[clippy::cognitive_complexity = "100"]\npub fn fresh() {}\n',
+    );
+    expect(newViolations([]).status).toBe(0);
+    repo.write(
+      "crates/a/src/a.rs",
+      'let words = "#[clippy::cognitive_complexity = \\"100\\"]";\npub fn fresh() {}\n',
+    );
+    expect(newViolations([]).status).toBe(0);
   });
 });
 
@@ -204,7 +228,6 @@ test("the printed place is the macro call that is new", () => {
 test("an item rule ignores an untouched item", () => {
   const base = "fn f(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\nfn g() {}\n";
   inRepo({ "crates/a/src/a.rs": base }, (repo, newViolations) => {
-    addItemRule(repo);
     repo.write("crates/a/src/a.rs", base.replace("fn g() {}", "fn g() {\n    let y = 1;\n}"));
     expect(
       newViolations([finding("crates/a/src/a.rs", 1, { code: "clippy::cognitive_complexity" })]).status,

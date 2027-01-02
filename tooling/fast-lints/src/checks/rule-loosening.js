@@ -2,7 +2,12 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentAtBase } from "../git.js";
-import { DEFAULT_EXCESSIVE_NESTING, DEFAULT_TOO_MANY_LINES, normalizeDisallowedPath } from "../config/clippy.js";
+import {
+  DEFAULT_COGNITIVE_COMPLEXITY,
+  DEFAULT_EXCESSIVE_NESTING,
+  DEFAULT_TOO_MANY_LINES,
+  normalizeDisallowedPath,
+} from "../config/clippy.js";
 import { run } from "../tools/run.js";
 
 const RULE = "rule_loosening";
@@ -261,13 +266,14 @@ async function checkClippyToml(root, base, file, problems) {
   if (before === null) {
     return;
   }
-  // The two thresholds whose defaults src/config/clippy.js reads are compared by effective value:
+  // Thresholds whose defaults are in src/config/clippy.js are compared by effective value:
   // removing one falls back to the default. For excessive nesting 0 turns the check off, so it
   // counts as the largest threshold, not the smallest. Every other threshold that is present in
   // both files is compared directly.
   const effectiveThresholds = new Map([
     ["too-many-lines-threshold", DEFAULT_TOO_MANY_LINES],
     ["excessive-nesting-threshold", DEFAULT_EXCESSIVE_NESTING],
+    ["cognitive-complexity-threshold", DEFAULT_COGNITIVE_COMPLEXITY],
   ]);
   for (const [key, fallback] of effectiveThresholds) {
     const oldValue = typeof before[key] === "number" ? before[key] : fallback;
