@@ -13,7 +13,8 @@ merged if such a pull request of one of its attempts was merged by --until, whoe
 that ended with a pull request which only a person may merge says so, also after somebody did. Where no
 round passed, the reason is what the last of them said about itself.
 
---timing adds where the time of the attempts went, from the times that GitHub has for jobs and steps.
+--timing adds where the time of the attempts went, from the times that GitHub has for jobs and steps, how
+often an attempt started the checks twice for a commit, and how many attempts were handed to a person.
 """
 
 import argparse
@@ -346,16 +347,34 @@ def tail(writers, spans):
     return Amount(max(span.end for span in spans) - last, any(span.open for span in spans))
 
 
-def first_checks(attempt, spans):
-    """Only the branch that the run began is its own. If it went on with another one, this stays unknown."""
+def checks_of(attempt, spans):
+    """The runs of Checks that started while the attempt ran. Only the branch that the run began is its own: if it
+    went on with another one, none are known."""
     branch = f"agent/issue-{attempt['issue']}-{attempt['run']['databaseId']}"
-    runs = gh("run", "list", "--workflow", "checks.yml", "--branch", branch, "--limit", "100", "--json", "createdAt")
+    runs = gh("run", "list", "--workflow", "checks.yml", "--branch", branch, "--limit", "100",
+              "--json", "createdAt,headSha,event")
     start, end = min(span.start for span in spans), max(span.end for span in spans)
-    created = [created for run in runs if start <= (created := time(run["createdAt"])) <= end]
-    return Amount(min(created) - start) if created else None
+    return [run for run in runs if start <= time(run["createdAt"]) <= end]
 
 
-def measure(attempt, until):
+def first_checks(checks, spans):
+    created = [time(run["createdAt"]) for run in checks]
+    return Amount(min(created) - min(span.start for span in spans)) if created else None
+
+
+def duplicates(checks):
+    """How often the workflow started the checks again for a commit that had them, or None if nothing is known."""
+    # Only what the workflow starts itself: a pull request has its own.
+    commits = [run.get("headSha") for run in checks if run.get("event") in (None, "workflow_dispatch")]
+    return len(commits) - len(set(commits)) if checks else None
+
+
+def started_by(run):
+    """A sweep and the label of an issue are the pickup, see run-name in agent-task.yml."""
+    return "pickup" if run["displayTitle"] == "Agent task: pickup" or run.get("event") == "issues" else "by hand"
+
+
+def measure(attempt, checks, until):
     jobs = attempt["jobs"]
     spans = [Span(job["started_at"], job["completed_at"], until) for job in jobs]
     of_round = {number: [span for job, span in zip(jobs, spans, strict=True) if part_of(job)[0] == number] for number in ("1", "2")}
@@ -370,7 +389,7 @@ def measure(attempt, until):
         "Work": added([Span(session["started_at"], session["completed_at"], until) for _, session in sessions]),
         "Overlap": overlaps(jobs, until),
         "Tail": tail([span for _, span in writing], spans),
-        "First checks": first_checks(attempt, spans),
+        "First checks": first_checks(checks, spans),
     }
 
 
@@ -394,7 +413,9 @@ def timed_attempts(issues, until):
     for attempt in sorted(once.values(), key=lambda attempt: min(time(job["started_at"]) for job in attempt["jobs"])):
         attempt["repeat"] = bool(seen.intersection(attempt["issues"]))
         seen.update(attempt["issues"])
-        yield attempt | {"times": measure(attempt, until), "result": result_of(attempt, until)}
+        checks = checks_of(attempt, [Span(job["started_at"], job["completed_at"], until) for job in attempt["jobs"]])
+        yield attempt | {"times": measure(attempt, checks, until), "result": result_of(attempt, until),
+                         "started": started_by(attempt["run"]), "duplicates": duplicates(checks)}
 
 
 def percentiles(attempts, name, repeat):
@@ -411,27 +432,41 @@ def markdown_table(head, rows):
     return [f"| {' | '.join(cells)} |" for cells in (head, ["---"] * len(head), *rows)]
 
 
+def totals(attempts):
+    handed = [attempt["result"] for attempt in attempts if "a person" in attempt["result"]]
+    known = [attempt["duplicates"] for attempt in attempts if attempt["duplicates"] is not None]
+    return [f"Manual handoffs: {len(handed)} of {len(attempts)} attempts, "
+            f"{sum(result.startswith('merged') for result in handed)} of them merged since.",
+            f"Duplicate starts of Checks: {sum(known)}, in {len(known)} of {len(attempts)} attempts that have checks "
+            "of their own branch."]
+
+
 def timing_report(issues, until):
     attempts = list(timed_attempts(issues, until))
-    revisions = dict.fromkeys(attempt["run"]["headSha"][:10] for attempt in attempts)
+    # What the pickup chose by itself is another kind of work, so it isn't compared with runs by hand.
+    groups = dict.fromkeys((attempt["run"]["headSha"][:10], attempt["started"]) for attempt in attempts)
     by_revision = []
-    for revision in revisions:
-        own = [attempt for attempt in attempts if attempt["run"]["headSha"].startswith(revision)]
-        by_revision.append([revision, *(percentiles(own, name, repeat) for name in ("Elapsed", "Work") for repeat in (False, True))])
+    for revision, started in groups:
+        own = [attempt for attempt in attempts
+               if attempt["run"]["headSha"].startswith(revision) and attempt["started"] == started]
+        by_revision.append([revision, started,
+                            *(percentiles(own, name, repeat) for name in ("Elapsed", "Work") for repeat in (False, True))])
     each = []
     for attempt in attempts:
         number = f" attempt {attempt['number']}" if attempt["number"] > 1 else ""
         each.append([" ".join(f"#{issue}" for issue in attempt["issues"]), f"{attempt['run']['databaseId']}{number}",
                      attempt["run"]["headSha"][:10], "repeat" if attempt["repeat"] else "first",
-                     *(str(attempt["times"][name] or "–") for name in MEASURES), attempt["result"]])
+                     *(str(attempt["times"][name] or "–") for name in MEASURES), attempt["started"],
+                     "–" if attempt["duplicates"] is None else str(attempt["duplicates"]), attempt["result"]])
     return "\n".join([
         "", "## Timing", "",
         EXPLANATION, "",
+        *totals(attempts), "",
         *(f"- {name}: {meaning}." for name, meaning in MEASURES.items()), "",
         *markdown_table(["Minutes", "First attempts", "Repeats"],
                         [[name, percentiles(attempts, name, False), percentiles(attempts, name, True)] for name in MEASURES]), "",
-        *markdown_table(["Revision", "Elapsed, first", "Elapsed, repeats", "Work, first", "Work, repeats"], by_revision), "",
-        *markdown_table(["Issue", "Run", "Revision", "Attempt", *MEASURES, "Result"], each)])
+        *markdown_table(["Revision", "Started", "Elapsed, first", "Elapsed, repeats", "Work, first", "Work, repeats"], by_revision), "",
+        *markdown_table(["Issue", "Run", "Revision", "Attempt", *MEASURES, "Started", "Duplicate checks", "Result"], each)])
 
 
 def main():
@@ -444,7 +479,7 @@ def main():
     window = parser.parse_args()
     until = time(window.until)
     runs = whole_list("run", "list", "--workflow", "agent-task.yml", "--created", f"{window.start}..{window.to}",
-                      "--json", "conclusion,createdAt,databaseId,displayTitle,headSha,status,url")
+                      "--json", "conclusion,createdAt,databaseId,displayTitle,event,headSha,status,url")
     runs = [run for run in runs if time(window.start) <= time(run["createdAt"]) <= time(window.to)]
     # A pull request that belongs to a run was opened or changed after the run was created.
     pulls = whole_list("pr", "list", "--state", "all", "--search", f"updated:>={window.start}",
