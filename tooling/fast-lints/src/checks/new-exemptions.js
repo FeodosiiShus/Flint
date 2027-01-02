@@ -1,5 +1,11 @@
 import path from "node:path";
 import { findMatchingParen } from "../rust/attribute-text.js";
+import {
+  COGNITIVE_LIMIT_MESSAGE,
+  COGNITIVE_LIMIT_RULE,
+  cognitiveComplexityLimitIndex,
+  hasCognitiveComplexityLimit,
+} from "../rust/attribute-limits.js";
 import { scanRuleAttributes } from "../rust/attributes.js";
 import { maskRust } from "../rust/masking.js";
 import { bySpan } from "../rust/syntax.js";
@@ -106,6 +112,9 @@ function attributeViolations(context, node, text) {
   }
   for (const finding of cfgFindings(text)) {
     push(violations, node, finding.rules, finding.message);
+  }
+  if (hasCognitiveComplexityLimit(text)) {
+    push(violations, node, [COGNITIVE_LIMIT_RULE], COGNITIVE_LIMIT_MESSAGE);
   }
   if (rustfmtSkip(text)) {
     push(violations, node, ["rustfmt::skip"], "change the code instead of #[rustfmt::skip]; let rustfmt format it");
@@ -226,6 +235,18 @@ function findMacroExemptions(context) {
         rule: NEW_EXEMPTION_RULE,
         exempted: finding.rules,
         message: finding.message,
+      });
+    }
+    const cognitiveLimit = cognitiveComplexityLimitIndex(body);
+    if (cognitiveLimit !== -1) {
+      const { line, column } = lineAt(source, bodyStart + cognitiveLimit);
+      violations.push({
+        line,
+        endLine: line,
+        column,
+        rule: NEW_EXEMPTION_RULE,
+        exempted: [COGNITIVE_LIMIT_RULE],
+        message: COGNITIVE_LIMIT_MESSAGE,
       });
     }
     if (rustfmtSkip(body)) {

@@ -37,6 +37,7 @@ max_lines = 5000
 
 const CLIPPY = `excessive-nesting-threshold = 10
 too-many-lines-threshold = 150
+cognitive-complexity-threshold = 8
 allow-unwrap-in-tests = true
 disallowed-methods = [
     { path = "std::process::Command::spawn" },
@@ -132,6 +133,7 @@ test("clippy threshold raised and allow-in-tests added fail; lower passes", asyn
     await expectLoosened({}, { [file]: CLIPPY.replace("excessive-nesting-threshold = 10\n", "") }, "excessive-nesting-threshold threshold raised: 10 -> 0");
     await expectLoosened({}, { [file]: CLIPPY.replace("excessive-nesting-threshold = 10", "excessive-nesting-threshold = 0") }, "excessive-nesting-threshold threshold raised: 10 -> 0");
     await expectPasses({}, { [file]: CLIPPY.replace("too-many-lines-threshold = 150\n", "") });
+    await expectLoosened({}, { [file]: CLIPPY.replace("cognitive-complexity-threshold = 8\n", "") }, `${file}: rule_loosening: cognitive-complexity-threshold threshold raised: 8 -> 25`);
     await expectLoosened({ [file]: "cognitive-complexity-threshold = 15\n" }, { [file]: "cognitive-complexity-threshold = 16\n" }, "cognitive-complexity-threshold threshold raised: 15 -> 16");
     await expectPasses({ [file]: "cognitive-complexity-threshold = 15\n" }, { [file]: "cognitive-complexity-threshold = 14\n" });
   }
