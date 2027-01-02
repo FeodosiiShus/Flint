@@ -1,3 +1,4 @@
+import { closeSync, openSync, writeSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -10,11 +11,10 @@ import {
   renamedFiles,
   repositoryRoot,
 } from "../src/git.js";
-import { CODE_RULES, ruleForCode } from "../src/code-rules.js";
+import { CODE_RULES, messageText, ruleForCode } from "../src/code-rules.js";
 import { coveredRanges, forbidsRule } from "../src/lint-levels.js";
 import { findItems, smallestItemContaining } from "../src/rust/items.js";
-import { createModuleTestResolver } from "../src/rust/test-modules.js";
-import { lineInRanges, testLineRanges } from "../src/rust/test-code.js";
+import { createTestCodeChecker, lineInRanges, testLineRanges } from "../src/rust/test-code.js";
 
 // Reads the JSON messages of cargo and fails if a rule has a finding on a line, or in an item,
 // that differs from the commit in the first argument. script/check-code-rules makes the compiler
@@ -166,58 +166,49 @@ function itemsCorrespond(ranges, baseItem, newItem) {
   );
 }
 
-function renderedFirstLine(rendered) {
-  const first = (rendered ?? "").split("\n")[0] ?? "";
-  return first.replace(/^warning/, "error").trim();
-}
-
-function messageText(message) {
-  const rendered = typeof message.rendered === "string" ? message.rendered : "";
-  const first = renderedFirstLine(rendered);
-  if (first.length > 0) {
-    const prefix = /^(.: )?((?:\S+ )?)(warning|error)(:|$)/.exec(first);
-    if (prefix !== null) {
-      return first.slice(prefix[0].length).trim();
-    }
-    return first;
-  }
-  return typeof message.message === "string" ? message.message.trim() : "";
-}
-
-function isInTestFolder(file) {
-  const parts = file.split(path.sep);
-  return parts.some((part) => ["tests", "benches", "examples"].includes(part));
-}
-
 async function readMessages(onViolation, onError) {
   let sawError = false;
-  for await (const line of createInterface({ input: process.stdin })) {
-    if (!line.startsWith("{")) {
-      if (line !== "") process.stderr.write(`${line}\n`);
-      continue;
+  const recorded = process.env.CODE_RULES_MESSAGES;
+  let descriptor = null;
+  if (recorded !== undefined && recorded !== "") {
+    descriptor = openSync(recorded, "w");
+  }
+  try {
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (descriptor !== null) {
+        writeSync(descriptor, `${line}\n`);
+      }
+      if (!line.startsWith("{")) {
+        if (line !== "") process.stderr.write(`${line}\n`);
+        continue;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch (error) {
+        sawError = true;
+        process.stderr.write(`error: unreadable JSON from the compiler: ${error.message}\n`);
+        continue;
+      }
+      const { reason, message, target } = parsed;
+      if (reason !== "compiler-message" || message === undefined) {
+        continue;
+      }
+      if (message.level === "error") {
+        sawError = true;
+        process.stderr.write(typeof message.rendered === "string" ? message.rendered : `${message.message ?? ""}\n`);
+        continue;
+      }
+      const rule = ruleFor(message);
+      if (rule !== null) {
+        onViolation(message, rule, target?.src_path);
+      } else if (typeof onError === "function") {
+        onError(message);
+      }
     }
-    let parsed;
-    try {
-      parsed = JSON.parse(line);
-    } catch (error) {
-      sawError = true;
-      process.stderr.write(`error: unreadable JSON from the compiler: ${error.message}\n`);
-      continue;
-    }
-    const { reason, message, target } = parsed;
-    if (reason !== "compiler-message" || message === undefined) {
-      continue;
-    }
-    if (message.level === "error") {
-      sawError = true;
-      process.stderr.write(typeof message.rendered === "string" ? message.rendered : `${message.message ?? ""}\n`);
-      continue;
-    }
-    const rule = ruleFor(message);
-    if (rule !== null) {
-      onViolation(message, rule, target?.src_path);
-    } else if (typeof onError === "function") {
-      onError(message);
+  } finally {
+    if (descriptor !== null) {
+      closeSync(descriptor);
     }
   }
   return sawError;
@@ -239,7 +230,6 @@ async function main() {
   const files = new Set(await changedFiles(root, base));
   const isChangedLine = createLineFilter(root, base);
   const renamed = await renamedFiles(root, base);
-  const testResolver = createModuleTestResolver(root);
   const sourceCache = new Map();
   const rangesCache = new Map();
 
@@ -265,20 +255,7 @@ async function main() {
     return rangesCache.get(file);
   }
 
-  async function isTestCode(place) {
-    if (isInTestFolder(place.file)) {
-      return true;
-    }
-    const absolute = path.join(root, place.file);
-    if (testResolver.isTestModuleFile(absolute)) {
-      return true;
-    }
-    const source = await sourceOf(place.file);
-    if (source === null) {
-      return false;
-    }
-    return lineInRanges(testLineRanges(source), place.line);
-  }
+  const isTestCode = createTestCodeChecker(root, sourceOf);
 
   const baseCache = new Map();
 

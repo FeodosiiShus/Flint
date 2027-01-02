@@ -142,6 +142,24 @@ export function ruleForCode(code) {
   return CODE_RULES.find((rule) => rule.name === name) ?? null;
 }
 
+function renderedFirstLine(rendered) {
+  const first = (rendered ?? "").split("\n")[0] ?? "";
+  return first.replace(/^warning/, "error").trim();
+}
+
+export function messageText(message) {
+  const rendered = typeof message.rendered === "string" ? message.rendered : "";
+  const first = renderedFirstLine(rendered);
+  if (first.length > 0) {
+    const prefix = /^(.: )?((?:\S+ )?)(warning|error)(:|$)/.exec(first);
+    if (prefix !== null) {
+      return first.slice(prefix[0].length).trim();
+    }
+    return first;
+  }
+  return typeof message.message === "string" ? message.message.trim() : "";
+}
+
 /** The `--force-warn` arguments for every rule of one tool, one argument per entry. */
 export function forceWarnArguments(tool) {
   const arguments_ = [];
